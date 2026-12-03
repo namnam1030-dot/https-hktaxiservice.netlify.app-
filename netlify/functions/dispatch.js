@@ -94,7 +94,6 @@ exports.handler = async function (event) {
       passengers: row.passengers || '-',
       luggages: row.luggages || '-',
       remarks: row.remarks || '',
-      // 非管理員未接單前唔回傳乘客電話
       customerName: row.customer_name || '客人',
       customerPhone: isAdmin || row.status !== 'open' ? row.customer_phone : null,
       claimedBy,
@@ -147,7 +146,7 @@ exports.handler = async function (event) {
       };
     }
 
-    // 2. 處理操作（POST：登入 / 搶單 / 指派 / 釋放 / 完成）
+    // 2. 處理操作（POST：登入 / 搶單 / 完成 / 指派 / 釋放）
     if (event.httpMethod === 'POST') {
       const body = JSON.parse(event.body || '{}');
       const action = body.action;
@@ -264,7 +263,67 @@ exports.handler = async function (event) {
         };
       }
 
-      // 管理員指派、釋放、完成
+      // 完成行程（接單司機或管理員均可執行）
+      if (action === 'complete') {
+        const actorId = body.driverId || body.adminId;
+        const { bookingId } = body;
+        if (!actorId || !bookingId) {
+          return {
+            statusCode: 400,
+            headers,
+            body: JSON.stringify({ success: false, error: '缺少操作人或訂單參數' })
+          };
+        }
+
+        const actorRows = await sbRequest(`profiles?id=eq.${encodeURIComponent(actorId)}&limit=1`);
+        const actor = Array.isArray(actorRows) ? actorRows[0] : null;
+        if (!actor || !actor.is_active) {
+          return {
+            statusCode: 403,
+            headers,
+            body: JSON.stringify({ success: false, error: '帳號無效或已停用' })
+          };
+        }
+
+        const orderRows = await sbRequest(
+          `instant_orders?booking_id=eq.${encodeURIComponent(bookingId)}&limit=1`
+        );
+        const targetOrder = Array.isArray(orderRows) ? orderRows[0] : null;
+        if (!targetOrder) {
+          return {
+            statusCode: 404,
+            headers,
+            body: JSON.stringify({ success: false, error: '搵唔到該訂單' })
+          };
+        }
+
+        if (actor.role !== 'admin' && targetOrder.claimed_by_profile_id !== actor.id) {
+          return {
+            statusCode: 403,
+            headers,
+            body: JSON.stringify({ success: false, error: '只有接單司機或管理員可以完成此行程' })
+          };
+        }
+
+        const updated = await sbRequest(
+          `instant_orders?booking_id=eq.${encodeURIComponent(bookingId)}`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify({
+              status: 'completed',
+              completed_at: new Date().toISOString()
+            })
+          }
+        );
+
+        return {
+          statusCode: 200,
+          headers,
+          body: JSON.stringify({ success: true, order: updated?.[0] || null })
+        };
+      }
+
+      // 管理員指派、釋放
       const { adminId, bookingId, targetDriverLoginCode } = body;
       if (!adminId || !bookingId) {
         return {
@@ -333,25 +392,6 @@ exports.handler = async function (event) {
               claimed_by_plate: null,
               assigned_by_admin: false,
               claimed_at: null
-            })
-          }
-        );
-
-        return {
-          statusCode: 200,
-          headers,
-          body: JSON.stringify({ success: true, order: updated?.[0] || null })
-        };
-      }
-
-      if (action === 'complete') {
-        const updated = await sbRequest(
-          `instant_orders?booking_id=eq.${encodeURIComponent(bookingId)}`,
-          {
-            method: 'PATCH',
-            body: JSON.stringify({
-              status: 'completed',
-              completed_at: new Date().toISOString()
             })
           }
         );
