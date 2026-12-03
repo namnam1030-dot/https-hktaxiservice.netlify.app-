@@ -639,19 +639,13 @@
   </main>
 
 <script>
-const USE_MOCK_MODE = true;
+const USE_MOCK_MODE = false;
 const DISPATCH_API_URL = '/.netlify/functions/dispatch';
-
-const TEST_USERS = {
-  admin1: { id: 'admin1', name: '陳生 (管理員)', phone: '68815441', role: 'admin', plate: '管理台' },
-  admin2: { id: 'admin2', name: '李小姐 (調度員)', phone: '90001111', role: 'admin', plate: '調度台' },
-  driver1: { id: 'driver1', name: '張師傅', phone: '91112222', role: 'driver', plate: 'AB 1234', car: '豐田混能的士' },
-  driver2: { id: 'driver2', name: '黃師傅', phone: '93334444', role: 'driver', plate: 'CD 5678', car: 'MAXUS MIFA 7 六座' }
-};
 
 let currentUser = null;
 let currentTab = 'open';
 let orders = [];
+let pollTimer = null;
 
 function applyThemeState(isLight) {
   const root = document.documentElement;
@@ -677,94 +671,47 @@ function toggleDriverTheme() {
   applyThemeState(nextIsLight);
 }
 
-function getInitialMockOrders() {
-  return [
-    {
-      bookingId: '8821',
-      status: 'open',
-      createdAt: '剛剛',
-      pickup: '油麻地站 A1 出口',
-      dropoff: '啟德郵輪碼頭',
-      stopovers: [],
-      carType: '豐田混能的士 (八五折)',
-      estimatedFare: 88,
-      tunnelNote: '中九龍繞道 ($8)',
-      passengers: '2位',
-      luggages: '1件大行李',
-      remarks: '有 1 件 26 吋行李，到站請致電',
-      customerName: '林先生',
-      customerPhone: '98765432',
-      claimedBy: null,
-      claimedAt: null
-    },
-    {
-      bookingId: '8819',
-      status: 'claimed',
-      createdAt: '6 分鐘前',
-      pickup: '香港國際機場一號客運大樓',
-      dropoff: '銅鑼灣時代廣場',
-      stopovers: [],
-      carType: 'MAXUS MIFA 7 豪華六座',
-      estimatedFare: 345,
-      tunnelNote: '西隧 ($25)',
-      passengers: '4位',
-      luggages: '3件行李',
-      remarks: '1號停車場上車',
-      customerName: '王小姐',
-      customerPhone: '61234567',
-      claimedBy: {
-        id: 'driver2',
-        name: '黃師傅',
-        phone: '93334444',
-        plate: 'CD 5678'
-      },
-      claimedAt: '00:15'
-    }
-  ];
-}
-
 function loadState() {
   applyThemeState(document.documentElement.classList.contains('light-theme'));
-
   const savedUser = sessionStorage.getItem('taxi_pwa_user');
   if (savedUser) {
     try { currentUser = JSON.parse(savedUser); } catch (e) {}
   }
+}
 
-  const savedOrders = localStorage.getItem('taxi_test_instant_orders');
-  if (savedOrders) {
-    try { orders = JSON.parse(savedOrders); } catch (e) { orders = getInitialMockOrders(); }
-  } else {
-    orders = getInitialMockOrders();
-    saveOrders();
+async function quickLogin(code) {
+  try {
+    const res = await fetch(DISPATCH_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'login', loginCode: code })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      alert(data.error || '登入失敗');
+      return;
+    }
+    currentUser = data.user;
+    sessionStorage.setItem('taxi_pwa_user', JSON.stringify(currentUser));
+    enterDashboard();
+  } catch (e) {
+    alert('連線後端失敗，請檢查 Netlify Function 部署狀態');
   }
-}
-
-function saveOrders() {
-  localStorage.setItem('taxi_test_instant_orders', JSON.stringify(orders));
-}
-
-function quickLogin(userKey) {
-  currentUser = TEST_USERS[userKey];
-  sessionStorage.setItem('taxi_pwa_user', JSON.stringify(currentUser));
-  enterDashboard();
 }
 
 function handleManualLogin() {
-  const input = document.getElementById('login-phone').value.trim().toLowerCase();
+  const input = document.getElementById('login-phone').value.trim();
   if (!input) {
-    alert('請輸入登入編號或使用下方測試按鈕');
+    alert('請輸入登入編號或電話');
     return;
   }
-  if (input === 'admin' || input === '68815441') return quickLogin('admin1');
-  if (input === '91112222') return quickLogin('driver1');
-  if (input === '93334444') return quickLogin('driver2');
-  alert('測試環境請用「admin / 68815441」或直接撳下方快捷按鈕登入');
+  quickLogin(input);
 }
 
 function logout() {
   currentUser = null;
   sessionStorage.removeItem('taxi_pwa_user');
+  if (pollTimer) clearInterval(pollTimer);
   document.getElementById('login-section').classList.remove('hidden');
   document.getElementById('dashboard-section').classList.add('hidden');
   document.getElementById('logout-btn').classList.add('hidden');
@@ -797,6 +744,8 @@ function enterDashboard() {
   document.getElementById('current-user-plate').innerText = currentUser.plate ? `(${currentUser.plate})` : '';
 
   refreshOrders();
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = setInterval(refreshOrders, 5000);
 }
 
 function switchTab(tab) {
@@ -807,21 +756,17 @@ function switchTab(tab) {
 }
 
 async function refreshOrders() {
-  if (!USE_MOCK_MODE) {
-    try {
-      const res = await fetch(DISPATCH_API_URL + '?role=' + currentUser.role + '&userId=' + currentUser.id);
-      const data = await res.json();
-      if (data.success && Array.isArray(data.orders)) {
-        orders = data.orders;
-      }
-    } catch (e) {
-      console.error('讀取訂單失敗', e);
+  if (!currentUser) return;
+  try {
+    const res = await fetch(`${DISPATCH_API_URL}?userId=${encodeURIComponent(currentUser.id)}`);
+    const data = await res.json();
+    if (res.ok && data.success && Array.isArray(data.orders)) {
+      orders = data.orders;
+      renderOrders();
     }
-  } else {
-    const saved = localStorage.getItem('taxi_test_instant_orders');
-    if (saved) orders = JSON.parse(saved);
+  } catch (e) {
+    console.error('讀取訂單失敗', e);
   }
-  renderOrders();
 }
 
 function renderOrders() {
@@ -857,7 +802,7 @@ function renderOrders() {
 
 function buildOrderCardHtml(order, isAdmin) {
   const isMine = order.claimedBy && currentUser && order.claimedBy.id === currentUser.id;
-  const canViewCustomerPhone = isAdmin || isMine;
+  const canViewCustomerPhone = (isAdmin || isMine) && Boolean(order.customerPhone);
 
   let statusHtml = '';
   if (order.status === 'open') {
@@ -896,7 +841,7 @@ function buildOrderCardHtml(order, isAdmin) {
     driverTrackSection = `
       <div class="driver-track-box">
         <div style="font-weight:900; font-size:16px; margin-bottom:3px;">
-          <i class="fa-solid fa-id-badge"></i> 接單司機：${order.claimedBy.name}（${order.claimedBy.plate}）
+          <i class="fa-solid fa-id-badge"></i> 接單司機：${order.claimedBy.name}（${order.claimedBy.plate || '無車牌'}）
         </div>
         <div>
           司機電話：<a href="tel:+852${order.claimedBy.phone}" style="color:inherit; font-weight:900; text-decoration:underline;">${order.claimedBy.phone}</a>
@@ -931,12 +876,14 @@ function buildOrderCardHtml(order, isAdmin) {
   } else if (order.status === 'claimed') {
     actionsHtml = `
       <div class="action-row">
-        <a href="tel:+852${order.customerPhone}" class="btn-call">
-          <i class="fa-solid fa-phone"></i> 致電乘客
-        </a>
-        <a href="https://wa.me/852${order.customerPhone}" target="_blank" class="btn-wa">
-          <i class="fa-brands fa-whatsapp"></i> WhatsApp
-        </a>
+        ${canViewCustomerPhone ? `
+          <a href="tel:+852${order.customerPhone}" class="btn-call">
+            <i class="fa-solid fa-phone"></i> 致電乘客
+          </a>
+          <a href="https://wa.me/852${order.customerPhone}" target="_blank" class="btn-wa">
+            <i class="fa-brands fa-whatsapp"></i> WhatsApp
+          </a>
+        ` : ''}
         ${isMine ? `<button type="button" class="btn-secondary" onclick="completeOrder('${order.bookingId}')">完成行程</button>` : ''}
         ${isAdmin ? `<button type="button" class="btn-danger" onclick="releaseOrder('${order.bookingId}')">釋放重派</button>` : ''}
       </div>
@@ -971,128 +918,107 @@ function buildOrderCardHtml(order, isAdmin) {
 
 async function claimOrder(bookingId) {
   if (!currentUser || currentUser.role !== 'driver') return;
-
-  if (USE_MOCK_MODE) {
-    const latest = JSON.parse(localStorage.getItem('taxi_test_instant_orders') || '[]');
-    const target = latest.find(o => o.bookingId === bookingId);
-    if (!target || target.status !== 'open') {
-      alert('手慢一步！呢張單啱啱已經被其他司機接咗。');
-      refreshOrders();
+  try {
+    const res = await fetch(DISPATCH_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'claim',
+        bookingId,
+        driverId: currentUser.id
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      alert(data.error || '接單失敗，訂單可能已被接走');
+      await refreshOrders();
       return;
     }
-    const now = new Date();
-    const timeStr = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
-    target.status = 'claimed';
-    target.claimedBy = {
-      id: currentUser.id,
-      name: currentUser.name,
-      phone: currentUser.phone,
-      plate: currentUser.plate
-    };
-    target.claimedAt = timeStr;
-    orders = latest;
-    saveOrders();
-    alert(`接單成功！已解鎖乘客電話：${target.customerPhone}`);
+    const unlockedPhone = data.order?.customerPhone || '';
+    alert(unlockedPhone ? `接單成功！已解鎖乘客電話：${unlockedPhone}` : '接單成功！');
     switchTab('claimed');
-    return;
-  }
-
-  const res = await fetch(DISPATCH_API_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      action: 'claim',
-      bookingId: bookingId,
-      driver: currentUser
-    })
-  });
-  const data = await res.json();
-  if (data.success) {
-    alert('接單成功！');
-    switchTab('claimed');
-    refreshOrders();
-  } else {
-    alert(data.error || '接單失敗，訂單可能已被接走');
-    refreshOrders();
+    await refreshOrders();
+  } catch (e) {
+    alert('接單請求失敗，請稍後再試');
   }
 }
 
-function adminAssignOrder(bookingId, driverKey) {
-  const driver = TEST_USERS[driverKey];
-  if (!driver) return;
-  const target = orders.find(o => o.bookingId === bookingId);
-  if (!target) return;
-
-  const now = new Date();
-  const timeStr = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
-  target.status = 'claimed';
-  target.claimedBy = {
-    id: driver.id,
-    name: driver.name,
-    phone: driver.phone,
-    plate: driver.plate
-  };
-  target.claimedAt = timeStr + ' (管理員指派)';
-  saveOrders();
-  renderOrders();
+async function adminAssignOrder(bookingId, targetDriverLoginCode) {
+  if (!currentUser || currentUser.role !== 'admin') return;
+  try {
+    const res = await fetch(DISPATCH_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'assign',
+        adminId: currentUser.id,
+        bookingId,
+        targetDriverLoginCode
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      alert(data.error || '指派失敗');
+      return;
+    }
+    await refreshOrders();
+  } catch (e) {
+    alert('指派請求失敗');
+  }
 }
 
-function releaseOrder(bookingId) {
+async function releaseOrder(bookingId) {
+  if (!currentUser || currentUser.role !== 'admin') return;
   if (!confirm('確定要取消目前司機接單並重新放出大廳嗎？')) return;
-  const target = orders.find(o => o.bookingId === bookingId);
-  if (!target) return;
-  target.status = 'open';
-  target.claimedBy = null;
-  target.claimedAt = null;
-  saveOrders();
-  renderOrders();
-}
-
-function completeOrder(bookingId) {
-  const target = orders.find(o => o.bookingId === bookingId);
-  if (!target) return;
-  target.status = 'completed';
-  saveOrders();
-  renderOrders();
-}
-
-function simulateNewInstantOrder() {
-  const samples = [
-    { pickup: '油麻地站 A1 出口', dropoff: '啟德郵輪碼頭', carType: '豐田混能的士 (八五折)', fare: 88, tunnel: '中九龍繞道 ($8)', name: '陳小姐', phone: '92228888', remarks: '帶小朋友，請慢駛' },
-    { pickup: '尖沙咀海港城', dropoff: '香港國際機場一號客運大樓', carType: 'MAXUS MIFA 7 豪華六座', fare: 295, tunnel: '西隧 ($25)', name: 'Mr. Wong', phone: '65559999', remarks: '2件大行李箱' },
-    { pickup: '沙田新城市廣場', dropoff: '深圳灣口岸', carType: '豐田混能的士 (八五折)', fare: 248, tunnel: '城隧 ($8)', name: '張先生', phone: '97773333', remarks: '趕過關' }
-  ];
-  const pick = samples[Math.floor(Math.random() * samples.length)];
-  const randomId = String(Math.floor(1000 + Math.random() * 9000));
-
-  orders.unshift({
-    bookingId: randomId,
-    status: 'open',
-    createdAt: '剛剛',
-    pickup: pick.pickup,
-    dropoff: pick.dropoff,
-    stopovers: [],
-    carType: pick.carType,
-    estimatedFare: pick.fare,
-    tunnelNote: pick.tunnel,
-    passengers: '2位',
-    luggages: '2件',
-    remarks: pick.remarks,
-    customerName: pick.name,
-    customerPhone: pick.phone,
-    claimedBy: null,
-    claimedAt: null
-  });
-  saveOrders();
-  switchTab('open');
-}
-
-window.addEventListener('storage', (e) => {
-  if (e.key === 'taxi_test_instant_orders' && currentUser) {
-    orders = JSON.parse(e.newValue || '[]');
-    renderOrders();
+  try {
+    const res = await fetch(DISPATCH_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'release',
+        adminId: currentUser.id,
+        bookingId
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      alert(data.error || '釋放失敗');
+      return;
+    }
+    await refreshOrders();
+  } catch (e) {
+    alert('釋放請求失敗');
   }
-});
+}
+
+async function completeOrder(bookingId) {
+  if (!currentUser) return;
+  try {
+    const res = await fetch(DISPATCH_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'complete',
+        adminId: currentUser.id,
+        bookingId
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      alert(data.error || '更新失敗');
+      return;
+    }
+    await refreshOrders();
+  } catch (e) {
+    alert('更新請求失敗');
+  }
+}
+
+// 測試模式按鈕：直接寫入一筆真實即時單去 Supabase 測試
+async function simulateNewInstantOrder() {
+  alert('請由 booking.html 落一張測試即時單，或直接喺 Supabase instant_orders 新增一筆 status = open 嘅單，畫面會自動更新！');
+  await refreshOrders();
+}
 
 loadState();
 if (currentUser) {
