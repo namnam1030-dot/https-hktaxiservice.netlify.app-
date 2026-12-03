@@ -13,6 +13,9 @@ const TELEGRAM_CHAT_ID_BOOKING = process.env.TELEGRAM_CHAT_ID_BOOKING;
 const DISCORD_WEBHOOK_INSTANT = process.env.DISCORD_WEBHOOK_INSTANT;
 const DISCORD_WEBHOOK_BOOKING = process.env.DISCORD_WEBHOOK_BOOKING;
 
+const SUPABASE_URL = process.env.SUPABASE_URL;
+const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
 function ok(body) {
   return { statusCode: 200, headers: CORS_HEADERS, body: JSON.stringify(body) };
 }
@@ -41,9 +44,69 @@ function parseDiscordWebhook(url) {
 }
 
 // ============================================
+// ⭐ 即時訂單同步寫入 Supabase instant_orders
+// ============================================
+async function syncInstantOrderToSupabase(data, bookingId, discordMessageId, telegramMessageId) {
+  if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
+    console.warn('[Supabase Sync] 缺少 SUPABASE_URL 或 SUPABASE_SERVICE_ROLE_KEY，已跳過');
+    return null;
+  }
+
+  const cleanUrl = SUPABASE_URL.replace(/\/+$/, '');
+  const passengerLabel =
+    [data.contactSurname, data.contactTitle].filter(Boolean).join('') ||
+    data.surname ||
+    '客人';
+
+  const stopoversArr = Array.isArray(data.stopoverTexts)
+    ? data.stopoverTexts
+    : (typeof data.stopover === 'string' && data.stopover.trim()
+        ? data.stopover.split(' / ').map(s => s.trim()).filter(Boolean)
+        : []);
+
+  const row = {
+    booking_id: String(bookingId),
+    status: 'open',
+    pickup: String(data.pickup || '').trim(),
+    dropoff: String(data.dropoff || '').trim(),
+    stopovers: stopoversArr,
+    car_type: String(data.carType || data.selectedCarName || '的士').trim(),
+    estimated_fare: Number(data.totalFare) || 0,
+    base_fare: Number(data.currentBaseFare) || 0,
+    tunnel_fee: Number(data.tunnelFee) || 0,
+    tunnel_note: String(data.tunnelNote || '無').trim(),
+    passengers: String(data.passengers || '1 人').trim(),
+    luggages: String(data.luggages || '0 件').trim(),
+    remarks: String(data.remarks || '').trim(),
+    customer_name: passengerLabel,
+    customer_phone: String(data.phone || '').trim(),
+    discord_message_id: discordMessageId ? String(discordMessageId) : null,
+    telegram_message_id: telegramMessageId ? String(telegramMessageId) : null
+  };
+
+  const res = await fetch(`${cleanUrl}/rest/v1/instant_orders`, {
+    method: 'POST',
+    headers: {
+      apikey: SUPABASE_SERVICE_ROLE_KEY,
+      Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+      'Content-Type': 'application/json',
+      Prefer: 'return=representation'
+    },
+    body: JSON.stringify(row)
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Supabase instant_orders 寫入失敗 (${res.status}): ${errText}`);
+  }
+
+  const inserted = await res.json().catch(() => null);
+  console.log('✅ 已寫入 Supabase instant_orders，bookingId:', bookingId);
+  return Array.isArray(inserted) ? inserted[0] : inserted;
+}
+
+// ============================================
 // ⭐ 電話號碼統一處理 - 必須與 booking.html 一字不差
-// 輸入：任何格式（91234567 / +852... / +86... / 00852...）
-// 輸出：{ display: 顯示用, tel: tel: 用（帶 + 國碼）, wa: wa.me 用（唔帶 +） }
 // ============================================
 function normalizePhone(input) {
   const raw = String(input || '').trim();
@@ -53,24 +116,23 @@ function normalizePhone(input) {
   let clean = raw.replace(/[^\d]/g, '');
   if (!clean) return { display: raw, tel: '', wa: '' };
 
-  // 00 國際前綴（00852... → 852...）
   if (clean.indexOf('00') === 0) clean = clean.substring(2);
 
   let intl = '';
   if (hasPlus) {
     intl = '+' + clean;
   } else if (clean.length === 8) {
-    intl = '+852' + clean;                                  // 香港 8 位
+    intl = '+852' + clean;
   } else if (clean.length === 11 && clean.indexOf('852') === 0) {
-    intl = '+' + clean;                                     // 香港 852 開頭
+    intl = '+' + clean;
   } else if (clean.length === 13 && clean.indexOf('86') === 0) {
-    intl = '+' + clean;                                     // 中國 86 + 11 位
+    intl = '+' + clean;
   } else if (clean.length === 12 && clean.indexOf('86') === 0) {
-    intl = '+' + clean;                                     // 中國 86 + 10 位
+    intl = '+' + clean;
   } else if (clean.length === 11 && clean.charAt(0) === '1') {
-    intl = '+86' + clean;                                   // 中國大陸手機冇國碼
+    intl = '+86' + clean;
   } else {
-    intl = clean;                                           // 其他：原樣（冇 +）
+    intl = clean;
   }
 
   return {
@@ -80,12 +142,10 @@ function normalizePhone(input) {
   };
 }
 
-// ⭐ 顯示用號碼：唔顯示 +852（保留原有空格/分隔，只拎走 +852 / 852 / 00852 前綴）
 function formatDisplayPhoneWithout852(labelOrRaw, telOrNormalized) {
   const norm = telOrNormalized ? normalizePhone(telOrNormalized) : normalizePhone(labelOrRaw);
   const rawLabel = String(labelOrRaw || norm.display || '').trim();
 
-  // 如果 tel 係香港 +852 開頭（12位：+852 + 8位），優先拎最後 8 位或清走前綴
   if (/^\+852\d{8}$/.test(norm.tel)) {
     const withoutPrefix = rawLabel
       .replace(/^\+?0*852[\s\-]*/i, '')
@@ -97,9 +157,6 @@ function formatDisplayPhoneWithout852(labelOrRaw, telOrNormalized) {
   return rawLabel || norm.display;
 }
 
-// ⭐ 依平台格式化電話：
-// - Telegram：直接輸出帶 + 國碼純文字（如 +85291234567），交由客戶端自動偵測撥號
-// - Discord：保留 <tel:+852...>
 function formatPhoneLinksForPlatform(body, platform = 'discord') {
   if (!body) return body;
   let result = String(body);
@@ -118,17 +175,14 @@ function formatPhoneLinksForPlatform(body, platform = 'discord') {
     return '📞 **<tel:' + intlPhone + '>**';
   }
 
-  // 1. 處理前端已生成嘅 markdown：📞 **[號碼](tel:...)**
   result = result.replace(/📞\s*\*\*\[([^\]]+)\]\(tel:([^)]+)\)\*\*/g, function(_, label, tel) {
     return renderPhoneToken(label, tel);
   });
 
-  // 2. 處理舊前端格式：📞 [號碼](tel:...)
   result = result.replace(/📞\s*\[([^\]]+)\]\(tel:([^)]+)\)/g, function(_, label, tel) {
     return renderPhoneToken(label, tel);
   });
 
-  // 3. 處理純文字電話：📞 77667766 或 📞 +852 7766 7766
   result = result.replace(/📞\s*(\+?\d[\d\s\-]{6,})/g, function(match, phone, offset) {
     const after = result.slice(offset + match.length);
     if (after.startsWith('](') || after.startsWith('**](')) return match;
@@ -235,10 +289,23 @@ exports.handler = async (event) => {
       const instantBookingId = incomingBookingId || generateBookingId();
       console.log('即時訂單，跳過 Calendar。bookingId:', instantBookingId);
 
-      await sendDiscordNotification(bookingData, instantBookingId, false, isEdit, changedFields, channelType);
+      const discordMsgId = await sendDiscordNotification(bookingData, instantBookingId, true, isEdit, changedFields, channelType);
 
       const tgMsg = buildDiscordMessage(bookingData, instantBookingId, isEdit === true, changedFields || null, 'telegram');
-      await sendTelegramNotification(tgMsg, channelType);
+      const tgResult = await sendTelegramNotification(tgMsg, channelType);
+
+      if (!isEdit) {
+        try {
+          await syncInstantOrderToSupabase(
+            bookingData,
+            instantBookingId,
+            discordMsgId || null,
+            (tgResult && tgResult.messageId) || null
+          );
+        } catch (dbErr) {
+          console.error('[Supabase Sync] 寫入失敗（不阻斷落單）：', dbErr.message || dbErr);
+        }
+      }
 
       return ok({ success: true, bookingId: instantBookingId, updated: isEdit });
     }
@@ -267,7 +334,6 @@ exports.handler = async (event) => {
   }
 };
 
-// ⭐ 保留 tel: 連結（轉 <a href="tel:...">），Android Telegram 可撳撥號
 function convertToTelegramHtml(text) {
   if (!text) return '';
   let result = String(text);
@@ -601,8 +667,6 @@ function buildDiscordMessage(data, bookingId, isUpdate, changedFields, platform 
 
   body = body.replace(/🔸/g, '🔴');
   body = insertBookingIdAfterFare(body, bookingId);
-
-  // ⭐ 依平台處理電話：Telegram 出帶 + 國碼純文字；Discord 保留 <tel:+852...>
   body = formatPhoneLinksForPlatform(body, platform);
 
   const isInstantOrder = (body.indexOf('⚡ 即時訂單 ⚡') >= 0) || (data.orderType === 'instant');
