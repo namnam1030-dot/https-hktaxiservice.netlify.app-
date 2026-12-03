@@ -1513,6 +1513,9 @@ function submitBookingAfterUpgrade() {
     var changedFields = null;
     if (editingBookingId) changedFields = computeChangedFields(carDisplayText);
 
+    var finalTunnelsForDb = getFinalTunnels();
+    var tunnelNoteForDb = finalTunnelsForDb.length > 0 ? finalTunnelsForDb.join(' + ') : '無';
+
     var bookingData = {
         pickup: data.pickup, stopover: data.stopoverTexts.join(' / '), stopoverTexts: data.stopoverTexts,
         dropoff: data.dropoff, date: data.date || '', time: data.time || '',
@@ -1523,7 +1526,7 @@ function submitBookingAfterUpgrade() {
         totalFare: data.totalFareForWhatsApp, flightNo: data.flightNo, upgradeOption: carDisplayText,
         feeMode: minCharge ? '最低消費' : (selectedFareMode === 'discount' ? getDiscountLabel() : '正價按錶收費'),
         isMinimumCharge: minCharge, minimumChargeTotal: minChargeTotal, surcharge: selectedSurcharge,
-        tunnelFee: currentTunnelFee, fullMessage: fullMessage, customerMessage: customerMessage,
+        tunnelFee: currentTunnelFee, tunnelNote: tunnelNoteForDb, fullMessage: fullMessage, customerMessage: customerMessage,
         orderType: orderType, isWechatCustomer: data.isWechatCustomer === true,
         bookingId: editingBookingId || undefined, changedFields: changedFields || undefined,
         currentBaseFare: currentBaseFare, currentTunnelFee: currentTunnelFee,
