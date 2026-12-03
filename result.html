@@ -138,11 +138,10 @@
     @keyframes mifaFleetBtnBlink { 0%, 100% { opacity: 1; transform: scale(1); box-shadow: 0 4px 12px rgba(255, 242, 0, 0.4); } 50% { opacity: 0.75; transform: scale(1.03); box-shadow: 0 8px 22px rgba(255, 242, 0, 0.9); } }
     .mifa-fleet-btn-blink { animation: mifaFleetBtnBlink 1.2s ease-in-out infinite !important; }
     .mifa-fleet-btn-blink:hover { animation-play-state: paused; opacity: 1; transform: scale(1.05); box-shadow: 0 8px 22px rgba(255, 242, 0, 0.9); }
-    
-    /* ⭐ 恢復中文 4 欄，英文動態切換 2 欄 */
+
     #tunnel-btns { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 8px; }
     #tunnel-btns.en-layout { grid-template-columns: repeat(2, 1fr); }
-    
+
     .tunnel-btn { width: 100%; padding: 0.5rem 0.25rem; border-radius: 0.5rem; font-size: 14px; font-weight: 700; cursor: pointer; transition: all 0.15s ease; border: 1px solid #374151; background-color: rgba(0, 0, 0, 0.4); color: #9CA3AF; display: flex; align-items: center; justify-content: center; gap: 0.3rem; white-space: nowrap; text-align: center; }
     #tunnel-btns.en-layout .tunnel-btn { white-space: normal; word-break: break-word; line-height: 1.2; }
 
@@ -469,14 +468,14 @@ function normalizeLocation(loc, isPickup = false) {
     if (trimmed.includes("香園圍") || trimmed.includes("香园围") || trimmed.includes("香園圍口岸") || trimmed.includes("香园围口岸") || trimmed.includes("蓮塘") || trimmed.includes("莲塘")) {
         return new google.maps.LatLng(22.551972, 114.153694);
     }
-    
+
     if (trimmed.includes("皇崗口岸") || trimmed.includes("皇岗口岸") || trimmed.includes("新皇崗口岸") || trimmed.includes("新皇岗口岸") || trimmed.includes("皇崗") || trimmed.includes("皇岗")) {
         if (isPickup) {
             return new google.maps.LatLng(22.518139, 114.070583);
         }
         return new google.maps.LatLng(22.518611, 114.070361);
     }
-    
+
     if (trimmed.includes("深圳灣") || trimmed.includes("深圳湾")) {
         return new google.maps.LatLng(22.475889, 113.955944);
     }
@@ -514,10 +513,12 @@ function processRoutes(routes, isShenzhenBay) {
     return [fastest.route, shortest.route];
 }
 
+// ⭐ 中九龍繞道（劃一 HK$8；12月6日起收費）已加入 tunnelDatabase
 const tunnelDatabase = [
     { name: "紅隧 (連回程)", nameEn: "Cross-Harbour Tunnel (Round Trip)", shortName: "紅隧", shortNameEn: "Cross-Harbour", fee: 50, discountFee: 25, lat: 22.2896118, lng: 114.1823943, radius: 300, entryA: { lat: 22.286083, lng: 114.182917 }, entryB: { lat: 22.298722, lng: 114.180889 } },
     { name: "東隧 (連回程)", nameEn: "Eastern Harbour Crossing (Round Trip)", shortName: "東隧", shortNameEn: "Eastern Harbour", fee: 50, discountFee: 25, lat: 22.294889, lng: 114.22223, radius: 300, entryA: { lat: 22.290806, lng: 114.214278 }, entryB: { lat: 22.298417, lng: 114.229306 } },
     { name: "西隧 (連回程)", nameEn: "Western Harbour Crossing (Round Trip)", shortName: "西隧", shortNameEn: "Western Harbour", fee: 50, discountFee: 25, lat: 22.2940599, lng: 114.150204, radius: 300, entryA: { lat: 22.290528, lng: 114.146694 }, entryB: { lat: 22.298694, lng: 114.154528 } },
+    { name: "中九龍繞道", nameEn: "Central Kowloon Bypass", shortName: "中九龍", shortNameEn: "Central Kowloon", fee: 8, discountFee: 8, lat: 22.318000, lng: 114.185500, radius: 220, entryA: { lat: 22.309500, lng: 114.165500 }, entryB: { lat: 22.326500, lng: 114.205500 } },
     { name: "香港仔隧道", nameEn: "Aberdeen Tunnel", shortName: "香港仔", shortNameEn: "Aberdeen", fee: 8, discountFee: 8, lat: 22.2614503, lng: 114.1799975, radius: 300, entryA: { lat: 22.255417, lng: 114.179806 }, entryB: { lat: 22.265306, lng: 114.180667 } },
     { name: "大老山隧道", nameEn: "Tate's Cairn Tunnel", shortName: "大老山", shortNameEn: "Tate's Cairn", fee: 20, discountFee: 20, lat: 22.368694, lng: 114.212944, radius: 500, entryA: { lat: 22.342139, lng: 114.204556 }, entryB: { lat: 22.375722, lng: 114.213500 } },
     { name: "獅子山隧道", nameEn: "Lion Rock Tunnel", shortName: "獅隧", shortNameEn: "Lion Rock", fee: 8, discountFee: 8, lat: 22.3527046, lng: 114.1764997, radius: 300, entryA: { lat: 22.346278, lng: 114.180917 }, entryB: { lat: 22.356778, lng: 114.173333 } },
@@ -601,10 +602,8 @@ function isHKIsland(locationText, latLng) {
     return false;
 }
 
-// ⭐ 核心修改：文字匹配優先，如果認到 HKI_S 或 HKI_N，自動補上 HKI 父區域
 function getLocationZone(locationText, latLng) {
     let zones = [];
-    // 1. 優先使用文字匹配
     if (locationText) {
         const text = String(locationText);
         for (const zone in ZONE_KEYWORDS) {
@@ -615,27 +614,24 @@ function getLocationZone(locationText, latLng) {
         }
     }
     if (zones.length > 0) {
-        // ⭐ 自動補全：如果係港島南(HKI_S)或港島北(HKI_N)，補上 HKI，確保紅/東/西隧正常匹配
         if ((zones.includes('HKI_N') || zones.includes('HKI_S')) && !zones.includes('HKI')) {
             zones.push('HKI');
         }
         return zones;
     }
 
-    // 2. 如果文字匹配不到，再用座標兜底
     if (latLng && typeof latLng.lat === 'function') {
         const lat = latLng.lat();
         const lng = latLng.lng();
-        
+
         if (lat > 22.45 && lng < 114.10) return ['SZ'];
         if (lat >= 22.15 && lat <= 22.38 && lng >= 113.75 && lng <= 114.10) return ['LANTAU'];
-        
-        // 港島 - 同時返回 HKI 及 HKI_N / HKI_S
+
         if (lat >= 22.19 && lat <= 22.30 && lng >= 114.10 && lng <= 114.30) {
             if (lat < 22.265) return ['HKI', 'HKI_S'];
             return ['HKI', 'HKI_N'];
         }
-        
+
         if (lat >= 22.25 && lat <= 22.45 && lng >= 114.20 && lng <= 114.45) return ['NTE_S'];
         if (lat > 22.295 && lat <= 22.36 && lng > 114.14 && lng < 114.25) return ['KLN'];
         if (lat > 22.33 && lat <= 22.55 && lng > 114.14 && lng < 114.45) return ['NTE'];
@@ -650,7 +646,7 @@ function isTunnelRelevantForSegment(tunnelName, startText, endText, startLatLng,
 
     const startZones = getLocationZone(startText, startLatLng);
     const endZones = getLocationZone(endText, endLatLng);
-    
+
     if (startZones.length === 0 || endZones.length === 0) {
         return true;
     }
@@ -679,10 +675,10 @@ function getTuenMunRoadAvoidancePoint(pickupVal, dropoffVal, stopoverTexts, orig
         const endZones = getLocationZone(dropoffVal, dLatLng);
         const isStartEast = startZones.includes('NTE') || startZones.includes('NTE_S') || startZones.includes('KLN');
         const isEndEast = endZones.includes('NTE') || endZones.includes('NTE_S') || endZones.includes('KLN');
-        
+
         const isFromSZ = pickupVal.includes("深圳灣") || pickupVal.includes("深圳湾");
         const isToSZ = dropoffVal.includes("深圳灣") || dropoffVal.includes("深圳湾");
-        
+
         if (isStartEast && isEndEast && !isFromSZ && !isToSZ) {
             return null;
         }
@@ -734,7 +730,6 @@ function getTuenMunRoadAvoidancePoint(pickupVal, dropoffVal, stopoverTexts, orig
     return TUEN_MUN_ROAD_POINT;
 }
 
-// ⭐ 核心修改：移除硬編碼，改用經緯度自動找最近入口
 function resolveTunnelWaypoint(tunnelName, startText, endText, startLatLng) {
     const tunnel = tunnelDatabase.find(t => t.shortName === tunnelName);
     if (!tunnel) return null;
@@ -748,7 +743,6 @@ function resolveTunnelWaypoint(tunnelName, startText, endText, startLatLng) {
 
     if (!isTunnelRelevantForSegment(tunnelName, startText, endText, startLatLng, dLatLng)) return null;
 
-    // ⭐ 不硬編碼 entryA 或 entryB，直接讓 getTunnelEntryPoint 根據起點真實座標找最近的入口
     return getTunnelEntryPoint(tunnel, _originLatLngCache);
 }
 
@@ -849,7 +843,7 @@ function checkTunnelsForRoute(route, isDiscount = false) {
         }
         if (triggered) {
             matchedTunnels.push(tunnel);
-            totalTunnelFee += isDiscount ? (tunnel.discountFee || tunnel.fee) : tunnel.fee;
+            totalTunnelFee += isDiscount ? (tunnel.discountFee !== undefined ? tunnel.discountFee : tunnel.fee) : tunnel.fee;
         }
     });
     return { matchedTunnels, totalTunnelFee };
@@ -879,9 +873,9 @@ function calculateFareWithGoogle() {
     let pickupVal = routeData.pickup || '';
     let dropoffVal = routeData.dropoff || '';
     let stopoverTexts = routeData.stopovers || [];
-    
+
     isShenzhenBay = (pickupVal.indexOf('深圳灣') >= 0 || pickupVal.indexOf('深圳湾') >= 0 || pickupVal.indexOf('皇崗') >= 0 || pickupVal.indexOf('皇岗') >= 0);
-    
+
     if (!pickupVal || !dropoffVal) {
         alert(currentLang === 'en' ? "Please enter both Pickup and Destination locations." : "請先輸入起點及目的地！");
         window.location.href = 'index.html';
@@ -911,7 +905,7 @@ function calculateFareWithGoogle() {
 function geocodeAddressToLatLng(address) {
     return new Promise((resolve) => {
         if (!window.google) return resolve(address);
-        
+
         if (google.maps.places && google.maps.places.PlacesService) {
             var dummyDiv = document.createElement('div');
             var service = new google.maps.places.PlacesService(dummyDiv);
@@ -956,18 +950,18 @@ function geocodeAddressToLatLng(address) {
 async function getLocationObjectAsync(textVal, isPickup, placeIdKey, latKey, lngKey) {
     var norm = normalizeLocation(textVal, isPickup);
     if (typeof norm !== 'string') return norm;
-    
+
     if (routeData && routeData[latKey] != null && routeData[lngKey] != null) {
         return new google.maps.LatLng(routeData[latKey], routeData[lngKey]);
     }
-    
+
     if (routeData && routeData[placeIdKey]) {
         if (isPickup) {
             return await geocodeAddressToLatLng(textVal);
         }
         return { placeId: routeData[placeIdKey] };
     }
-    
+
     return await geocodeAddressToLatLng(textVal);
 }
 
@@ -1653,7 +1647,7 @@ function toggleLanguage() {
     applyLanguage();
     renderTunnelButtons();
     if (typeof updateMifaDiscountBanner === 'function') updateMifaDiscountBanner();
-    
+
     if (currentRouteResults && currentRouteResults.routes && currentRouteResults.routes.length > 0) {
         let pickupVal = routeData ? routeData.pickup || '' : '';
         let dropoffVal = routeData ? routeData.dropoff || '' : '';
@@ -1768,7 +1762,7 @@ if ('serviceWorker' in navigator) {
     <main>
     <section id="result-section" class="w-full px-0">
         <div class="bg-brand-gray border-y border-gray-800 p-4 shadow-2xl">
-            
+
             <div class="flex justify-between items-center mb-2 gap-2">
                 <h3 class="text-lg font-bold flex items-center gap-2 text-white">
                     <i class="fa-solid fa-route text-brand-yellow"></i> <span data-i18n="result_title">路線規劃結果</span>
@@ -1784,7 +1778,7 @@ if ('serviceWorker' in navigator) {
             </div>
 
             <div id="result-content" class="hidden">
-                
+
                 <div id="map" class="w-full h-56 rounded-xl border border-gray-700 mb-3 shadow-lg overflow-hidden"></div>
 
                 <div id="route-options-container" class="hidden mb-4 p-3 bg-gray-900/90 rounded-xl border border-gray-800">
@@ -1832,7 +1826,7 @@ if ('serviceWorker' in navigator) {
                             <span data-i18n="res_base_fee">跳錶基本收費：</span>
                             <span class="text-white font-bold">HK$ <span id="res-base-fare">0</span></span>
                         </div>
-                        
+
                         <div id="res-tunnel-row" class="hidden flex justify-between items-center text-sky-300">
                             <span data-i18n="res_tunnel_fee">預計自動偵測隧道費：</span>
                             <span class="font-bold">+HK$ <span id="res-tunnel-val">0</span></span>
@@ -1864,12 +1858,12 @@ if ('serviceWorker' in navigator) {
 
                 <div class="mt-4 p-3 bg-gray-900/90 border border-gray-800 rounded-xl">
                     <p class="text-sm font-bold text-white mb-2 flex items-center gap-1.5">
-                        <i class="fa-solid fa-tag text-brand-yellow"></i> 
-                        <span data-i18n="fee_mode_title">收費模式</span> 
+                        <i class="fa-solid fa-tag text-brand-yellow"></i>
+                        <span data-i18n="fee_mode_title">收費模式</span>
                         <span class="text-brand-yellow text-xs" data-i18n="required_mark">* (必須選擇)</span>
                     </p>
                     <p class="text-xs text-gray-400 mb-3" data-i18n="min_fare_note">所有行程最低消費$100</p>
-                    
+
                     <div class="space-y-3">
                         <label class="flex items-start gap-3 cursor-pointer bg-brand-dark border border-gray-800 rounded-xl p-3 hover:border-brand-yellow transition relative">
                             <input type="checkbox" id="fare-mode-normal" class="fare-mode-checkbox mt-1 rounded text-brand-yellow focus:ring-brand-yellow w-4 h-4" onchange="handleFareModeSelection('normal')">
@@ -1934,7 +1928,7 @@ if ('serviceWorker' in navigator) {
             <a href="https://www.threads.net/@hktaxi688" target="_blank" rel="noopener noreferrer" class="social-threads-btn w-44 py-2 rounded-full font-bold text-xs flex items-center justify-center gap-2 transition shadow-md bg-black text-white hover:opacity-90">
                 <i class="fa-brands fa-threads text-lg"></i> Threads
             </a>
-            
+
             <a href="https://wa.me/85268815441?text=%E4%BD%A0%E5%A5%BD%EF%BC%8C%E6%88%91%E6%83%B3%E6%9F%A5%E8%A9%A2%E9%A0%90%E7%B4%84%E7%9A%84%E5%A3%AB%E6%9C%8D%E5%8B%99%EF%BC%81" target="_blank" id="whatsapp-btn" class="w-44 py-2 rounded-full font-bold text-xs flex items-center justify-center gap-2 shadow-md">
                 <i class="fa-brands fa-whatsapp text-lg"></i> <span data-i18n="whatsapp_inquiry">WhatsApp</span>
             </a>
