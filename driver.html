@@ -1,0 +1,1103 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+<meta charset="UTF-8">
+<meta name="color-scheme" content="dark light">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#FFF200">
+<link rel="apple-touch-icon" href="icon.jpeg">
+<title>司機接單及管理員調度系統 | 24小時網約的士</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+
+<!-- 搶先套用主題色，避免閃屏 -->
+<script>
+(function() {
+  var isLight = false;
+  try {
+    var saved = localStorage.getItem('taxiTheme');
+    var override = localStorage.getItem('taxiThemeUserOverride') === '1';
+    if (override && (saved === 'light' || saved === 'dark')) {
+      isLight = saved === 'light';
+    } else {
+      isLight = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches;
+    }
+  } catch (e) {}
+
+  var root = document.documentElement;
+  root.classList.toggle('light-theme', isLight);
+  root.style.backgroundColor = isLight ? '#F8FAFC' : '#0B0B0B';
+  root.style.color = isLight ? '#111827' : '#FFFFFF';
+  root.style.colorScheme = isLight ? 'light' : 'dark';
+  root.setAttribute('data-theme', isLight ? 'light' : 'dark');
+})();
+</script>
+
+<style>
+  :root {
+    --brand-yellow: #FFF200;
+    --brand-yellow-soft: rgba(255, 242, 0, 0.18);
+    --bg-dark: #0B0B0B;
+    --card-bg: #171717;
+    --sub-bg: #0F0F0F;
+    --border-color: #2E2E2E;
+    --text-main: #FFFFFF;
+    --text-secondary: #E5E7EB;
+    --text-muted: #9CA3AF;
+    --green: #10B981;
+    --red: #EF4444;
+    --blue: #38BDF8;
+    --fare-color: #FFF200;
+    --sim-bg: rgba(56, 189, 248, 0.12);
+    --sim-border: #0284C7;
+    --sim-text: #7DD3FC;
+    --track-bg: rgba(16, 185, 129, 0.14);
+    --track-border: rgba(16, 185, 129, 0.45);
+    --track-text: #A7F3D0;
+  }
+
+  /* 淺色主題變數 */
+  html.light-theme,
+  html[data-theme="light"] {
+    --brand-yellow: #FFF200;
+    --brand-yellow-soft: rgba(255, 242, 0, 0.45);
+    --bg-dark: #F3F4F6;
+    --card-bg: #FFFFFF;
+    --sub-bg: #F9FAFB;
+    --border-color: #D1D5DB;
+    --text-main: #111827;
+    --text-secondary: #1F2937;
+    --text-muted: #4B5563;
+    --green: #059669;
+    --red: #DC2626;
+    --blue: #0284C7;
+    --fare-color: #B45309;
+    --sim-bg: rgba(2, 132, 199, 0.08);
+    --sim-border: #0284C7;
+    --sim-text: #0369A1;
+    --track-bg: rgba(5, 150, 105, 0.1);
+    --track-border: #059669;
+    --track-text: #065F46;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html { font-size: 112%; }
+
+  body {
+    background-color: var(--bg-dark);
+    color: var(--text-main);
+    font-family: 'PingFang HK', 'Microsoft JhengHei', -apple-system, sans-serif;
+    font-size: 17px;
+    line-height: 1.5;
+    padding-bottom: 92px;
+    transition: background-color 0.2s ease, color 0.2s ease;
+  }
+
+  /* 頂部導航欄 */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    background: var(--brand-yellow);
+    color: #000000;
+    padding: 13px 16px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.25);
+  }
+  .topbar-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .topbar-title {
+    font-weight: 900;
+    font-size: 19px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: #000000;
+  }
+  .topbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .role-badge {
+    font-size: 13px;
+    font-weight: 900;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: #000000;
+    color: var(--brand-yellow);
+  }
+  .btn-theme, .btn-logout {
+    background: rgba(0,0,0,0.1);
+    border: 1.5px solid #000000;
+    color: #000000;
+    font-weight: 800;
+    font-size: 14px;
+    padding: 6px 11px;
+    border-radius: 9px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+  .btn-theme:hover, .btn-logout:hover {
+    background: rgba(0,0,0,0.18);
+  }
+
+  .container {
+    max-width: 720px;
+    margin: 0 auto;
+    padding: 16px;
+  }
+
+  /* 登入畫面 */
+  .login-card {
+    background: var(--card-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 18px;
+    padding: 24px 20px;
+    margin-top: 18px;
+    box-shadow: 0 6px 20px rgba(0,0,0,0.12);
+  }
+  .login-card h2 {
+    font-size: 23px;
+    font-weight: 900;
+    color: var(--fare-color);
+    margin-bottom: 8px;
+  }
+  .login-card p {
+    font-size: 16px;
+    color: var(--text-muted);
+    margin-bottom: 20px;
+  }
+  .form-group { margin-bottom: 16px; }
+  .form-group label {
+    display: block;
+    font-size: 15px;
+    color: var(--text-secondary);
+    margin-bottom: 7px;
+    font-weight: 800;
+  }
+  .form-input {
+    width: 100%;
+    background: var(--sub-bg);
+    border: 1.5px solid var(--border-color);
+    color: var(--text-main);
+    padding: 13px 14px;
+    border-radius: 12px;
+    font-size: 17px;
+  }
+  .form-input:focus {
+    outline: none;
+    border-color: #0284C7;
+  }
+  .btn-primary {
+    width: 100%;
+    background: var(--brand-yellow);
+    color: #000000;
+    border: 2px solid #000000;
+    padding: 14px;
+    border-radius: 12px;
+    font-size: 18px;
+    font-weight: 900;
+    cursor: pointer;
+    margin-top: 6px;
+  }
+
+  /* 測試帳號快捷切換列 */
+  .demo-accounts {
+    margin-top: 22px;
+    padding-top: 18px;
+    border-top: 1.5px dashed var(--border-color);
+  }
+  .demo-accounts-title {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text-muted);
+    margin-bottom: 12px;
+  }
+  .demo-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .demo-btn {
+    background: var(--sub-bg);
+    border: 1.5px solid var(--border-color);
+    color: var(--text-main);
+    padding: 12px 10px;
+    border-radius: 12px;
+    font-size: 15px;
+    font-weight: 800;
+    cursor: pointer;
+    text-align: center;
+    line-height: 1.35;
+  }
+  .demo-btn:hover { border-color: #0284C7; }
+  .demo-btn.admin {
+    border-color: var(--blue);
+    color: var(--sim-text);
+  }
+  .demo-sub {
+    display: block;
+    font-size: 13px;
+    font-weight: 600;
+    opacity: 0.85;
+    margin-top: 3px;
+  }
+
+  /* 狀態統計列 (管理員專用) */
+  .admin-stats {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+    margin-bottom: 16px;
+  }
+  .stat-box {
+    background: var(--card-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 14px;
+    padding: 12px 8px;
+    text-align: center;
+  }
+  .stat-num {
+    font-size: 26px;
+    font-weight: 900;
+    color: var(--fare-color);
+  }
+  .stat-label {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text-muted);
+    margin-top: 3px;
+  }
+
+  /* 分頁 Tab */
+  .tabs {
+    display: flex;
+    gap: 10px;
+    margin-bottom: 16px;
+  }
+  .tab-btn {
+    flex: 1;
+    background: var(--card-bg);
+    border: 1.5px solid var(--border-color);
+    color: var(--text-muted);
+    padding: 12px 10px;
+    border-radius: 12px;
+    font-size: 16px;
+    font-weight: 900;
+    cursor: pointer;
+  }
+  .tab-btn.active {
+    background: var(--brand-yellow);
+    color: #000000;
+    border-color: #000000;
+  }
+
+  /* 模擬新單測試工具列 */
+  .sim-bar {
+    background: var(--sim-bg);
+    border: 1.5px dashed var(--sim-border);
+    border-radius: 14px;
+    padding: 12px 14px;
+    margin-bottom: 16px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--sim-text);
+  }
+  .btn-sim {
+    background: #0284C7;
+    color: #FFFFFF;
+    border: none;
+    padding: 9px 14px;
+    border-radius: 10px;
+    font-weight: 800;
+    font-size: 14px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  /* 訂單卡片 */
+  .order-card {
+    background: var(--card-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 16px;
+    padding: 16px;
+    margin-bottom: 14px;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.08);
+  }
+  .order-card.open { border-left: 6px solid #EAB308; }
+  .order-card.claimed { border-left: 6px solid var(--green); }
+  .order-card.completed { border-left: 6px solid #9CA3AF; opacity: 0.8; }
+
+  .order-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 12px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border-color);
+  }
+  .order-id {
+    font-weight: 900;
+    font-size: 18px;
+    color: var(--fare-color);
+  }
+  .order-time {
+    font-size: 14px;
+    color: var(--text-muted);
+    font-weight: 600;
+  }
+  .status-pill {
+    font-size: 14px;
+    font-weight: 900;
+    padding: 4px 11px;
+    border-radius: 999px;
+  }
+  .status-open {
+    background: var(--brand-yellow-soft);
+    color: var(--fare-color);
+    border: 1px solid #EAB308;
+  }
+  .status-claimed {
+    background: rgba(16, 185, 129, 0.16);
+    color: var(--green);
+    border: 1px solid var(--green);
+  }
+  .status-completed {
+    background: rgba(156, 163, 175, 0.2);
+    color: var(--text-muted);
+  }
+
+  .route-box {
+    background: var(--sub-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    padding: 12px;
+    margin-bottom: 12px;
+    font-size: 18px;
+    font-weight: 800;
+    line-height: 1.55;
+  }
+  .route-row { display: flex; gap: 10px; margin-bottom: 6px; }
+  .route-row:last-child { margin-bottom: 0; }
+  .dot-start { color: var(--green); font-weight: 900; flex-shrink: 0; }
+  .dot-end { color: var(--red); font-weight: 900; flex-shrink: 0; }
+
+  .meta-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px 10px;
+    font-size: 15px;
+    color: var(--text-secondary);
+    margin-bottom: 12px;
+  }
+  .fare-highlight {
+    color: var(--fare-color);
+    font-weight: 900;
+    font-size: 20px;
+  }
+
+  /* 客人資料區（私隱控制） */
+  .customer-box {
+    background: var(--sub-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    padding: 12px;
+    margin-bottom: 12px;
+    font-size: 16px;
+  }
+  .customer-phone {
+    color: var(--fare-color);
+    font-weight: 900;
+    font-size: 19px;
+  }
+  .masked-hint {
+    color: var(--text-muted);
+    font-size: 15px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  /* 管理員專屬：接單司機追蹤框 */
+  .driver-track-box {
+    background: var(--track-bg);
+    border: 1.5px solid var(--track-border);
+    border-radius: 12px;
+    padding: 12px;
+    margin-bottom: 12px;
+    font-size: 15px;
+    color: var(--track-text);
+  }
+
+  /* 操作按鈕列 */
+  .action-row {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .btn-accept {
+    flex: 1;
+    background: var(--brand-yellow);
+    color: #000000;
+    border: 2px solid #000000;
+    padding: 13px 14px;
+    border-radius: 12px;
+    font-size: 18px;
+    font-weight: 900;
+    cursor: pointer;
+  }
+  .btn-call {
+    flex: 1;
+    background: var(--green);
+    color: #FFFFFF;
+    text-decoration: none;
+    text-align: center;
+    padding: 12px;
+    border-radius: 12px;
+    font-size: 16px;
+    font-weight: 800;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+  .btn-wa {
+    flex: 1;
+    background: #16A34A;
+    color: #FFFFFF;
+    text-decoration: none;
+    text-align: center;
+    padding: 12px;
+    border-radius: 12px;
+    font-size: 16px;
+    font-weight: 800;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+  .btn-secondary {
+    background: var(--sub-bg);
+    color: var(--text-main);
+    border: 1.5px solid var(--border-color);
+    padding: 11px 14px;
+    border-radius: 12px;
+    font-size: 15px;
+    font-weight: 800;
+    cursor: pointer;
+  }
+  .btn-danger {
+    background: rgba(220, 38, 38, 0.12);
+    color: var(--red);
+    border: 1.5px solid var(--red);
+    padding: 11px 14px;
+    border-radius: 12px;
+    font-size: 15px;
+    font-weight: 800;
+    cursor: pointer;
+  }
+
+  .hidden { display: none !important; }
+  .empty-state {
+    text-align: center;
+    padding: 44px 16px;
+    color: var(--text-muted);
+    font-size: 16px;
+  }
+</style>
+</head>
+<body>
+
+  <!-- 頂部欄 -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="topbar-title">
+        <i class="fa-solid fa-taxi"></i>
+        <span>即時接單中心</span>
+      </div>
+      <span id="header-role-badge" class="role-badge hidden">司機</span>
+    </div>
+    <div class="topbar-actions">
+      <button type="button" id="theme-toggle-btn" class="btn-theme" onclick="toggleDriverTheme()" title="切換深淺主題色">
+        <i class="fa-solid fa-circle-half-stroke"></i>
+        <span id="theme-label">淺色</span>
+      </button>
+      <button id="logout-btn" class="btn-logout hidden" onclick="logout()">登出</button>
+    </div>
+  </header>
+
+  <main class="container">
+
+    <!-- 1. 登入畫面 -->
+    <section id="login-section" class="login-card">
+      <h2><i class="fa-solid fa-id-card-clip"></i> 司機 / 管理員登入</h2>
+      <p>登入後即可接收即時訂單；管理員可檢視全部訂單詳情及接單司機狀態。</p>
+
+      <div class="form-group">
+        <label>登入編號 / 電話</label>
+        <input type="text" id="login-phone" class="form-input" placeholder="例如：91112222 或 admin">
+      </div>
+      <div class="form-group">
+        <label>密碼 / 驗證碼</label>
+        <input type="password" id="login-pass" class="form-input" placeholder="輸入密碼">
+      </div>
+      <button type="button" class="btn-primary" onclick="handleManualLogin()">登入系統</button>
+
+      <!-- Test 分支專用：一鍵切換測試帳號 -->
+      <div class="demo-accounts">
+        <div class="demo-accounts-title">⚡ Test 分支快速測試（一鍵切換身份）：</div>
+        <div class="demo-grid">
+          <button type="button" class="demo-btn admin" onclick="quickLogin('admin1')">
+            👑 管理員 A (陳生)
+            <span class="demo-sub">可睇全單 + 接單司機</span>
+          </button>
+          <button type="button" class="demo-btn admin" onclick="quickLogin('admin2')">
+            👑 管理員 B (李小姐)
+            <span class="demo-sub">可睇全單 + 指派調度</span>
+          </button>
+          <button type="button" class="demo-btn" onclick="quickLogin('driver1')">
+            🚕 司機 1 (張師傅)
+            <span class="demo-sub">車牌 AB 1234 · 混能</span>
+          </button>
+          <button type="button" class="demo-btn" onclick="quickLogin('driver2')">
+            🚐 司機 2 (黃師傅)
+            <span class="demo-sub">車牌 CD 5678 · 六座</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. 主工作台（登入後顯示） -->
+    <section id="dashboard-section" class="hidden">
+
+      <!-- 用戶歡迎列 -->
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; font-size:16px;">
+        <div>
+          你好，<strong id="current-user-name" style="color:var(--fare-color); font-size:18px;">-</strong>
+          <span id="current-user-plate" style="color:var(--text-muted); font-size:15px;"></span>
+        </div>
+        <button type="button" class="btn-secondary" onclick="refreshOrders()" style="padding:7px 12px; font-size:14px;">
+          <i class="fa-solid fa-rotate"></i> 刷新
+        </button>
+      </div>
+
+      <!-- 測試模擬工具列（方便喺 Test 網測試新單彈出） -->
+      <div class="sim-bar">
+        <span><i class="fa-solid fa-flask"></i> 測試模式：模擬乘客落即時單</span>
+        <button type="button" class="btn-sim" onclick="simulateNewInstantOrder()">+ 模擬新即時單</button>
+      </div>
+
+      <!-- 管理員專屬統計列 -->
+      <div id="admin-stats-bar" class="admin-stats hidden">
+        <div class="stat-box">
+          <div class="stat-num" id="stat-open">0</div>
+          <div class="stat-label">待接即時單</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-num" id="stat-claimed" style="color:var(--green);">0</div>
+          <div class="stat-label">已被接單</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-num" id="stat-total" style="color:var(--blue);">0</div>
+          <div class="stat-label">今日總單量</div>
+        </div>
+      </div>
+
+      <!-- 分頁切換 -->
+      <div class="tabs">
+        <button type="button" class="tab-btn active" id="tab-open" onclick="switchTab('open')">
+          待接即時單 (<span id="count-open">0</span>)
+        </button>
+        <button type="button" class="tab-btn" id="tab-claimed" onclick="switchTab('claimed')">
+          <span id="tab-claimed-label">我已接單</span> (<span id="count-claimed">0</span>)
+        </button>
+      </div>
+
+      <!-- 訂單列表容器 -->
+      <div id="orders-list"></div>
+
+    </section>
+
+  </main>
+
+<script>
+const USE_MOCK_MODE = true;
+const DISPATCH_API_URL = '/.netlify/functions/dispatch';
+
+const TEST_USERS = {
+  admin1: { id: 'admin1', name: '陳生 (管理員)', phone: '68815441', role: 'admin', plate: '管理台' },
+  admin2: { id: 'admin2', name: '李小姐 (調度員)', phone: '90001111', role: 'admin', plate: '調度台' },
+  driver1: { id: 'driver1', name: '張師傅', phone: '91112222', role: 'driver', plate: 'AB 1234', car: '豐田混能的士' },
+  driver2: { id: 'driver2', name: '黃師傅', phone: '93334444', role: 'driver', plate: 'CD 5678', car: 'MAXUS MIFA 7 六座' }
+};
+
+let currentUser = null;
+let currentTab = 'open';
+let orders = [];
+
+function applyThemeState(isLight) {
+  const root = document.documentElement;
+  root.classList.toggle('light-theme', isLight);
+  root.setAttribute('data-theme', isLight ? 'light' : 'dark');
+  root.style.colorScheme = isLight ? 'light' : 'dark';
+  root.style.backgroundColor = isLight ? '#F3F4F6' : '#0B0B0B';
+  root.style.color = isLight ? '#111827' : '#FFFFFF';
+
+  const label = document.getElementById('theme-label');
+  if (label) {
+    label.textContent = isLight ? '深色' : '淺色';
+  }
+}
+
+function toggleDriverTheme() {
+  const isCurrentlyLight = document.documentElement.classList.contains('light-theme');
+  const nextIsLight = !isCurrentlyLight;
+  try {
+    localStorage.setItem('taxiTheme', nextIsLight ? 'light' : 'dark');
+    localStorage.setItem('taxiThemeUserOverride', '1');
+  } catch (e) {}
+  applyThemeState(nextIsLight);
+}
+
+function getInitialMockOrders() {
+  return [
+    {
+      bookingId: '8821',
+      status: 'open',
+      createdAt: '剛剛',
+      pickup: '油麻地站 A1 出口',
+      dropoff: '啟德郵輪碼頭',
+      stopovers: [],
+      carType: '豐田混能的士 (八五折)',
+      estimatedFare: 88,
+      tunnelNote: '中九龍繞道 ($8)',
+      passengers: '2位',
+      luggages: '1件大行李',
+      remarks: '有 1 件 26 吋行李，到站請致電',
+      customerName: '林先生',
+      customerPhone: '98765432',
+      claimedBy: null,
+      claimedAt: null
+    },
+    {
+      bookingId: '8819',
+      status: 'claimed',
+      createdAt: '6 分鐘前',
+      pickup: '香港國際機場一號客運大樓',
+      dropoff: '銅鑼灣時代廣場',
+      stopovers: [],
+      carType: 'MAXUS MIFA 7 豪華六座',
+      estimatedFare: 345,
+      tunnelNote: '西隧 ($25)',
+      passengers: '4位',
+      luggages: '3件行李',
+      remarks: '1號停車場上車',
+      customerName: '王小姐',
+      customerPhone: '61234567',
+      claimedBy: {
+        id: 'driver2',
+        name: '黃師傅',
+        phone: '93334444',
+        plate: 'CD 5678'
+      },
+      claimedAt: '00:15'
+    }
+  ];
+}
+
+function loadState() {
+  applyThemeState(document.documentElement.classList.contains('light-theme'));
+
+  const savedUser = sessionStorage.getItem('taxi_pwa_user');
+  if (savedUser) {
+    try { currentUser = JSON.parse(savedUser); } catch (e) {}
+  }
+
+  const savedOrders = localStorage.getItem('taxi_test_instant_orders');
+  if (savedOrders) {
+    try { orders = JSON.parse(savedOrders); } catch (e) { orders = getInitialMockOrders(); }
+  } else {
+    orders = getInitialMockOrders();
+    saveOrders();
+  }
+}
+
+function saveOrders() {
+  localStorage.setItem('taxi_test_instant_orders', JSON.stringify(orders));
+}
+
+function quickLogin(userKey) {
+  currentUser = TEST_USERS[userKey];
+  sessionStorage.setItem('taxi_pwa_user', JSON.stringify(currentUser));
+  enterDashboard();
+}
+
+function handleManualLogin() {
+  const input = document.getElementById('login-phone').value.trim().toLowerCase();
+  if (!input) {
+    alert('請輸入登入編號或使用下方測試按鈕');
+    return;
+  }
+  if (input === 'admin' || input === '68815441') return quickLogin('admin1');
+  if (input === '91112222') return quickLogin('driver1');
+  if (input === '93334444') return quickLogin('driver2');
+  alert('測試環境請用「admin / 68815441」或直接撳下方快捷按鈕登入');
+}
+
+function logout() {
+  currentUser = null;
+  sessionStorage.removeItem('taxi_pwa_user');
+  document.getElementById('login-section').classList.remove('hidden');
+  document.getElementById('dashboard-section').classList.add('hidden');
+  document.getElementById('logout-btn').classList.add('hidden');
+  document.getElementById('header-role-badge').classList.add('hidden');
+}
+
+function enterDashboard() {
+  if (!currentUser) return;
+  document.getElementById('login-section').classList.add('hidden');
+  document.getElementById('dashboard-section').classList.remove('hidden');
+  document.getElementById('logout-btn').classList.remove('hidden');
+
+  const badge = document.getElementById('header-role-badge');
+  badge.classList.remove('hidden');
+  if (currentUser.role === 'admin') {
+    badge.innerText = '👑 管理員';
+    badge.style.background = '#0284C7';
+    badge.style.color = '#FFFFFF';
+    document.getElementById('admin-stats-bar').classList.remove('hidden');
+    document.getElementById('tab-claimed-label').innerText = '全部已接單';
+  } else {
+    badge.innerText = '🚕 司機';
+    badge.style.background = '#000000';
+    badge.style.color = '#FFF200';
+    document.getElementById('admin-stats-bar').classList.add('hidden');
+    document.getElementById('tab-claimed-label').innerText = '我已接單';
+  }
+
+  document.getElementById('current-user-name').innerText = currentUser.name;
+  document.getElementById('current-user-plate').innerText = currentUser.plate ? `(${currentUser.plate})` : '';
+
+  refreshOrders();
+}
+
+function switchTab(tab) {
+  currentTab = tab;
+  document.getElementById('tab-open').classList.toggle('active', tab === 'open');
+  document.getElementById('tab-claimed').classList.toggle('active', tab === 'claimed');
+  renderOrders();
+}
+
+async function refreshOrders() {
+  if (!USE_MOCK_MODE) {
+    try {
+      const res = await fetch(DISPATCH_API_URL + '?role=' + currentUser.role + '&userId=' + currentUser.id);
+      const data = await res.json();
+      if (data.success && Array.isArray(data.orders)) {
+        orders = data.orders;
+      }
+    } catch (e) {
+      console.error('讀取訂單失敗', e);
+    }
+  } else {
+    const saved = localStorage.getItem('taxi_test_instant_orders');
+    if (saved) orders = JSON.parse(saved);
+  }
+  renderOrders();
+}
+
+function renderOrders() {
+  const isAdmin = currentUser && currentUser.role === 'admin';
+
+  const openOrders = orders.filter(o => o.status === 'open');
+  const claimedOrders = isAdmin
+    ? orders.filter(o => o.status === 'claimed' || o.status === 'completed')
+    : orders.filter(o => (o.status === 'claimed' || o.status === 'completed') && o.claimedBy && o.claimedBy.id === currentUser.id);
+
+  document.getElementById('count-open').innerText = openOrders.length;
+  document.getElementById('count-claimed').innerText = claimedOrders.length;
+
+  if (isAdmin) {
+    document.getElementById('stat-open').innerText = openOrders.length;
+    document.getElementById('stat-claimed').innerText = orders.filter(o => o.status === 'claimed').length;
+    document.getElementById('stat-total').innerText = orders.length;
+  }
+
+  const listToRender = currentTab === 'open' ? openOrders : claimedOrders;
+  const container = document.getElementById('orders-list');
+
+  if (listToRender.length === 0) {
+    container.innerHTML = `<div class="empty-state">
+      <i class="fa-solid fa-inbox" style="font-size:32px; margin-bottom:10px; display:block;"></i>
+      暫時未有相關訂單
+    </div>`;
+    return;
+  }
+
+  container.innerHTML = listToRender.map(order => buildOrderCardHtml(order, isAdmin)).join('');
+}
+
+function buildOrderCardHtml(order, isAdmin) {
+  const isMine = order.claimedBy && currentUser && order.claimedBy.id === currentUser.id;
+  const canViewCustomerPhone = isAdmin || isMine;
+
+  let statusHtml = '';
+  if (order.status === 'open') {
+    statusHtml = `<span class="status-pill status-open">⚡ 待接單</span>`;
+  } else if (order.status === 'claimed') {
+    statusHtml = `<span class="status-pill status-claimed">✅ 已接單</span>`;
+  } else {
+    statusHtml = `<span class="status-pill status-completed">🏁 已完成</span>`;
+  }
+
+  let customerSection = '';
+  if (canViewCustomerPhone) {
+    customerSection = `
+      <div class="customer-box">
+        <div style="font-weight:800; margin-bottom:4px;">
+          <i class="fa-solid fa-user"></i> 乘客：${order.customerName || '客人'} ·
+          <span class="customer-phone">${order.customerPhone}</span>
+        </div>
+        ${order.remarks ? `<div style="font-size:15px; color:var(--text-muted);">📝 備註：${order.remarks}</div>` : ''}
+      </div>
+    `;
+  } else {
+    customerSection = `
+      <div class="customer-box">
+        <div class="masked-hint">
+          <i class="fa-solid fa-lock"></i>
+          <span>乘客電話及聯絡方式於<strong>成功接單後即時解鎖</strong></span>
+        </div>
+        ${order.remarks ? `<div style="font-size:15px; color:var(--text-muted); margin-top:5px;">📝 備註：${order.remarks}</div>` : ''}
+      </div>
+    `;
+  }
+
+  let driverTrackSection = '';
+  if (isAdmin && order.claimedBy) {
+    driverTrackSection = `
+      <div class="driver-track-box">
+        <div style="font-weight:900; font-size:16px; margin-bottom:3px;">
+          <i class="fa-solid fa-id-badge"></i> 接單司機：${order.claimedBy.name}（${order.claimedBy.plate}）
+        </div>
+        <div>
+          司機電話：<a href="tel:+852${order.claimedBy.phone}" style="color:inherit; font-weight:900; text-decoration:underline;">${order.claimedBy.phone}</a>
+          · 接單時間：${order.claimedAt || '-'}
+        </div>
+      </div>
+    `;
+  }
+
+  let actionsHtml = '';
+  if (order.status === 'open') {
+    if (!isAdmin) {
+      actionsHtml = `
+        <div class="action-row">
+          <button type="button" class="btn-accept" onclick="claimOrder('${order.bookingId}')">
+            <i class="fa-solid fa-bolt"></i> 立即接單
+          </button>
+        </div>
+      `;
+    } else {
+      actionsHtml = `
+        <div class="action-row">
+          <button type="button" class="btn-secondary" onclick="adminAssignOrder('${order.bookingId}', 'driver1')">
+            指派畀張師傅
+          </button>
+          <button type="button" class="btn-secondary" onclick="adminAssignOrder('${order.bookingId}', 'driver2')">
+            指派畀黃師傅
+          </button>
+        </div>
+      `;
+    }
+  } else if (order.status === 'claimed') {
+    actionsHtml = `
+      <div class="action-row">
+        <a href="tel:+852${order.customerPhone}" class="btn-call">
+          <i class="fa-solid fa-phone"></i> 致電乘客
+        </a>
+        <a href="https://wa.me/852${order.customerPhone}" target="_blank" class="btn-wa">
+          <i class="fa-brands fa-whatsapp"></i> WhatsApp
+        </a>
+        ${isMine ? `<button type="button" class="btn-secondary" onclick="completeOrder('${order.bookingId}')">完成行程</button>` : ''}
+        ${isAdmin ? `<button type="button" class="btn-danger" onclick="releaseOrder('${order.bookingId}')">釋放重派</button>` : ''}
+      </div>
+    `;
+  }
+
+  return `
+    <div class="order-card ${order.status}">
+      <div class="order-header">
+        <span class="order-id">🆔 #${order.bookingId} <span class="order-time">· ${order.createdAt}</span></span>
+        ${statusHtml}
+      </div>
+
+      <div class="route-box">
+        <div class="route-row"><span class="dot-start">起</span><span>${order.pickup}</span></div>
+        <div class="route-row"><span class="dot-end">終</span><span>${order.dropoff}</span></div>
+      </div>
+
+      <div class="meta-grid">
+        <div>🚕 車款：<strong>${order.carType}</strong></div>
+        <div>💰 預計：<span class="fare-highlight">HK$ ${order.estimatedFare}</span></div>
+        <div>🛣️ 隧道：${order.tunnelNote || '無'}</div>
+        <div>👥 人數/行李：${order.passengers} / ${order.luggages}</div>
+      </div>
+
+      ${driverTrackSection}
+      ${customerSection}
+      ${actionsHtml}
+    </div>
+  `;
+}
+
+async function claimOrder(bookingId) {
+  if (!currentUser || currentUser.role !== 'driver') return;
+
+  if (USE_MOCK_MODE) {
+    const latest = JSON.parse(localStorage.getItem('taxi_test_instant_orders') || '[]');
+    const target = latest.find(o => o.bookingId === bookingId);
+    if (!target || target.status !== 'open') {
+      alert('手慢一步！呢張單啱啱已經被其他司機接咗。');
+      refreshOrders();
+      return;
+    }
+    const now = new Date();
+    const timeStr = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
+    target.status = 'claimed';
+    target.claimedBy = {
+      id: currentUser.id,
+      name: currentUser.name,
+      phone: currentUser.phone,
+      plate: currentUser.plate
+    };
+    target.claimedAt = timeStr;
+    orders = latest;
+    saveOrders();
+    alert(`接單成功！已解鎖乘客電話：${target.customerPhone}`);
+    switchTab('claimed');
+    return;
+  }
+
+  const res = await fetch(DISPATCH_API_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action: 'claim',
+      bookingId: bookingId,
+      driver: currentUser
+    })
+  });
+  const data = await res.json();
+  if (data.success) {
+    alert('接單成功！');
+    switchTab('claimed');
+    refreshOrders();
+  } else {
+    alert(data.error || '接單失敗，訂單可能已被接走');
+    refreshOrders();
+  }
+}
+
+function adminAssignOrder(bookingId, driverKey) {
+  const driver = TEST_USERS[driverKey];
+  if (!driver) return;
+  const target = orders.find(o => o.bookingId === bookingId);
+  if (!target) return;
+
+  const now = new Date();
+  const timeStr = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
+  target.status = 'claimed';
+  target.claimedBy = {
+    id: driver.id,
+    name: driver.name,
+    phone: driver.phone,
+    plate: driver.plate
+  };
+  target.claimedAt = timeStr + ' (管理員指派)';
+  saveOrders();
+  renderOrders();
+}
+
+function releaseOrder(bookingId) {
+  if (!confirm('確定要取消目前司機接單並重新放出大廳嗎？')) return;
+  const target = orders.find(o => o.bookingId === bookingId);
+  if (!target) return;
+  target.status = 'open';
+  target.claimedBy = null;
+  target.claimedAt = null;
+  saveOrders();
+  renderOrders();
+}
+
+function completeOrder(bookingId) {
+  const target = orders.find(o => o.bookingId === bookingId);
+  if (!target) return;
+  target.status = 'completed';
+  saveOrders();
+  renderOrders();
+}
+
+function simulateNewInstantOrder() {
+  const samples = [
+    { pickup: '油麻地站 A1 出口', dropoff: '啟德郵輪碼頭', carType: '豐田混能的士 (八五折)', fare: 88, tunnel: '中九龍繞道 ($8)', name: '陳小姐', phone: '92228888', remarks: '帶小朋友，請慢駛' },
+    { pickup: '尖沙咀海港城', dropoff: '香港國際機場一號客運大樓', carType: 'MAXUS MIFA 7 豪華六座', fare: 295, tunnel: '西隧 ($25)', name: 'Mr. Wong', phone: '65559999', remarks: '2件大行李箱' },
+    { pickup: '沙田新城市廣場', dropoff: '深圳灣口岸', carType: '豐田混能的士 (八五折)', fare: 248, tunnel: '城隧 ($8)', name: '張先生', phone: '97773333', remarks: '趕過關' }
+  ];
+  const pick = samples[Math.floor(Math.random() * samples.length)];
+  const randomId = String(Math.floor(1000 + Math.random() * 9000));
+
+  orders.unshift({
+    bookingId: randomId,
+    status: 'open',
+    createdAt: '剛剛',
+    pickup: pick.pickup,
+    dropoff: pick.dropoff,
+    stopovers: [],
+    carType: pick.carType,
+    estimatedFare: pick.fare,
+    tunnelNote: pick.tunnel,
+    passengers: '2位',
+    luggages: '2件',
+    remarks: pick.remarks,
+    customerName: pick.name,
+    customerPhone: pick.phone,
+    claimedBy: null,
+    claimedAt: null
+  });
+  saveOrders();
+  switchTab('open');
+}
+
+window.addEventListener('storage', (e) => {
+  if (e.key === 'taxi_test_instant_orders' && currentUser) {
+    orders = JSON.parse(e.newValue || '[]');
+    renderOrders();
+  }
+});
+
+loadState();
+if (currentUser) {
+  enterDashboard();
+}
+</script>
+</body>
+</html>
