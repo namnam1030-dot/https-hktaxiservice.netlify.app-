@@ -1,0 +1,385 @@
+exports.handler = async function (event) {
+  const headers = {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS'
+  };
+
+  if (event.httpMethod === 'OPTIONS') {
+    return { statusCode: 204, headers, body: '' };
+  }
+
+  const supabaseUrl = process.env.SUPABASE_URL;
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+  if (!supabaseUrl || !serviceRoleKey) {
+    return {
+      statusCode: 500,
+      headers,
+      body: JSON.stringify({
+        success: false,
+        error: '缺少 SUPABASE_URL 或 SUPABASE_SERVICE_ROLE_KEY 環境變數'
+      })
+    };
+  }
+
+  const dbHeaders = {
+    apikey: serviceRoleKey,
+    Authorization: `Bearer ${serviceRoleKey}`,
+    'Content-Type': 'application/json',
+    Prefer: 'return=representation'
+  };
+
+  async function sbRequest(path, options = {}) {
+    const cleanUrl = supabaseUrl.replace(/\/+$/, '');
+    const res = await fetch(`${cleanUrl}/rest/v1/${path}`, {
+      ...options,
+      headers: {
+        ...dbHeaders,
+        ...(options.headers || {})
+      }
+    });
+    const text = await res.text();
+    let data = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = text;
+    }
+    if (!res.ok) {
+      throw new Error(typeof data === 'string' ? data : (data?.message || `Supabase 請求失敗 (${res.status})`));
+    }
+    return data;
+  }
+
+  function formatTimeHK(isoStr) {
+    if (!isoStr) return null;
+    try {
+      return new Date(isoStr).toLocaleTimeString('zh-HK', {
+        timeZone: 'Asia/Hong_Kong',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false
+      });
+    } catch {
+      return isoStr;
+    }
+  }
+
+  function formatOrderForRole(row, role) {
+    const isAdmin = role === 'admin';
+    const claimedBy = row.claimed_by_profile_id
+      ? {
+          id: row.claimed_by_profile_id,
+          name: row.claimed_by_name || '已指派司機',
+          phone: row.claimed_by_phone || '',
+          plate: row.claimed_by_plate || ''
+        }
+      : null;
+
+    const timeLabel = formatTimeHK(row.claimed_at) + (row.assigned_by_admin ? ' (管理員指派)' : '');
+
+    return {
+      id: row.id,
+      bookingId: row.booking_id,
+      status: row.status,
+      createdAt: formatTimeHK(row.created_at) || '剛剛',
+      pickup: row.pickup,
+      dropoff: row.dropoff,
+      stopovers: row.stopovers || [],
+      carType: row.car_type,
+      estimatedFare: row.estimated_fare,
+      tunnelNote: row.tunnel_note || '無',
+      passengers: row.passengers || '-',
+      luggages: row.luggages || '-',
+      remarks: row.remarks || '',
+      // 非管理員未接單前唔回傳乘客電話
+      customerName: row.customer_name || '客人',
+      customerPhone: isAdmin || row.status !== 'open' ? row.customer_phone : null,
+      claimedBy,
+      claimedAt: claimedBy ? timeLabel : null
+    };
+  }
+
+  try {
+    // 1. 讀取訂單列表（GET）
+    if (event.httpMethod === 'GET') {
+      const params = event.queryStringParameters || {};
+      const userId = params.userId;
+
+      if (!userId) {
+        return {
+          statusCode: 400,
+          headers,
+          body: JSON.stringify({ success: false, error: '缺少 userId' })
+        };
+      }
+
+      const profiles = await sbRequest(`profiles?id=eq.${encodeURIComponent(userId)}&limit=1`);
+      const profile = Array.isArray(profiles) ? profiles[0] : null;
+      if (!profile || !profile.is_active) {
+        return {
+          statusCode: 401,
+          headers,
+          body: JSON.stringify({ success: false, error: '帳號無效或已停用' })
+        };
+      }
+
+      const rows = await sbRequest('instant_orders?order=created_at.desc&limit=100');
+      const list = Array.isArray(rows) ? rows : [];
+
+      let filteredRows = list;
+      if (profile.role !== 'admin') {
+        filteredRows = list.filter((r) => {
+          if (r.status === 'open') return true;
+          return r.claimed_by_profile_id === profile.id;
+        });
+      }
+
+      return {
+        statusCode: 200,
+        headers,
+        body: JSON.stringify({
+          success: true,
+          orders: filteredRows.map((r) => formatOrderForRole(r, profile.role))
+        })
+      };
+    }
+
+    // 2. 處理操作（POST：登入 / 搶單 / 指派 / 釋放 / 完成）
+    if (event.httpMethod === 'POST') {
+      const body = JSON.parse(event.body || '{}');
+      const action = body.action;
+
+      // 登入驗證
+      if (action === 'login') {
+        const loginInput = String(body.loginCode || '').trim();
+        if (!loginInput) {
+          return {
+            statusCode: 400,
+            headers,
+            body: JSON.stringify({ success: false, error: '請輸入登入編號或電話' })
+          };
+        }
+
+        const encoded = encodeURIComponent(loginInput);
+        const matches = await sbRequest(
+          `profiles?or=(login_code.ilike.${encoded},phone.eq.${encoded})&limit=1`
+        );
+        const user = Array.isArray(matches) ? matches[0] : null;
+
+        if (!user) {
+          return {
+            statusCode: 404,
+            headers,
+            body: JSON.stringify({ success: false, error: '搵唔到呢個司機或管理員帳號' })
+          };
+        }
+        if (!user.is_active) {
+          return {
+            statusCode: 403,
+            headers,
+            body: JSON.stringify({ success: false, error: '此帳號已停用' })
+          };
+        }
+        if (user.role === 'driver' && !user.is_approved) {
+          return {
+            statusCode: 403,
+            headers,
+            body: JSON.stringify({ success: false, error: '司機帳號尚未獲管理員批準' })
+          };
+        }
+
+        return {
+          statusCode: 200,
+          headers,
+          body: JSON.stringify({
+            success: true,
+            user: {
+              id: user.id,
+              loginCode: user.login_code,
+              name: user.display_name,
+              phone: user.phone,
+              role: user.role,
+              plate: user.plate_no || '',
+              car: user.car_type || ''
+            }
+          })
+        };
+      }
+
+      // 司機搶單（原子條件更新防撞單）
+      if (action === 'claim') {
+        const { bookingId, driverId } = body;
+        if (!bookingId || !driverId) {
+          return {
+            statusCode: 400,
+            headers,
+            body: JSON.stringify({ success: false, error: '缺少訂單或司機資料' })
+          };
+        }
+
+        const driverRows = await sbRequest(`profiles?id=eq.${encodeURIComponent(driverId)}&limit=1`);
+        const driver = Array.isArray(driverRows) ? driverRows[0] : null;
+        if (!driver || !driver.is_active || !driver.is_approved) {
+          return {
+            statusCode: 403,
+            headers,
+            body: JSON.stringify({ success: false, error: '司機帳號未獲批準接單' })
+          };
+        }
+
+        const updated = await sbRequest(
+          `instant_orders?booking_id=eq.${encodeURIComponent(bookingId)}&status=eq.open`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify({
+              status: 'claimed',
+              claimed_by_profile_id: driver.id,
+              claimed_by_name: driver.display_name,
+              claimed_by_phone: driver.phone,
+              claimed_by_plate: driver.plate_no || '',
+              assigned_by_admin: false,
+              claimed_at: new Date().toISOString()
+            })
+          }
+        );
+
+        if (!Array.isArray(updated) || updated.length === 0) {
+          return {
+            statusCode: 409,
+            headers,
+            body: JSON.stringify({ success: false, error: '手慢一步！訂單已被接走或已取消' })
+          };
+        }
+
+        return {
+          statusCode: 200,
+          headers,
+          body: JSON.stringify({
+            success: true,
+            order: formatOrderForRole(updated[0], 'driver')
+          })
+        };
+      }
+
+      // 管理員指派、釋放、完成
+      const { adminId, bookingId, targetDriverLoginCode } = body;
+      if (!adminId || !bookingId) {
+        return {
+          statusCode: 400,
+          headers,
+          body: JSON.stringify({ success: false, error: '缺少管理員或訂單參數' })
+        };
+      }
+
+      const adminRows = await sbRequest(`profiles?id=eq.${encodeURIComponent(adminId)}&limit=1`);
+      const adminUser = Array.isArray(adminRows) ? adminRows[0] : null;
+      if (!adminUser || adminUser.role !== 'admin' || !adminUser.is_active) {
+        return {
+          statusCode: 403,
+          headers,
+          body: JSON.stringify({ success: false, error: '只有管理員可以執行此操作' })
+        };
+      }
+
+      if (action === 'assign') {
+        const dRows = await sbRequest(
+          `profiles?login_code=eq.${encodeURIComponent(targetDriverLoginCode)}&limit=1`
+        );
+        const dUser = Array.isArray(dRows) ? dRows[0] : null;
+        if (!dUser) {
+          return {
+            statusCode: 404,
+            headers,
+            body: JSON.stringify({ success: false, error: '搵唔到目標司機' })
+          };
+        }
+
+        const updated = await sbRequest(
+          `instant_orders?booking_id=eq.${encodeURIComponent(bookingId)}`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify({
+              status: 'claimed',
+              claimed_by_profile_id: dUser.id,
+              claimed_by_name: dUser.display_name,
+              claimed_by_phone: dUser.phone,
+              claimed_by_plate: dUser.plate_no || '',
+              assigned_by_admin: true,
+              claimed_at: new Date().toISOString()
+            })
+          }
+        );
+
+        return {
+          statusCode: 200,
+          headers,
+          body: JSON.stringify({ success: true, order: updated?.[0] || null })
+        };
+      }
+
+      if (action === 'release') {
+        const updated = await sbRequest(
+          `instant_orders?booking_id=eq.${encodeURIComponent(bookingId)}`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify({
+              status: 'open',
+              claimed_by_profile_id: null,
+              claimed_by_name: null,
+              claimed_by_phone: null,
+              claimed_by_plate: null,
+              assigned_by_admin: false,
+              claimed_at: null
+            })
+          }
+        );
+
+        return {
+          statusCode: 200,
+          headers,
+          body: JSON.stringify({ success: true, order: updated?.[0] || null })
+        };
+      }
+
+      if (action === 'complete') {
+        const updated = await sbRequest(
+          `instant_orders?booking_id=eq.${encodeURIComponent(bookingId)}`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify({
+              status: 'completed',
+              completed_at: new Date().toISOString()
+            })
+          }
+        );
+
+        return {
+          statusCode: 200,
+          headers,
+          body: JSON.stringify({ success: true, order: updated?.[0] || null })
+        };
+      }
+
+      return {
+        statusCode: 400,
+        headers,
+        body: JSON.stringify({ success: false, error: '不支援嘅操作' })
+      };
+    }
+
+    return {
+      statusCode: 405,
+      headers,
+      body: JSON.stringify({ success: false, error: '只支援 GET 或 POST' })
+    };
+  } catch (err) {
+    return {
+      statusCode: 500,
+      headers,
+      body: JSON.stringify({ success: false, error: err.message || '伺服器錯誤' })
+    };
+  }
+};
