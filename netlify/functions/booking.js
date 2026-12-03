@@ -15,6 +15,7 @@ const DISCORD_WEBHOOK_BOOKING = process.env.DISCORD_WEBHOOK_BOOKING;
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
+const SKIP_EXTERNAL_NOTIFY = process.env.SKIP_EXTERNAL_NOTIFY === 'true';
 
 function ok(body) {
   return { statusCode: 200, headers: CORS_HEADERS, body: JSON.stringify(body) };
@@ -277,8 +278,12 @@ exports.handler = async (event) => {
       const existing = await findExistingBooking(incomingBookingId);
       if (existing) {
         await updateGoogleCalendar(existing, bookingData);
-        await updateDiscordNotification(existing, bookingData, changedFields, channelType);
-        await updateTelegramNotification(existing, bookingData, changedFields, channelType);
+        if (!SKIP_EXTERNAL_NOTIFY) {
+          await updateDiscordNotification(existing, bookingData, changedFields, channelType);
+          await updateTelegramNotification(existing, bookingData, changedFields, channelType);
+        } else {
+          console.log('[Test Mode] 已跳過更新 Discord 及 Telegram 通知');
+        }
         console.log('訂單已更新：', incomingBookingId);
         return ok({ success: true, bookingId: incomingBookingId, updated: true });
       }
@@ -289,10 +294,16 @@ exports.handler = async (event) => {
       const instantBookingId = incomingBookingId || generateBookingId();
       console.log('即時訂單，跳過 Calendar。bookingId:', instantBookingId);
 
-      const discordMsgId = await sendDiscordNotification(bookingData, instantBookingId, true, isEdit, changedFields, channelType);
+      let discordMsgId = null;
+      let tgResult = null;
 
-      const tgMsg = buildDiscordMessage(bookingData, instantBookingId, isEdit === true, changedFields || null, 'telegram');
-      const tgResult = await sendTelegramNotification(tgMsg, channelType);
+      if (!SKIP_EXTERNAL_NOTIFY) {
+        discordMsgId = await sendDiscordNotification(bookingData, instantBookingId, true, isEdit, changedFields, channelType);
+        const tgMsg = buildDiscordMessage(bookingData, instantBookingId, isEdit === true, changedFields || null, 'telegram');
+        tgResult = await sendTelegramNotification(tgMsg, channelType);
+      } else {
+        console.log('[Test Mode] 已跳過發送即時單 Discord 及 Telegram 通知');
+      }
 
       if (!isEdit) {
         try {
@@ -313,10 +324,17 @@ exports.handler = async (event) => {
     const newBookingId = incomingBookingId || generateBookingId();
 
     const calendarEvent = await addToGoogleCalendar(bookingData, newBookingId, null);
-    const discordMessageId = await sendDiscordNotification(bookingData, newBookingId, true, isEdit, changedFields, channelType);
 
-    const tgMsg = buildDiscordMessage(bookingData, newBookingId, isEdit === true, changedFields || null, 'telegram');
-    const tgResult = await sendTelegramNotification(tgMsg, channelType);
+    let discordMessageId = null;
+    let tgResult = null;
+
+    if (!SKIP_EXTERNAL_NOTIFY) {
+      discordMessageId = await sendDiscordNotification(bookingData, newBookingId, true, isEdit, changedFields, channelType);
+      const tgMsg = buildDiscordMessage(bookingData, newBookingId, isEdit === true, changedFields || null, 'telegram');
+      tgResult = await sendTelegramNotification(tgMsg, channelType);
+    } else {
+      console.log('[Test Mode] 已跳過發送預約單 Discord 及 Telegram 通知');
+    }
 
     if (calendarEvent && calendarEvent.id) {
       await patchCalendarMessageIds(
