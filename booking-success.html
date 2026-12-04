@@ -232,36 +232,15 @@
                         </div>
                     </div>
 
-                    <div id="instant-edit-form" class="hidden space-y-3 mt-3 pt-3 border-t border-gray-700">
-                        <button type="button" onclick="goEditInstantInBookingPage()" class="w-full bg-brand-yellow text-black font-extrabold py-2.5 rounded-xl flex items-center justify-center gap-2 shadow-md">
-                            <i class="fa-solid fa-route"></i>
-                            <span>前往預約頁修改（路線／車款／收費）</span>
-                        </button>
-                        <div>
-                            <label class="block text-sm font-bold mb-1">📍 起點</label>
-                            <input type="text" id="edit-pickup" class="instant-input">
-                        </div>
-                        <div>
-                            <label class="block text-sm font-bold mb-1">🏁 終點</label>
-                            <input type="text" id="edit-dropoff" class="instant-input">
-                        </div>
-                        <div class="grid grid-cols-2 gap-2">
-                            <div>
-                                <label class="block text-sm font-bold mb-1">👥 人數</label>
-                                <input type="text" id="edit-passengers" class="instant-input">
-                            </div>
-                            <div>
-                                <label class="block text-sm font-bold mb-1">🧳 行李</label>
-                                <input type="text" id="edit-luggages" class="instant-input">
-                            </div>
-                        </div>
-                        <div>
-                            <label class="block text-sm font-bold mb-1">📝 備註</label>
-                            <input type="text" id="edit-remarks" class="instant-input">
-                        </div>
-                        <div class="flex gap-2 pt-1">
-                            <button type="button" onclick="submitInstantUpdate()" class="flex-1 bg-brand-yellow text-black font-bold py-2.5 rounded-xl">儲存修改</button>
-                            <button type="button" onclick="submitInstantCancel()" class="bg-red-600 text-white font-bold px-4 py-2.5 rounded-xl">取消訂單</button>
+                    <div id="instant-edit-form" class="hidden mt-3 pt-3 border-t border-gray-700">
+                        <div class="flex items-center gap-2">
+                            <button type="button" onclick="goEditInstantInBookingPage()" class="flex-1 bg-brand-yellow text-black font-extrabold py-2.5 px-4 rounded-xl flex items-center justify-center gap-2 shadow-md">
+                                <i class="fa-solid fa-pen-to-square"></i>
+                                <span>修改訂單</span>
+                            </button>
+                            <button type="button" onclick="submitInstantCancel()" class="bg-red-600 text-white font-bold py-2.5 px-4 rounded-xl whitespace-nowrap shadow-md">
+                                取消訂單
+                            </button>
                         </div>
                     </div>
 
@@ -638,11 +617,6 @@ function applyInstantOrderState(order, shouldPatchDetails = false) {
         if (editForm) editForm.classList.remove('hidden');
         if (lockedHint) lockedHint.classList.add('hidden');
         if (verifyRow) verifyRow.classList.add('hidden');
-        document.getElementById('edit-pickup').value = order.pickup || '';
-        document.getElementById('edit-dropoff').value = order.dropoff || '';
-        document.getElementById('edit-passengers').value = order.passengers || '';
-        document.getElementById('edit-luggages').value = order.luggages || '';
-        document.getElementById('edit-remarks').value = order.remarks || '';
     } else {
         if (verifyRow) verifyRow.classList.add('hidden');
         if (editForm) editForm.classList.add('hidden');
@@ -740,28 +714,6 @@ async function syncInstantOrderFromServer() {
         return;
     }
     await verifyAndLoadInstantOrder(false);
-}
-
-async function submitInstantUpdate() {
-    const feedback = document.getElementById('instant-feedback-msg');
-    const updates = {
-        pickup: document.getElementById('edit-pickup').value.trim(),
-        dropoff: document.getElementById('edit-dropoff').value.trim(),
-        passengers: document.getElementById('edit-passengers').value.trim(),
-        luggages: document.getElementById('edit-luggages').value.trim(),
-        remarks: document.getElementById('edit-remarks').value.trim()
-    };
-    try {
-        if (feedback) { feedback.style.color = '#38BDF8'; feedback.textContent = '更新中...'; }
-        const order = await callPassengerApi('update', { updates });
-        applyInstantOrderState(order, true);
-        const banner = document.getElementById('updated-banner');
-        if (banner) banner.classList.remove('hidden');
-        if (feedback) { feedback.style.color = '#4ADE80'; feedback.textContent = '訂單資料已成功更新！'; }
-    } catch (e) {
-        if (e.order) applyInstantOrderState(e.order, true);
-        if (feedback) { feedback.style.color = '#F87171'; feedback.textContent = e.message; }
-    }
 }
 
 async function submitInstantCancel() {
