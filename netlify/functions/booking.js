@@ -44,6 +44,22 @@ function parseDiscordWebhook(url) {
   return m ? { id: m[1], token: m[2] } : null;
 }
 
+function resolveInstantFareMode(data) {
+  if (data && data.feeMode && String(data.feeMode).trim() !== '') {
+    return String(data.feeMode).trim();
+  }
+  if (data && data.selectedFareMode === 'discount') {
+    const isBay =
+      data.isShenzhenBay === true ||
+      /深圳灣|深圳湾|皇崗|皇岗/.test(String(data.pickup || ''));
+    return isBay ? '九折優惠' : '八五折優惠';
+  }
+  if (data && data.isMinimumCharge) {
+    return '最低消費';
+  }
+  return '正價按錶收費';
+}
+
 // ============================================
 // ⭐ 即時訂單同步寫入／更新 Supabase instant_orders
 // ============================================
@@ -65,6 +81,8 @@ async function syncInstantOrderToSupabase(data, bookingId, discordMessageId, tel
         ? data.stopover.split(' / ').map(s => s.trim()).filter(Boolean)
         : []);
 
+  const resolvedFareMode = resolveInstantFareMode(data);
+
   const row = {
     booking_id: String(bookingId),
     status: 'open',
@@ -72,6 +90,9 @@ async function syncInstantOrderToSupabase(data, bookingId, discordMessageId, tel
     dropoff: String(data.dropoff || '').trim(),
     stopovers: stopoversArr,
     car_type: String(data.carType || data.selectedCarName || '的士').trim(),
+    fare_mode: resolvedFareMode,
+    discount_mode: resolvedFareMode,
+    customer_message: String(data.customerMessage || '').trim(),
     estimated_fare: Number(data.totalFare) || 0,
     base_fare: Number(data.currentBaseFare) || 0,
     tunnel_fee: Number(data.tunnelFee) || 0,
@@ -114,10 +135,15 @@ async function patchInstantOrderInSupabase(data, bookingId, discordMessageId, te
     data.surname ||
     '客人';
 
+  const resolvedFareMode = resolveInstantFareMode(data);
+
   const patchBody = {
     pickup: String(data.pickup || '').trim(),
     dropoff: String(data.dropoff || '').trim(),
     car_type: String(data.carType || data.selectedCarName || '的士').trim(),
+    fare_mode: resolvedFareMode,
+    discount_mode: resolvedFareMode,
+    customer_message: String(data.customerMessage || '').trim(),
     estimated_fare: Number(data.totalFare) || 0,
     passengers: String(data.passengers || '1 人').trim(),
     luggages: String(data.luggages || '0 件').trim(),
