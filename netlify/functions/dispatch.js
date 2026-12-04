@@ -68,6 +68,7 @@ exports.handler = async function (event) {
   }
 
   function formatOrderForRole(row, role) {
+    if (!row) return null;
     const isAdmin = role === 'admin';
     const claimedBy = row.claimed_by_profile_id
       ? {
@@ -78,7 +79,9 @@ exports.handler = async function (event) {
         }
       : null;
 
-    const timeLabel = formatTimeHK(row.claimed_at) + (row.assigned_by_admin ? ' (管理員指派)' : '');
+    const timeLabel = claimedBy
+      ? (formatTimeHK(row.claimed_at) || '') + (row.assigned_by_admin ? ' (管理員指派)' : '')
+      : null;
 
     return {
       id: row.id,
@@ -97,7 +100,7 @@ exports.handler = async function (event) {
       customerName: row.customer_name || '客人',
       customerPhone: isAdmin || row.status !== 'open' ? row.customer_phone : null,
       claimedBy,
-      claimedAt: claimedBy ? timeLabel : null
+      claimedAt: timeLabel
     };
   }
 
@@ -162,9 +165,22 @@ exports.handler = async function (event) {
           };
         }
 
-        const encoded = encodeURIComponent(loginInput);
+        const digits = loginInput.replace(/[^\d]/g, '');
+        const candidates = [loginInput];
+        if (digits) {
+          candidates.push(digits);
+          if (digits.length === 8) candidates.push(`+852${digits}`, `852${digits}`);
+          if (digits.length === 11 && digits.startsWith('852')) {
+            candidates.push(digits.slice(3), `+${digits}`);
+          }
+        }
+        const uniqueCandidates = [...new Set(candidates)];
+        const orFilter = uniqueCandidates
+          .map((c) => `login_code.ilike.${encodeURIComponent(c)},phone.eq.${encodeURIComponent(c)}`)
+          .join(',');
+
         const matches = await sbRequest(
-          `profiles?or=(login_code.ilike.${encoded},phone.eq.${encoded})&limit=1`
+          `profiles?or=(${orFilter})&limit=1`
         );
         const user = Array.isArray(matches) ? matches[0] : null;
 
@@ -319,7 +335,10 @@ exports.handler = async function (event) {
         return {
           statusCode: 200,
           headers,
-          body: JSON.stringify({ success: true, order: updated?.[0] || null })
+          body: JSON.stringify({
+            success: true,
+            order: formatOrderForRole(updated?.[0] || null, actor.role)
+          })
         };
       }
 
@@ -344,8 +363,16 @@ exports.handler = async function (event) {
       }
 
       if (action === 'assign') {
+        if (!targetDriverLoginCode) {
+          return {
+            statusCode: 400,
+            headers,
+            body: JSON.stringify({ success: false, error: '缺少目標司機編號' })
+          };
+        }
+
         const dRows = await sbRequest(
-          `profiles?login_code=eq.${encodeURIComponent(targetDriverLoginCode)}&limit=1`
+          `profiles?login_code=ilike.${encodeURIComponent(String(targetDriverLoginCode).trim())}&limit=1`
         );
         const dUser = Array.isArray(dRows) ? dRows[0] : null;
         if (!dUser) {
@@ -353,6 +380,13 @@ exports.handler = async function (event) {
             statusCode: 404,
             headers,
             body: JSON.stringify({ success: false, error: '搵唔到目標司機' })
+          };
+        }
+        if (!dUser.is_active || (dUser.role === 'driver' && !dUser.is_approved)) {
+          return {
+            statusCode: 403,
+            headers,
+            body: JSON.stringify({ success: false, error: '目標司機帳號未啟用或未批準' })
           };
         }
 
@@ -375,7 +409,10 @@ exports.handler = async function (event) {
         return {
           statusCode: 200,
           headers,
-          body: JSON.stringify({ success: true, order: updated?.[0] || null })
+          body: JSON.stringify({
+            success: true,
+            order: formatOrderForRole(updated?.[0] || null, 'admin')
+          })
         };
       }
 
@@ -399,7 +436,10 @@ exports.handler = async function (event) {
         return {
           statusCode: 200,
           headers,
-          body: JSON.stringify({ success: true, order: updated?.[0] || null })
+          body: JSON.stringify({
+            success: true,
+            order: formatOrderForRole(updated?.[0] || null, 'admin')
+          })
         };
       }
 
