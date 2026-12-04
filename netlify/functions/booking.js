@@ -45,7 +45,7 @@ function parseDiscordWebhook(url) {
 }
 
 // ============================================
-// ⭐ 即時訂單同步寫入 Supabase instant_orders
+// ⭐ 即時訂單同步寫入／更新 Supabase instant_orders
 // ============================================
 async function syncInstantOrderToSupabase(data, bookingId, discordMessageId, telegramMessageId) {
   if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
@@ -104,6 +104,47 @@ async function syncInstantOrderToSupabase(data, bookingId, discordMessageId, tel
   const inserted = await res.json().catch(() => null);
   console.log('✅ 已寫入 Supabase instant_orders，bookingId:', bookingId);
   return Array.isArray(inserted) ? inserted[0] : inserted;
+}
+
+async function patchInstantOrderInSupabase(data, bookingId, discordMessageId, telegramMessageId) {
+  if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY || !bookingId) return;
+  const cleanUrl = SUPABASE_URL.replace(/\/+$/, '');
+  const passengerLabel =
+    [data.contactSurname, data.contactTitle].filter(Boolean).join('') ||
+    data.surname ||
+    '客人';
+
+  const patchBody = {
+    pickup: String(data.pickup || '').trim(),
+    dropoff: String(data.dropoff || '').trim(),
+    car_type: String(data.carType || data.selectedCarName || '的士').trim(),
+    estimated_fare: Number(data.totalFare) || 0,
+    passengers: String(data.passengers || '1 人').trim(),
+    luggages: String(data.luggages || '0 件').trim(),
+    remarks: String(data.remarks || '').trim(),
+    customer_name: passengerLabel
+  };
+  if (data.phone) patchBody.customer_phone = String(data.phone).trim();
+  if (discordMessageId) patchBody.discord_message_id = String(discordMessageId);
+  if (telegramMessageId) patchBody.telegram_message_id = String(telegramMessageId);
+
+  const res = await fetch(
+    `${cleanUrl}/rest/v1/instant_orders?booking_id=eq.${encodeURIComponent(String(bookingId))}`,
+    {
+      method: 'PATCH',
+      headers: {
+        apikey: SUPABASE_SERVICE_ROLE_KEY,
+        Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+        'Content-Type': 'application/json',
+        Prefer: 'return=representation'
+      },
+      body: JSON.stringify(patchBody)
+    }
+  );
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Supabase instant_orders 更新失敗 (${res.status}): ${errText}`);
+  }
 }
 
 // ============================================
@@ -262,7 +303,7 @@ exports.handler = async (event) => {
   }
 
   try {
-    const bookingData = JSON.parse(event.body);
+    const bookingData = JSON.parse(event.body || '{}');
     console.log('收到訂單：', bookingData);
 
     const incomingBookingId = bookingData.bookingId || null;
@@ -274,7 +315,7 @@ exports.handler = async (event) => {
 
     ensureDateTime(bookingData);
 
-    if (incomingBookingId) {
+    if (incomingBookingId && !isInstantOrder) {
       const existing = await findExistingBooking(incomingBookingId);
       if (existing) {
         await updateGoogleCalendar(existing, bookingData);
@@ -305,17 +346,24 @@ exports.handler = async (event) => {
         console.log('[Test Mode] 已跳過發送即時單 Discord 及 Telegram 通知');
       }
 
-      if (!isEdit) {
-        try {
+      try {
+        if (!isEdit) {
           await syncInstantOrderToSupabase(
             bookingData,
             instantBookingId,
             discordMsgId || null,
             (tgResult && tgResult.messageId) || null
           );
-        } catch (dbErr) {
-          console.error('[Supabase Sync] 寫入失敗（不阻斷落單）：', dbErr.message || dbErr);
+        } else {
+          await patchInstantOrderInSupabase(
+            bookingData,
+            instantBookingId,
+            discordMsgId || null,
+            (tgResult && tgResult.messageId) || null
+          );
         }
+      } catch (dbErr) {
+        console.error('[Supabase Sync] 寫入／更新失敗（不阻斷落單）：', dbErr.message || dbErr);
       }
 
       return ok({ success: true, bookingId: instantBookingId, updated: isEdit });
