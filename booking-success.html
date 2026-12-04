@@ -77,8 +77,8 @@
         text-align: left;
     }
     .instant-status-text {
-        font-size: 18px;
-        font-weight: 700;
+        font-size: 19px;
+        font-weight: 800;
         line-height: 1.4;
         color: #FDE047;
     }
@@ -89,29 +89,104 @@
         color: #F87171;
     }
 
-    .action-btn-grid {
+    .assigned-driver-box {
+        margin-top: 14px;
+        padding: 14px;
+        border-radius: 14px;
+        background: rgba(20, 83, 45, 0.55);
+        border: 1.5px solid #4ADE80;
+        text-align: left;
+    }
+    .assigned-driver-notice {
+        font-size: 16px;
+        font-weight: 700;
+        line-height: 1.55;
+        color: #F3F4F6;
+        margin-bottom: 10px;
+    }
+    .assigned-driver-meta {
+        font-size: 15px;
+        font-weight: 600;
+        color: #BBF7D0;
+        margin-bottom: 12px;
+    }
+    .assigned-driver-actions {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 12px;
-        width: 100%;
+        gap: 10px;
     }
-    .action-btn-grid.single-col {
+    .assigned-driver-actions.single-col {
         grid-template-columns: minmax(0, 1fr);
     }
+    .driver-action-btn {
+        min-height: 46px;
+        padding: 8px 12px;
+        border-radius: 12px;
+        font-size: 17px;
+        font-weight: 800;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        text-decoration: none;
+        cursor: pointer;
+    }
+    .driver-call-btn {
+        background-color: #2563EB !important;
+        color: #FFFFFF !important;
+        border: 1.5px solid #1D4ED8 !important;
+    }
+    .driver-wa-btn {
+        background-color: #22C55E !important;
+        color: #FFFFFF !important;
+        border: 1.5px solid #16A34A !important;
+    }
+
+    html.light-theme body .assigned-driver-box {
+        background: #DCFCE7 !important;
+        border-color: #16A34A !important;
+    }
+    html.light-theme body .assigned-driver-notice {
+        color: #111827 !important;
+    }
+    html.light-theme body .assigned-driver-meta {
+        color: #166534 !important;
+    }
+
+    #action-buttons-container.action-btn-row {
+        display: flex !important;
+        flex-direction: row !important;
+        align-items: stretch !important;
+        justify-content: space-between !important;
+        gap: 12px !important;
+        width: 100% !important;
+    }
+    #action-buttons-container.action-btn-row.hidden {
+        display: none !important;
+    }
+    #action-buttons-container.action-btn-row > button:not(.hidden) {
+        flex: 1 1 0 !important;
+        width: auto !important;
+        min-width: 0 !important;
+    }
+    #action-buttons-container.action-btn-row > button.hidden {
+        display: none !important;
+    }
+
     .edit-order-btn {
-        width: 100%;
         min-height: 52px;
-        padding: 10px 14px;
+        padding: 10px 12px;
         border-radius: 14px;
         background-color: #FFF200 !important;
         color: #000000 !important;
         border: 2px solid #000000 !important;
-        font-size: 19px;
+        font-size: 18px;
         font-weight: 800;
         display: flex;
         align-items: center;
         justify-content: center;
         gap: 8px;
+        white-space: nowrap;
         cursor: pointer;
         box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
     }
@@ -119,19 +194,19 @@
     .edit-order-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
     .cancel-order-btn {
-        width: 100%;
         min-height: 52px;
-        padding: 10px 14px;
+        padding: 10px 12px;
         border-radius: 14px;
         background-color: #DC2626 !important;
         color: #FFFFFF !important;
         border: 2px solid #991B1B !important;
-        font-size: 19px;
+        font-size: 18px;
         font-weight: 800;
         display: flex;
         align-items: center;
         justify-content: center;
         gap: 8px;
+        white-space: nowrap;
         cursor: pointer;
         box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
     }
@@ -184,8 +259,9 @@
         .booking-modal__title { font-size: 24px; }
         .booking-modal__text  { font-size: 19px; }
         .booking-modal__btn   { font-size: 20px; }
-        .instant-status-text { font-size: 16px; }
-        .edit-order-btn, .cancel-order-btn { font-size: 17px; min-height: 48px; }
+        .instant-status-text { font-size: 17px; }
+        .edit-order-btn, .cancel-order-btn { font-size: 16px; min-height: 48px; padding: 10px 8px; }
+        .driver-action-btn { font-size: 15px; }
     }
     body.booking-success-page .mini-float-toggle { pointer-events: auto !important; cursor: pointer !important; }
 
@@ -281,15 +357,30 @@
                     <div id="booking-id-label" class="text-xl text-gray-300 mb-2" data-i18n="booking_id_label">你的預約編號</div>
                     <div id="booking-id-display" class="text-brand-yellow font-mono font-bold text-4xl tracking-widest">—</div>
 
-                    <div id="action-buttons-container" class="mt-4 action-btn-grid single-col">
+                    <div id="action-buttons-container" class="mt-4 action-btn-row">
                         <button type="button" id="edit-booking-btn" onclick="goEditBooking()" class="edit-order-btn">
                             <i class="fa-solid fa-pen-to-square"></i>
                             <span data-i18n="btn_edit_booking">修改訂單</span>
                         </button>
-                        <button type="button" id="cancel-instant-order-btn" onclick="cancelInstantOrder()" class="hidden cancel-order-btn">
+                        <button type="button" id="cancel-instant-order-btn" onclick="cancelInstantOrder()" class="cancel-order-btn">
                             <i class="fa-solid fa-ban"></i>
                             <span data-i18n="btn_cancel_order">取消訂單</span>
                         </button>
+                    </div>
+
+                    <div id="assigned-driver-box" class="hidden assigned-driver-box">
+                        <div id="assigned-driver-notice" class="assigned-driver-notice"></div>
+                        <div id="assigned-driver-meta" class="hidden assigned-driver-meta"></div>
+                        <div id="assigned-driver-actions" class="assigned-driver-actions">
+                            <a id="driver-call-link" href="tel:68815441" class="driver-action-btn driver-call-btn">
+                                <i class="fa-solid fa-phone"></i>
+                                <span id="driver-call-label">致電同事</span>
+                            </a>
+                            <a id="driver-wa-link" href="https://wa.me/85268815441" target="_blank" rel="noopener noreferrer" class="driver-action-btn driver-wa-btn">
+                                <i class="fa-brands fa-whatsapp"></i>
+                                <span id="driver-wa-label">WhatsApp 同事</span>
+                            </a>
+                        </div>
                     </div>
                 </div>
 
@@ -343,10 +434,13 @@ let customerMessage = '';
 let changedFields = null;
 let currentOrderStatus = 'pending';
 let assignedDriverName = '';
+let assignedDriverPhone = '';
+let assignedDriverPlate = '';
 let statusPollTimer = null;
 let statusEndpointUnsupported = false;
 
 const STATUS_POLL_INTERVAL_MS = 3000;
+const FALLBACK_HOTLINE_HK = '68815441';
 
 const translations = {
     zh: {
@@ -374,9 +468,14 @@ const translations = {
         btn_cancel_order: "取消訂單",
         btn_cancelling_order: "正在取消...",
         status_pending_sync: "⏳ 狀態：待接單（自動同步中）",
-        status_accepted: "🚖 狀態：已接單",
+        status_followed_by: "🚖 狀態：已由{name}跟進",
+        default_colleague_name: "跟進同事",
         status_completed: "✅ 狀態：已完成",
         status_cancelled: "❌ 狀態：已取消",
+        driver_contact_notice: "如需更改或取消訂單，請直接同跟進訂單嘅{name}聯絡：",
+        driver_plate_prefix: "車牌：",
+        btn_call_colleague: "致電 {name}",
+        btn_wa_colleague: "WhatsApp {name}",
         confirm_cancel_instant: "確定要取消呢張即時訂單嗎？取消後將無法復原。",
         cancel_success_toast: "訂單已成功取消",
         updated_banner: "訂單資料已成功更新！",
@@ -407,15 +506,28 @@ const translations = {
         btn_cancel_order: "Cancel Order",
         btn_cancelling_order: "Cancelling...",
         status_pending_sync: "⏳ Status: Pending (Auto-syncing)",
-        status_accepted: "🚖 Status: Accepted",
+        status_followed_by: "🚖 Status: Handled by {name}",
+        default_colleague_name: "Assigned Colleague",
         status_completed: "✅ Status: Completed",
         status_cancelled: "❌ Status: Cancelled",
+        driver_contact_notice: "To change or cancel your order, please contact {name} directly:",
+        driver_plate_prefix: "Plate: ",
+        btn_call_colleague: "Call {name}",
+        btn_wa_colleague: "WhatsApp {name}",
         confirm_cancel_instant: "Are you sure you want to cancel this instant order? This cannot be undone.",
         cancel_success_toast: "Order cancelled",
         updated_banner: "Booking Updated Successfully!",
         updated_toast: "Booking Updated Successfully!"
     }
 };
+
+function normalizeHkPhoneDigits(rawPhone) {
+    const digits = String(rawPhone || '').replace(/\D/g, '');
+    if (digits.length > 8 && digits.startsWith('852')) {
+        return digits.slice(3);
+    }
+    return digits;
+}
 
 function updateSuccessDesc() {
     const now = new Date();
@@ -566,16 +678,80 @@ function normalizeOrderStatus(rawStatus) {
     return 'pending';
 }
 
-function getStatusDisplayText(statusVal, driverName) {
+function getColleagueDisplayName() {
+    const t = translations[currentLang] || translations.zh;
+    const cleaned = String(assignedDriverName || '').trim();
+    return cleaned || t.default_colleague_name;
+}
+
+function getStatusDisplayText(statusVal) {
     const t = translations[currentLang] || translations.zh;
     const norm = normalizeOrderStatus(statusVal);
     if (norm === 'cancelled') return t.status_cancelled;
     if (norm === 'completed') return t.status_completed;
     if (norm === 'accepted') {
-        const driverSuffix = driverName ? ('（' + driverName + '）') : '';
-        return t.status_accepted + driverSuffix;
+        return t.status_followed_by.replace('{name}', getColleagueDisplayName());
     }
     return t.status_pending_sync;
+}
+
+function syncDriverContactBox(normStatus) {
+    const driverBox = document.getElementById('assigned-driver-box');
+    const noticeEl = document.getElementById('assigned-driver-notice');
+    const metaEl = document.getElementById('assigned-driver-meta');
+    const callLink = document.getElementById('driver-call-link');
+    const waLink = document.getElementById('driver-wa-link');
+    const callLabel = document.getElementById('driver-call-label');
+    const waLabel = document.getElementById('driver-wa-label');
+
+    if (!driverBox) return;
+
+    const showBox = isInstantOrder && (normStatus === 'accepted' || normStatus === 'completed');
+    if (!showBox) {
+        driverBox.classList.add('hidden');
+        return;
+    }
+
+    const t = translations[currentLang] || translations.zh;
+    const colleagueName = getColleagueDisplayName();
+    const cleanDriverPhone = normalizeHkPhoneDigits(assignedDriverPhone);
+    const contactDigits = cleanDriverPhone.length >= 7 ? cleanDriverPhone : FALLBACK_HOTLINE_HK;
+
+    driverBox.classList.remove('hidden');
+    if (noticeEl) {
+        noticeEl.textContent = t.driver_contact_notice.replace('{name}', colleagueName);
+    }
+
+    if (metaEl) {
+        const parts = [];
+        if (assignedDriverName) parts.push(assignedDriverName);
+        if (assignedDriverPlate) parts.push(t.driver_plate_prefix + assignedDriverPlate);
+        if (cleanDriverPhone.length >= 7) parts.push(cleanDriverPhone);
+        if (parts.length > 0) {
+            metaEl.textContent = parts.join(' · ');
+            metaEl.classList.remove('hidden');
+        } else {
+            metaEl.classList.add('hidden');
+        }
+    }
+
+    const bookingId = getCurrentBookingId();
+    const waText = currentLang === 'en'
+        ? ('Hi ' + colleagueName + ', regarding order #' + (bookingId || '') + ': ')
+        : ('你好 ' + colleagueName + '，我想查詢／更改或取消訂單 #' + (bookingId || '') + '：');
+
+    if (callLink) {
+        callLink.href = 'tel:' + contactDigits;
+    }
+    if (waLink) {
+        waLink.href = 'https://wa.me/852' + contactDigits + '?text=' + encodeURIComponent(waText);
+    }
+    if (callLabel) {
+        callLabel.textContent = t.btn_call_colleague.replace('{name}', colleagueName) + (cleanDriverPhone.length >= 7 ? ' (' + cleanDriverPhone + ')' : '');
+    }
+    if (waLabel) {
+        waLabel.textContent = t.btn_wa_colleague.replace('{name}', colleagueName);
+    }
 }
 
 function syncInstantButtonsAndStatus() {
@@ -588,7 +764,8 @@ function syncInstantButtonsAndStatus() {
     if (!isInstantOrder) {
         if (statusBar) statusBar.classList.add('hidden');
         if (cancelBtn) cancelBtn.classList.add('hidden');
-        if (btnContainer) btnContainer.classList.add('single-col');
+        if (btnContainer) btnContainer.classList.add('hidden');
+        syncDriverContactBox('pending');
         return;
     }
 
@@ -596,7 +773,7 @@ function syncInstantButtonsAndStatus() {
 
     if (statusBar) statusBar.classList.remove('hidden');
     if (statusTextEl) {
-        statusTextEl.textContent = getStatusDisplayText(norm, assignedDriverName);
+        statusTextEl.textContent = getStatusDisplayText(norm);
         statusTextEl.classList.toggle('is-accepted', norm === 'accepted' || norm === 'completed');
         statusTextEl.classList.toggle('is-cancelled', norm === 'cancelled');
     }
@@ -606,8 +783,9 @@ function syncInstantButtonsAndStatus() {
     if (isFinal) {
         if (cancelBtn) cancelBtn.classList.add('hidden');
         if (editBtn) editBtn.classList.add('hidden');
-        if (btnContainer) btnContainer.classList.add('single-col');
+        if (btnContainer) btnContainer.classList.add('hidden');
     } else {
+        if (btnContainer) btnContainer.classList.remove('hidden');
         if (cancelBtn) {
             cancelBtn.classList.remove('hidden');
             cancelBtn.disabled = false;
@@ -616,8 +794,9 @@ function syncInstantButtonsAndStatus() {
             editBtn.classList.remove('hidden');
             editBtn.disabled = false;
         }
-        if (btnContainer) btnContainer.classList.remove('single-col');
     }
+
+    syncDriverContactBox(norm);
 }
 
 function showStatusToast(msg) {
@@ -690,9 +869,17 @@ async function refreshInstantOrderStatus() {
             if (rawStatus) {
                 currentOrderStatus = normalizeOrderStatus(rawStatus);
             }
-            const nextDriver = orderObj.driverName || orderObj.driver_name || orderObj.driver || data.driverName || data.driver_name || '';
-            if (nextDriver) {
-                assignedDriverName = nextDriver;
+            const nextDriver = orderObj.driverName || orderObj.driver_name || orderObj.claimed_by_name || orderObj.driver || data.driverName || data.driver_name || '';
+            if (nextDriver !== undefined && nextDriver !== null) {
+                assignedDriverName = String(nextDriver).trim();
+            }
+            const nextPhone = orderObj.driverPhone || orderObj.driver_phone || orderObj.claimed_by_phone || data.driverPhone || data.driver_phone || '';
+            if (nextPhone !== undefined && nextPhone !== null) {
+                assignedDriverPhone = String(nextPhone).trim();
+            }
+            const nextPlate = orderObj.driverPlate || orderObj.driver_plate || orderObj.claimed_by_plate || data.driverPlate || data.driver_plate || '';
+            if (nextPlate !== undefined && nextPlate !== null) {
+                assignedDriverPlate = String(nextPlate).trim();
             }
             const nextMsg = orderObj.customerMessage || orderObj.customer_message || orderObj.fullMessage || data.customerMessage || '';
             if (nextMsg && nextMsg !== customerMessage) {
@@ -731,7 +918,7 @@ window.addEventListener('focus', function () {
 
 async function cancelInstantOrder() {
     const norm = normalizeOrderStatus(currentOrderStatus);
-    if (!isInstantOrder || norm === 'cancelled') return;
+    if (!isInstantOrder || norm === 'cancelled' || norm === 'accepted' || norm === 'completed') return;
 
     const bookingId = getCurrentBookingId();
     if (!bookingId) {
@@ -776,7 +963,11 @@ async function cancelInstantOrder() {
             showStatusToast(translations[currentLang].cancel_success_toast);
         } else {
             if (res.status === 409) {
-                currentOrderStatus = normalizeOrderStatus(data.status || 'cancelled');
+                const latest = data.order || data;
+                if (latest.driverName || latest.driver_name) assignedDriverName = latest.driverName || latest.driver_name;
+                if (latest.driverPhone || latest.driver_phone) assignedDriverPhone = latest.driverPhone || latest.driver_phone;
+                if (latest.driverPlate || latest.driver_plate) assignedDriverPlate = latest.driverPlate || latest.driver_plate;
+                currentOrderStatus = normalizeOrderStatus(latest.status || data.status || 'accepted');
                 syncInstantButtonsAndStatus();
             } else if (cancelBtn) {
                 cancelBtn.disabled = false;
