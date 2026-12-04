@@ -62,7 +62,7 @@
     .success-title { display: flex; align-items: center; justify-content: center; gap: 0.5rem; line-height: 1.3; flex-wrap: wrap; }
     .success-title__emoji { font-size: 1em; line-height: 1; display: inline-flex; align-items: center; }
     .success-desc { line-height: 1.6; }
-    #booking-details { line-height: 1.8; word-break: break-word; white-space: pre-wrap; font-family: ui-monospace, 'PingFang HK', monospace; }
+    #booking-details { font-size: 20px; line-height: 1.8; word-break: break-word; white-space: pre-wrap; font-family: ui-monospace, 'PingFang HK', monospace; }
     .changed-value { color: #ef4444; font-weight: 700; }
     html.light-theme body .changed-value { color: #dc2626 !important; font-weight: 700; }
     #install-modal > div { zoom: 1.3; }
@@ -98,25 +98,25 @@
         text-align: left;
     }
     .assigned-driver-notice {
-        font-size: 15px;
+        font-size: 20px;
         font-weight: 700;
         line-height: 1.45;
         color: #F3F4F6;
-        margin-bottom: 8px;
+        margin-bottom: 10px;
     }
     .assigned-driver-actions {
         display: flex;
         flex-direction: row;
-        gap: 8px;
         width: 100%;
     }
     .driver-action-btn {
-        flex: 1 1 0;
+        flex: 1 1 100%;
+        width: 100%;
         min-width: 0;
-        min-height: 40px;
+        min-height: 42px;
         padding: 6px 10px;
         border-radius: 10px;
-        font-size: 16px;
+        font-size: 20px;
         font-weight: 800;
         display: inline-flex;
         align-items: center;
@@ -130,11 +130,6 @@
         background-color: #2563EB !important;
         color: #FFFFFF !important;
         border: 1.5px solid #1D4ED8 !important;
-    }
-    .driver-wa-btn {
-        background-color: #FFF200 !important;
-        color: #000000 !important;
-        border: 1.5px solid #000000 !important;
     }
 
     html.light-theme body .assigned-driver-box {
@@ -172,7 +167,7 @@
         background-color: #FFF200 !important;
         color: #000000 !important;
         border: 2px solid #000000 !important;
-        font-size: 18px;
+        font-size: 20px;
         font-weight: 800;
         display: flex;
         align-items: center;
@@ -192,7 +187,7 @@
         background-color: #DC2626 !important;
         color: #FFFFFF !important;
         border: 2px solid #991B1B !important;
-        font-size: 18px;
+        font-size: 20px;
         font-weight: 800;
         display: flex;
         align-items: center;
@@ -252,8 +247,8 @@
         .booking-modal__text  { font-size: 19px; }
         .booking-modal__btn   { font-size: 20px; }
         .instant-status-text { font-size: 17px; }
-        .edit-order-btn, .cancel-order-btn { font-size: 16px; min-height: 48px; padding: 10px 8px; }
-        .driver-action-btn { font-size: 15px; min-height: 38px; }
+        .edit-order-btn, .cancel-order-btn { font-size: 18px; min-height: 48px; padding: 10px 8px; }
+        .driver-action-btn { font-size: 18px; min-height: 40px; padding: 6px 8px; }
     }
     body.booking-success-page .mini-float-toggle { pointer-events: auto !important; cursor: pointer !important; }
 
@@ -367,10 +362,6 @@
                                 <i class="fa-solid fa-phone"></i>
                                 <span id="driver-call-label">致電</span>
                             </a>
-                            <a id="driver-wa-link" href="https://wa.me/85268815441" target="_blank" rel="noopener noreferrer" class="driver-action-btn driver-wa-btn">
-                                <i class="fa-brands fa-whatsapp"></i>
-                                <span id="driver-wa-label">WhatsApp</span>
-                            </a>
                         </div>
                     </div>
                 </div>
@@ -381,7 +372,7 @@
                 </div>
 
                 <div class="bg-black/60 border border-gray-700 rounded-xl p-4 mb-6 text-left">
-                    <div id="booking-details" class="text-white text-lg"></div>
+                    <div id="booking-details" class="text-white text-xl"></div>
                 </div>
 
                 <div class="flex flex-col gap-2 mb-4">
@@ -464,7 +455,6 @@ const translations = {
         status_cancelled: "❌ 狀態：已取消",
         driver_contact_notice: "如需更改或取消訂單，請直接同跟進訂單嘅{name}聯絡：",
         btn_call_short: "致電",
-        btn_wa_short: "WhatsApp",
         confirm_cancel_instant: "確定要取消呢張即時訂單嗎？取消後將無法復原。",
         cancel_success_toast: "訂單已成功取消",
         updated_banner: "訂單資料已成功更新！",
@@ -501,7 +491,6 @@ const translations = {
         status_cancelled: "❌ Status: Cancelled",
         driver_contact_notice: "To change or cancel your order, please contact {name} directly:",
         btn_call_short: "Call",
-        btn_wa_short: "WhatsApp",
         confirm_cancel_instant: "Are you sure you want to cancel this instant order? This cannot be undone.",
         cancel_success_toast: "Order cancelled",
         updated_banner: "Booking Updated Successfully!",
@@ -687,9 +676,7 @@ function syncDriverContactBox(normStatus) {
     const driverBox = document.getElementById('assigned-driver-box');
     const noticeEl = document.getElementById('assigned-driver-notice');
     const callLink = document.getElementById('driver-call-link');
-    const waLink = document.getElementById('driver-wa-link');
     const callLabel = document.getElementById('driver-call-label');
-    const waLabel = document.getElementById('driver-wa-label');
 
     if (!driverBox) return;
 
@@ -709,22 +696,11 @@ function syncDriverContactBox(normStatus) {
         noticeEl.textContent = t.driver_contact_notice.replace('{name}', colleagueName);
     }
 
-    const bookingId = getCurrentBookingId();
-    const waText = currentLang === 'en'
-        ? ('Hi ' + colleagueName + ', regarding order #' + (bookingId || '') + ': ')
-        : ('你好 ' + colleagueName + '，我想查詢／更改或取消訂單 #' + (bookingId || '') + '：');
-
     if (callLink) {
         callLink.href = 'tel:' + contactDigits;
     }
-    if (waLink) {
-        waLink.href = 'https://wa.me/852' + contactDigits + '?text=' + encodeURIComponent(waText);
-    }
     if (callLabel) {
         callLabel.textContent = t.btn_call_short;
-    }
-    if (waLabel) {
-        waLabel.textContent = t.btn_wa_short;
     }
 }
 
