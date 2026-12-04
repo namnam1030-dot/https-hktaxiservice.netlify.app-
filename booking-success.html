@@ -506,6 +506,35 @@ function renderBookingDetails(text, changedFields) {
     el.innerHTML = htmlLines.join('\n');
 }
 
+function patchCustomerMessageWithOrder(order) {
+    if (!customerMessage || !order) return;
+    let lines = customerMessage.split('\n');
+    const replacements = [
+        { prefix: '📍 起點：', val: order.pickup },
+        { prefix: '🏁 終點：', val: order.dropoff },
+        { prefix: '👥 人數：', val: order.passengers },
+        { prefix: '🧳 行李件數：', val: order.luggages }
+    ];
+    lines = lines.map(line => {
+        for (const r of replacements) {
+            if (line.startsWith(r.prefix) && r.val !== undefined && r.val !== null && String(r.val).trim() !== '') {
+                return r.prefix + String(r.val).trim();
+            }
+        }
+        return line;
+    });
+    customerMessage = lines.join('\n');
+    try {
+        const lastSubRaw = sessionStorage.getItem('taxiLastSubmission');
+        if (lastSubRaw) {
+            const parsed = JSON.parse(lastSubRaw);
+            parsed.customerMessage = customerMessage;
+            sessionStorage.setItem('taxiLastSubmission', JSON.stringify(parsed));
+        }
+    } catch(e) {}
+    renderBookingDetails(customerMessage, changedFields);
+}
+
 function getActiveBookingId() {
     const urlParams = new URLSearchParams(location.search);
     return (urlParams.get('id') || sessionStorage.getItem('taxiLastBookingId') || '').trim();
@@ -576,30 +605,14 @@ function startInstantPolling() {
         if (document.hidden) return;
         try {
             const order = await callPassengerApi('lookup');
-            applyInstantOrderState(order);
+            applyInstantOrderState(order, false);
         } catch (e) {
-            if (e && e.order) applyInstantOrderState(e.order);
+            if (e && e.order) applyInstantOrderState(e.order, false);
         }
     }, 5000);
 }
 
-function renderInstantOrderCardText(order) {
-    const lines = [
-        `📍 起點：${order.pickup || ''}`,
-        `🏁 終點：${order.dropoff || ''}`,
-        `🚘 車款：${order.carType || ''}`,
-        `👥 人數：${order.passengers || '-'}`,
-        `🧳 行李：${order.luggages || '-'}`
-    ];
-    if (order.estimatedFare) lines.push(`💰 預計車費：HK$${order.estimatedFare}`);
-    if (order.remarks) lines.push(`📝 備註：${order.remarks}`);
-    if (order.status === 'cancelled') lines.push(`❌ 狀態：已取消`);
-    else if (order.status === 'claimed') lines.push(`✅ 狀態：同事跟進中`);
-    else if (order.status === 'completed') lines.push(`🏁 狀態：已完成`);
-    renderBookingDetails(lines.join('\n'), changedFields);
-}
-
-function applyInstantOrderState(order) {
+function applyInstantOrderState(order, shouldPatchDetails = false) {
     latestInstantOrder = order || null;
     const badge = document.getElementById('instant-status-badge');
     const editForm = document.getElementById('instant-edit-form');
@@ -667,7 +680,10 @@ function applyInstantOrderState(order) {
             stopInstantPolling();
         }
     }
-    renderInstantOrderCardText(order);
+
+    if (shouldPatchDetails) {
+        patchCustomerMessageWithOrder(order);
+    }
 }
 
 async function callPassengerApi(action, extra = {}) {
@@ -706,11 +722,11 @@ async function verifyAndLoadInstantOrder(isAuto) {
     try {
         if (!isAuto && feedback) { feedback.style.color = '#38BDF8'; feedback.textContent = '載入訂單中...'; }
         const order = await callPassengerApi('lookup');
-        applyInstantOrderState(order);
+        applyInstantOrderState(order, false);
         if (!isAuto && feedback) { feedback.style.color = '#4ADE80'; feedback.textContent = '已載入最新訂單資料'; }
         startInstantPolling();
     } catch (e) {
-        if (e.order) applyInstantOrderState(e.order);
+        if (e.order) applyInstantOrderState(e.order, false);
         const verifyRow = document.getElementById('instant-verify-row');
         if (verifyRow) verifyRow.classList.remove('hidden');
         if (feedback) { feedback.style.color = '#F87171'; feedback.textContent = e.message; }
@@ -738,12 +754,12 @@ async function submitInstantUpdate() {
     try {
         if (feedback) { feedback.style.color = '#38BDF8'; feedback.textContent = '更新中...'; }
         const order = await callPassengerApi('update', { updates });
-        applyInstantOrderState(order);
+        applyInstantOrderState(order, true);
         const banner = document.getElementById('updated-banner');
         if (banner) banner.classList.remove('hidden');
         if (feedback) { feedback.style.color = '#4ADE80'; feedback.textContent = '訂單資料已成功更新！'; }
     } catch (e) {
-        if (e.order) applyInstantOrderState(e.order);
+        if (e.order) applyInstantOrderState(e.order, true);
         if (feedback) { feedback.style.color = '#F87171'; feedback.textContent = e.message; }
     }
 }
@@ -754,10 +770,10 @@ async function submitInstantCancel() {
     try {
         if (feedback) { feedback.style.color = '#38BDF8'; feedback.textContent = '取消中...'; }
         const order = await callPassengerApi('cancel');
-        applyInstantOrderState(order);
+        applyInstantOrderState(order, false);
         if (feedback) { feedback.style.color = '#F87171'; feedback.textContent = '訂單已成功取消'; }
     } catch (e) {
-        if (e.order) applyInstantOrderState(e.order);
+        if (e.order) applyInstantOrderState(e.order, false);
         if (feedback) { feedback.style.color = '#F87171'; feedback.textContent = e.message; }
     }
 }
