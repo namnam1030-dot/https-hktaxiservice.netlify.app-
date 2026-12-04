@@ -1654,7 +1654,17 @@ function submitBookingAfterUpgrade() {
             }
             var encodedData = encodeURIComponent(customerMessage);
             var newBookingId = data.bookingId || '';
-            if (newBookingId) { try { sessionStorage.setItem('taxiLastBookingId', newBookingId); } catch(e) {} }
+            if (newBookingId) {
+                try {
+                    sessionStorage.setItem('taxiLastBookingId', newBookingId);
+                    if (orderType === 'instant' && bookingData.phone) {
+                        sessionStorage.setItem('taxiInstantManageSession', JSON.stringify({
+                            bookingId: String(newBookingId).trim(),
+                            phone: String(bookingData.phone).trim()
+                        }));
+                    }
+                } catch(e) {}
+            }
             if (changedFields) { try { sessionStorage.setItem('taxiChangedFields', JSON.stringify(changedFields)); } catch(e) {} }
             else sessionStorage.removeItem('taxiChangedFields');
             sessionStorage.removeItem('taxiEditingBookingId');

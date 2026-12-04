@@ -735,7 +735,7 @@
 
 <script>
 const USE_MOCK_MODE = false;
-const DISPATCH_API_URL = '/.netlify/functions/dispatch';
+const DISPATCH_API_URL = '/.netlify/functions/driver-orders';
 
 const RINGTONE_CHOICE_KEY = 'taxi_driver_ringtone_choice';
 const RINGTONE_DATA_KEY = 'taxi_driver_custom_ringtone_data';
@@ -752,6 +752,15 @@ let isFirstOrderLoad = true;
 let soundEnabled = false;
 let audioCtx = null;
 let customAudioObj = null;
+
+function cleanHkPhoneDigits(rawPhone) {
+  const digits = String(rawPhone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.length > 8 && digits.startsWith('852')) {
+    return digits.slice(3);
+  }
+  return digits;
+}
 
 function initRingtoneSettings() {
   const selectEl = document.getElementById('ringtone-select');
@@ -1237,7 +1246,8 @@ function renderOrders() {
 
 function buildOrderCardHtml(order, isAdmin) {
   const isMine = order.claimedBy && currentUser && order.claimedBy.id === currentUser.id;
-  const canViewCustomerPhone = (isAdmin || isMine) && Boolean(order.customerPhone);
+  const cleanCustomerPhone = cleanHkPhoneDigits(order.customerPhone);
+  const canViewCustomerPhone = (isAdmin || isMine) && Boolean(cleanCustomerPhone);
   const stops = extractStops(order);
   const fareMode = extractFareMode(order);
   const fareVal = order.estimatedFare ?? order.estimated_fare ?? '-';
@@ -1277,11 +1287,14 @@ function buildOrderCardHtml(order, isAdmin) {
 
   let driverTrackSection = '';
   if (isAdmin && order.claimedBy) {
+    const cleanDriverPhone = cleanHkPhoneDigits(order.claimedBy.phone);
     driverTrackSection = `
       <div class="driver-track-box">
         <div style="font-weight:900; font-size:15px;">
           <i class="fa-solid fa-id-badge"></i> 接單司機：${escapeDriverHtml(order.claimedBy.name)}（${escapeDriverHtml(order.claimedBy.plate || '無車牌')}）·
-          <a href="tel:+852${escapeDriverHtml(order.claimedBy.phone)}" style="color:inherit; font-weight:900; text-decoration:underline;">${escapeDriverHtml(order.claimedBy.phone)}</a>
+          ${cleanDriverPhone
+            ? `<a href="tel:+852${escapeDriverHtml(cleanDriverPhone)}" style="color:inherit; font-weight:900; text-decoration:underline;">${escapeDriverHtml(order.claimedBy.phone)}</a>`
+            : '<span>無電話</span>'}
         </div>
       </div>
     `;
@@ -1308,10 +1321,10 @@ function buildOrderCardHtml(order, isAdmin) {
     actionsHtml = `
       <div class="action-row">
         ${canViewCustomerPhone ? `
-          <a href="tel:+852${escapeDriverHtml(order.customerPhone)}" class="btn-call">
+          <a href="tel:+852${escapeDriverHtml(cleanCustomerPhone)}" class="btn-call">
             <i class="fa-solid fa-phone"></i> 致電乘客
           </a>
-          <a href="https://wa.me/852${escapeDriverHtml(order.customerPhone)}" target="_blank" class="btn-wa">
+          <a href="https://wa.me/852${escapeDriverHtml(cleanCustomerPhone)}" target="_blank" class="btn-wa">
             <i class="fa-brands fa-whatsapp"></i> WhatsApp
           </a>
         ` : ''}
@@ -1436,15 +1449,21 @@ async function releaseOrder(bookingId) {
 
 async function completeOrder(bookingId) {
   if (!currentUser) return;
+  const payload = {
+    action: 'complete',
+    bookingId
+  };
+  if (currentUser.role === 'admin') {
+    payload.adminId = currentUser.id;
+  } else {
+    payload.driverId = currentUser.id;
+  }
+
   try {
     const res = await fetch(DISPATCH_API_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'complete',
-        adminId: currentUser.id,
-        bookingId
-      })
+      body: JSON.stringify(payload)
     });
     const data = await res.json();
     if (!res.ok || !data.success) {
