@@ -1227,6 +1227,73 @@ function getOrderRawMessage(order) {
     .join('\n');
 }
 
+function cleanTunnelLabel(raw) {
+  let s = String(raw || '')
+    .replace(/^(?:行經|經|隧道|行經隧道|途經隧道)[：:\s-]*/i, '')
+    .replace(/^[（(]+|[）)]+$/g, '')
+    .trim();
+  if (!s) return '';
+  if (/^隧道費$|^行經隧道費$|^無$|^沒有$|^冇$|^none$|^nil$|^na$|^n\/a$/i.test(s)) return '';
+  return s;
+}
+
+function extractTunnel(order) {
+  if (!order || typeof order !== 'object') return '';
+
+  const directFields = [
+    order.tunnel,
+    order.tunnelName,
+    order.tunnel_name,
+    order.selectedTunnel,
+    order.selected_tunnel,
+    order.tunnelNote,
+    order.tunnel_note,
+    order.routeTunnel,
+    order.route_tunnel
+  ];
+
+  for (const field of directFields) {
+    const cleaned = cleanTunnelLabel(field);
+    if (cleaned) return cleaned;
+  }
+
+  const dropoffStr = String(order.dropoff || '');
+  const dropoffParenMatch = dropoffStr.match(/[（(]([^（）()]+)[）)]\s*$/);
+  if (dropoffParenMatch && dropoffParenMatch[1]) {
+    const cleaned = cleanTunnelLabel(dropoffParenMatch[1]);
+    if (cleaned) return cleaned;
+  }
+
+  const textSources = [
+    getOrderRawMessage(order),
+    order.remarks,
+    order.remark,
+    order.note
+  ]
+    .filter(v => v !== undefined && v !== null && String(v).trim() !== '')
+    .join('\n');
+
+  if (!textSources) return '';
+
+  const taggedMatch = textSources.match(/(?:行經隧道|途經隧道|經隧道|隧道)[：:\s]*[（(]?([^\n（）()]+)[）)]?/i);
+  if (taggedMatch && taggedMatch[1]) {
+    const cleaned = cleanTunnelLabel(taggedMatch[1]);
+    if (cleaned) return cleaned;
+  }
+
+  return '';
+}
+
+function formatDropoffDisplay(order) {
+  const rawDropoff = String(order?.dropoff || '').trim();
+  const tunnel = extractTunnel(order);
+  if (!tunnel) return rawDropoff;
+  if (/[\(（][^\)）]*[\)）]\s*$/.test(rawDropoff)) {
+    return rawDropoff;
+  }
+  return `${rawDropoff} (${tunnel})`;
+}
+
 function extractStops(order) {
   if (!order || typeof order !== 'object') return [];
 
@@ -1366,7 +1433,12 @@ function isMeaninglessValue(val) {
   const s = String(val).trim();
   if (!s) return true;
   const lower = s.toLowerCase();
-  return ['無', '沒有', '冇', 'none', 'nil', 'na', 'n/a', '-', 'null', 'undefined'].includes(lower);
+  if (['無', '沒有', '冇', 'none', 'nil', 'na', 'n/a', '-', 'null', 'undefined'].includes(lower)) {
+    return true;
+  }
+  const numMatch = s.match(/^0(?:\.0+)?(?:\s*(?:人|位|件|個|架|隻|張))?$/);
+  if (numMatch) return true;
+  return false;
 }
 
 function extractCustomerDisplayName(order) {
@@ -1553,9 +1625,7 @@ function buildOrderCardHtml(order, isAdmin) {
   const cleanCustomerPhone = cleanHkPhoneDigits(order.customerPhone);
   const canViewCustomerInfo = isAdmin || (isMine && order.status !== 'open');
   const stops = extractStops(order);
-  const tunnel = String(order.tunnel ?? order.tunnelName ?? order.tunnel_name ?? '').trim();
-  const dropoffText = String(order.dropoff || '');
-  const dropoffDisplay = tunnel ? `${dropoffText} （${tunnel}）` : dropoffText;
+  const dropoffDisplay = formatDropoffDisplay(order);
   const fareMode = extractFareMode(order);
   const fareVal = order.estimatedFare ?? order.estimated_fare ?? '-';
   const remarks = extractRemarks(order);
