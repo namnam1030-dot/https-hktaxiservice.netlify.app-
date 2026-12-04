@@ -73,6 +73,31 @@ exports.handler = async function (event) {
     return dbDigits === inputDigits;
   }
 
+  function buildUpdatedCustomerMessage(prevRow, nextFields) {
+    const pickup = nextFields.pickup ?? prevRow.pickup ?? '';
+    const dropoff = nextFields.dropoff ?? prevRow.dropoff ?? '';
+    const carType = nextFields.car_type ?? prevRow.car_type ?? '';
+    const passengers = nextFields.passengers ?? prevRow.passengers ?? '';
+    const luggages = nextFields.luggages ?? prevRow.luggages ?? '';
+    const remarks = nextFields.remarks ?? prevRow.remarks ?? '';
+    const estimatedFare = nextFields.estimated_fare ?? prevRow.estimated_fare ?? 0;
+    const fareMode = prevRow.fare_mode || prevRow.discount_mode || '';
+    const tunnelNote = prevRow.tunnel_note && prevRow.tunnel_note !== '無' ? ` （${prevRow.tunnel_note}）` : '';
+
+    const lines = [
+      '⚡ 即時訂單（已修改）',
+      `📍 起點：${pickup}`,
+      `🏁 終點：${dropoff}${tunnelNote}`,
+      `🚘 預約車款：${carType}`
+    ];
+    if (passengers && passengers !== '1 人') lines.push(`👥 人數：${passengers}`);
+    if (luggages && luggages !== '0 件') lines.push(`🧳 行李件數：${luggages}`);
+    if (fareMode) lines.push(`💎 收費模式：${fareMode}`);
+    lines.push(`💰 預計車費總額：HK$${estimatedFare}`);
+    if (remarks) lines.push(`📝 備注：${remarks}`);
+    return lines.join('\n');
+  }
+
   function formatSafeOrder(row) {
     const isClaimed = row.status === 'claimed' || row.status === 'completed';
     const rawDriverPhone = isClaimed && row.claimed_by_phone
@@ -85,12 +110,14 @@ exports.handler = async function (event) {
       pickup: row.pickup || '',
       dropoff: row.dropoff || '',
       carType: row.car_type || '',
+      fareMode: row.fare_mode || row.discount_mode || '',
       estimatedFare: row.estimated_fare,
       tunnelNote: row.tunnel_note || '無',
       passengers: row.passengers || '',
       luggages: row.luggages || '',
       remarks: row.remarks || '',
       customerName: row.customer_name || '客人',
+      customerMessage: row.customer_message || '',
       canEdit: row.status === 'open',
       driverPhone: rawDriverPhone,
       driverName: isClaimed ? (row.claimed_by_name || '') : '',
@@ -187,6 +214,8 @@ exports.handler = async function (event) {
           body: JSON.stringify({ success: false, error: '未有提供需要修改嘅欄位' })
         };
       }
+
+      patchData.customer_message = buildUpdatedCustomerMessage(order, patchData);
 
       const updated = await sbRequest(
         `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&status=eq.open`,
