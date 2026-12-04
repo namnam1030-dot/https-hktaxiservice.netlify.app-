@@ -61,7 +61,7 @@ function resolveInstantFareMode(data) {
 }
 
 // ============================================
-// ⭐ 即時訂單同步寫入／更新 Supabase instant_orders
+// ⭐ 即時訂單同步寫入／更新／取消 Supabase instant_orders
 // ============================================
 async function syncInstantOrderToSupabase(data, bookingId, discordMessageId, telegramMessageId) {
   if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
@@ -170,6 +170,64 @@ async function patchInstantOrderInSupabase(data, bookingId, discordMessageId, te
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
     throw new Error(`Supabase instant_orders 更新失敗 (${res.status}): ${errText}`);
+  }
+}
+
+async function cancelConvertedInstantOrder(instantBookingId, newBookingId) {
+  if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY || !instantBookingId) return;
+  const cleanId = String(instantBookingId).trim().replace(/^#/, '');
+  if (!cleanId) return;
+
+  const cleanUrl = SUPABASE_URL.replace(/\/+$/, '');
+  try {
+    const getRes = await fetch(
+      `${cleanUrl}/rest/v1/instant_orders?booking_id=eq.${encodeURIComponent(cleanId)}&select=*`,
+      {
+        headers: {
+          apikey: SUPABASE_SERVICE_ROLE_KEY,
+          Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`
+        }
+      }
+    );
+    const rows = getRes.ok ? await getRes.json().catch(() => []) : [];
+    const existingRow = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+
+    const patchRes = await fetch(
+      `${cleanUrl}/rest/v1/instant_orders?booking_id=eq.${encodeURIComponent(cleanId)}`,
+      {
+        method: 'PATCH',
+        headers: {
+          apikey: SUPABASE_SERVICE_ROLE_KEY,
+          Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+          'Content-Type': 'application/json',
+          Prefer: 'return=representation'
+        },
+        body: JSON.stringify({
+          status: 'cancelled',
+          remarks: existingRow && existingRow.remarks
+            ? `${existingRow.remarks}（已轉為預約單 #${newBookingId}）`
+            : `已轉為預約單 #${newBookingId}`
+        })
+      }
+    );
+
+    if (patchRes.ok) {
+      console.log(`✅ 已將即時單 #${cleanId} 標記為 cancelled（轉為預約單 #${newBookingId}）`);
+    } else {
+      const errText = await patchRes.text().catch(() => '');
+      console.warn(`[ConvertInstant] 更新即時單狀態失敗 (${patchRes.status}):`, errText);
+    }
+
+    if (existingRow && !SKIP_EXTERNAL_NOTIFY) {
+      if (existingRow.discord_message_id) {
+        await deleteDiscordMessage(existingRow.discord_message_id, 'instant');
+      }
+      if (existingRow.telegram_message_id) {
+        await deleteTelegramMessage(existingRow.telegram_message_id, 'instant');
+      }
+    }
+  } catch (e) {
+    console.warn('[ConvertInstant] 取消舊即時單出錯：', e.message || e);
   }
 }
 
@@ -332,7 +390,10 @@ exports.handler = async (event) => {
     const bookingData = JSON.parse(event.body || '{}');
     console.log('收到訂單：', bookingData);
 
-    const incomingBookingId = bookingData.bookingId || null;
+    const convertedFromInstantId = bookingData.convertedFromInstantId
+      ? String(bookingData.convertedFromInstantId).trim().replace(/^#/, '')
+      : null;
+    const incomingBookingId = convertedFromInstantId ? null : (bookingData.bookingId || null);
     const changedFields = bookingData.changedFields || null;
     const isInstantOrder = bookingData.orderType === 'instant';
     const isEdit = !!incomingBookingId;
@@ -418,7 +479,11 @@ exports.handler = async (event) => {
       );
     }
 
-    return ok({ success: true, bookingId: newBookingId, updated: isEdit });
+    if (convertedFromInstantId) {
+      await cancelConvertedInstantOrder(convertedFromInstantId, newBookingId);
+    }
+
+    return ok({ success: true, bookingId: newBookingId, updated: isEdit || !!convertedFromInstantId });
 
   } catch (error) {
     console.error('處理訂單時出錯：', error);
