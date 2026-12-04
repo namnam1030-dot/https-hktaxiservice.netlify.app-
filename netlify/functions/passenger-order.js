@@ -56,7 +56,11 @@ exports.handler = async function (event) {
   }
 
   function normalizeDigits(phone) {
-    return String(phone || '').replace(/\D/g, '').replace(/^852/, '');
+    const digits = String(phone || '').replace(/\D/g, '');
+    if (digits.length > 8 && digits.startsWith('852')) {
+      return digits.slice(3);
+    }
+    return digits;
   }
 
   function isPhoneMatched(dbPhoneRaw, inputPhoneRaw) {
@@ -88,7 +92,9 @@ exports.handler = async function (event) {
       remarks: row.remarks || '',
       customerName: row.customer_name || '客人',
       canEdit: row.status === 'open',
-      driverPhone: rawDriverPhone
+      driverPhone: rawDriverPhone,
+      driverName: isClaimed ? (row.claimed_by_name || '') : '',
+      driverPlate: isClaimed ? (row.claimed_by_plate || '') : ''
     };
   }
 
