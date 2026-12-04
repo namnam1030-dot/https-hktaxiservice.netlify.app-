@@ -456,11 +456,27 @@
   .info-row {
     display: flex;
     justify-content: space-between;
+    align-items: center;
     gap: 12px;
-    padding: 8px 12px;
+    padding: 9px 12px;
     background: var(--sub-bg);
     border-radius: 10px;
     border: 1px solid var(--border-color);
+  }
+  .info-row-split {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    padding: 9px 12px;
+    background: var(--sub-bg);
+    border-radius: 10px;
+    border: 1px solid var(--border-color);
+  }
+  .split-part {
+    display: flex;
+    align-items: center;
+    gap: 6px;
   }
   .info-label { color: var(--text-muted); font-weight: 700; flex-shrink: 0; }
   .info-val { font-weight: 800; text-align: right; word-break: break-word; }
@@ -1150,12 +1166,42 @@ function extractStops(order) {
 }
 
 function extractFareMode(order) {
-  const raw = order.fareMode ?? order.fare_mode ?? order.selectedFareMode ?? order.selected_fare_mode ?? '';
+  const raw =
+    order.fareMode ??
+    order.fare_mode ??
+    order.discountMode ??
+    order.discount_mode ??
+    order.discountRate ??
+    order.discount_rate ??
+    order.pricingMode ??
+    order.pricing_mode ??
+    order.selectedFareMode ??
+    order.selected_fare_mode ??
+    '';
   const text = String(raw || '').trim();
-  if (text) return text;
+  if (text) {
+    const lower = text.toLowerCase();
+    if (lower.includes('min') || text.includes('最低')) return '最低消費';
+    if (text.includes('85') || lower === '0.85') return '85折';
+    if (text.includes('9折') || text === '9' || lower === '0.9') return '9折';
+    if (text.includes('正價')) return '正價';
+    return text;
+  }
+
   const fareNum = Number(order.estimatedFare ?? order.estimated_fare);
   if (fareNum > 0 && fareNum <= 100) return '最低消費';
-  return '正價 / 85折';
+  return '正價';
+}
+
+function extractRemarks(order) {
+  const raw = order.remarks ?? order.remark ?? order.note ?? '';
+  const text = String(raw || '').trim();
+  if (!text) return '';
+  const lower = text.toLowerCase();
+  if (['無', '沒有', '冇', 'none', 'nil', 'na', 'n/a', '-'].includes(lower)) {
+    return '';
+  }
+  return text;
 }
 
 function renderOrders() {
@@ -1195,7 +1241,7 @@ function buildOrderCardHtml(order, isAdmin) {
   const stops = extractStops(order);
   const fareMode = extractFareMode(order);
   const fareVal = order.estimatedFare ?? order.estimated_fare ?? '-';
-  const remarks = order.remarks || '無';
+  const remarks = extractRemarks(order);
 
   let statusHtml = '';
   if (order.status === 'open') {
@@ -1209,6 +1255,13 @@ function buildOrderCardHtml(order, isAdmin) {
   const stopsHtml = stops.map(st =>
     `<div class="route-row"><span class="dot-stop">途</span><span>${escapeDriverHtml(st)}</span></div>`
   ).join('');
+
+  const remarksRowHtml = remarks
+    ? `<div class="info-row">
+         <span class="info-label">備註</span>
+         <span class="info-val">${escapeDriverHtml(remarks)}</span>
+       </div>`
+    : '';
 
   let customerSection = '';
   if (canViewCustomerPhone) {
@@ -1286,18 +1339,17 @@ function buildOrderCardHtml(order, isAdmin) {
           <span class="info-label">車型</span>
           <span class="info-val">${escapeDriverHtml(order.carType || '-')}</span>
         </div>
-        <div class="info-row">
-          <span class="info-label">收費模式</span>
-          <span class="info-val">${escapeDriverHtml(fareMode)}</span>
+        <div class="info-row-split">
+          <div class="split-part">
+            <span class="info-label">收費模式：</span>
+            <span class="info-val">${escapeDriverHtml(fareMode)}</span>
+          </div>
+          <div class="split-part">
+            <span class="info-label">預計車費：</span>
+            <span class="fare-highlight">HK$ ${escapeDriverHtml(fareVal)}</span>
+          </div>
         </div>
-        <div class="info-row">
-          <span class="info-label">預計車費</span>
-          <span class="info-val fare-highlight">HK$ ${escapeDriverHtml(fareVal)}</span>
-        </div>
-        <div class="info-row">
-          <span class="info-label">備註</span>
-          <span class="info-val">${escapeDriverHtml(remarks)}</span>
-        </div>
+        ${remarksRowHtml}
       </div>
 
       ${driverTrackSection}
