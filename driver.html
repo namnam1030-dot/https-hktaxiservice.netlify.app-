@@ -491,7 +491,7 @@
     font-weight: 900;
   }
 
-  /* 一行兩項顯示其餘訂單資料 */
+  /* 其餘訂單資料：短項一行兩格，顯示唔哂嘅改為直接一行一項 */
   .extra-details-box {
     background: var(--sub-bg);
     border: 1px solid var(--border-color);
@@ -508,8 +508,8 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
-    gap: 8px;
-    padding: 8px 10px;
+    gap: 10px;
+    padding: 8px 12px;
     border-radius: 9px;
     background: var(--card-bg);
     border: 1px solid var(--border-color);
@@ -1491,6 +1491,23 @@ function normalizeCanonicalFieldKey(label) {
   return s;
 }
 
+function shouldItemBeFullRow(item) {
+  if (!item) return false;
+  const canonical = normalizeCanonicalFieldKey(item.label);
+  if (canonical === 'payment' || canonical === 'remarks' || canonical === 'flight') {
+    return true;
+  }
+  const valStr = String(item.value || '').trim();
+  const labelStr = String(item.label || '').trim();
+  if (valStr.includes('\n') || /[\/／、,，]/.test(valStr)) {
+    return true;
+  }
+  if ((labelStr.length + valStr.length) >= 12) {
+    return true;
+  }
+  return false;
+}
+
 function extractExtraCustomerFields(order) {
   if (!order || typeof order !== 'object') return [];
 
@@ -1569,11 +1586,24 @@ function buildExtraDetailsSection(order) {
   const extraItems = extractExtraCustomerFields(order);
   if (!extraItems.length) return '';
 
-  const isOddCount = extraItems.length % 2 === 1;
+  const fullFlags = extraItems.map(item => shouldItemBeFullRow(item));
+  let halfRunCount = 0;
+
   const rowsHtml = extraItems.map((item, idx) => {
-    const isLastOdd = isOddCount && idx === extraItems.length - 1;
+    let isFull = fullFlags[idx];
+    if (!isFull) {
+      halfRunCount += 1;
+      const nextIsFull = idx + 1 < extraItems.length ? fullFlags[idx + 1] : true;
+      if (nextIsFull && halfRunCount % 2 === 1) {
+        isFull = true;
+        halfRunCount = 0;
+      }
+    } else {
+      halfRunCount = 0;
+    }
+
     return `
-      <div class="extra-detail-item${isLastOdd ? ' is-full' : ''}">
+      <div class="extra-detail-item${isFull ? ' is-full' : ''}">
         <span class="extra-detail-key">${escapeDriverHtml(item.label)}</span>
         <span class="extra-detail-val">${escapeDriverHtml(item.value)}</span>
       </div>
