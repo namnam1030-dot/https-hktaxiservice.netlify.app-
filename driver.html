@@ -1177,7 +1177,22 @@ function extractStops(order) {
 function extractFareMode(order) {
   if (!order || typeof order !== 'object') return '正價';
 
-  const modeCandidates = [
+  const fullText = [
+    order.customerMessage,
+    order.customer_message,
+    order.summaryText,
+    order.summary_text,
+    order.orderSummary,
+    order.order_summary,
+    order.rawMessage,
+    order.raw_message,
+    order.fullMessage,
+    order.full_message,
+    order.remarks,
+    order.remark,
+    order.note,
+    order.tunnelNote,
+    order.tunnel_note,
     order.fareMode,
     order.fare_mode,
     order.discountMode,
@@ -1189,50 +1204,22 @@ function extractFareMode(order) {
     order.pricing_mode,
     order.selectedFareMode,
     order.selected_fare_mode
-  ];
-
-  const combinedExplicit = modeCandidates
-    .filter(v => v !== undefined && v !== null && String(v).trim() !== '')
-    .map(v => String(v).trim());
-
-  for (const rawText of combinedExplicit) {
-    const lower = rawText.toLowerCase();
-    const num = Number(rawText);
-
-    if (num === 0.85 || rawText.includes('85') || rawText.includes('八五')) {
-      return '85折';
-    }
-    if (num === 0.9 || num === 9 || rawText.includes('9折') || rawText.includes('九折')) {
-      return '9折';
-    }
-    if (lower.includes('min') || rawText.includes('最低')) {
-      return '最低消費';
-    }
-    if (rawText.includes('正價') || lower === 'regular' || lower === 'normal' || num === 1) {
-      return '正價';
-    }
-  }
-
-  const fallbackText = [
-    order.remarks,
-    order.remark,
-    order.note,
-    order.tunnelNote,
-    order.tunnel_note,
-    order.carType,
-    order.car_type
   ]
-    .filter(Boolean)
-    .join(' ');
+    .filter(v => v !== undefined && v !== null && String(v).trim() !== '')
+    .map(v => String(v))
+    .join('\n');
 
-  if (/85\s*折|八五\s*折|\b0\.85\b/i.test(fallbackText)) {
+  if (/八五\s*折|85\s*折|\b0\.85\b/i.test(fullText)) {
     return '85折';
   }
-  if (/9\s*折|九\s*折|\b0\.9\b/i.test(fallbackText)) {
+  if (/九\s*折|9\s*折|\b0\.9\b/i.test(fullText)) {
     return '9折';
   }
-  if (/最低消費|最低/i.test(fallbackText)) {
+  if (/最低消費|最低/i.test(fullText)) {
     return '最低消費';
+  }
+  if (/正價/i.test(fullText)) {
+    return '正價';
   }
 
   const fareNum = Number(order.estimatedFare ?? order.estimated_fare);
