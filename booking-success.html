@@ -71,15 +71,15 @@
         display: flex;
         align-items: center;
         justify-content: flex-start;
-        padding-bottom: 12px;
-        margin-bottom: 14px;
+        padding-bottom: 10px;
+        margin-bottom: 12px;
         border-bottom: 1px solid rgba(255, 255, 255, 0.16);
         text-align: left;
     }
     .instant-status-text {
         font-size: 19px;
         font-weight: 800;
-        line-height: 1.4;
+        line-height: 1.35;
         color: #FDE047;
     }
     .instant-status-text.is-accepted {
@@ -90,44 +90,39 @@
     }
 
     .assigned-driver-box {
-        margin-top: 14px;
-        padding: 14px;
-        border-radius: 14px;
+        margin-top: 12px;
+        padding: 10px 12px;
+        border-radius: 12px;
         background: rgba(20, 83, 45, 0.55);
         border: 1.5px solid #4ADE80;
         text-align: left;
     }
     .assigned-driver-notice {
-        font-size: 16px;
-        font-weight: 700;
-        line-height: 1.55;
-        color: #F3F4F6;
-        margin-bottom: 10px;
-    }
-    .assigned-driver-meta {
         font-size: 15px;
-        font-weight: 600;
-        color: #BBF7D0;
-        margin-bottom: 12px;
+        font-weight: 700;
+        line-height: 1.45;
+        color: #F3F4F6;
+        margin-bottom: 8px;
     }
     .assigned-driver-actions {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 10px;
-    }
-    .assigned-driver-actions.single-col {
-        grid-template-columns: minmax(0, 1fr);
+        display: flex;
+        flex-direction: row;
+        gap: 8px;
+        width: 100%;
     }
     .driver-action-btn {
-        min-height: 46px;
-        padding: 8px 12px;
-        border-radius: 12px;
-        font-size: 17px;
+        flex: 1 1 0;
+        min-width: 0;
+        min-height: 40px;
+        padding: 6px 10px;
+        border-radius: 10px;
+        font-size: 16px;
         font-weight: 800;
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        gap: 8px;
+        gap: 6px;
+        white-space: nowrap;
         text-decoration: none;
         cursor: pointer;
     }
@@ -137,9 +132,9 @@
         border: 1.5px solid #1D4ED8 !important;
     }
     .driver-wa-btn {
-        background-color: #22C55E !important;
-        color: #FFFFFF !important;
-        border: 1.5px solid #16A34A !important;
+        background-color: #FFF200 !important;
+        color: #000000 !important;
+        border: 1.5px solid #000000 !important;
     }
 
     html.light-theme body .assigned-driver-box {
@@ -148,9 +143,6 @@
     }
     html.light-theme body .assigned-driver-notice {
         color: #111827 !important;
-    }
-    html.light-theme body .assigned-driver-meta {
-        color: #166534 !important;
     }
 
     #action-buttons-container.action-btn-row {
@@ -261,7 +253,7 @@
         .booking-modal__btn   { font-size: 20px; }
         .instant-status-text { font-size: 17px; }
         .edit-order-btn, .cancel-order-btn { font-size: 16px; min-height: 48px; padding: 10px 8px; }
-        .driver-action-btn { font-size: 15px; }
+        .driver-action-btn { font-size: 15px; min-height: 38px; }
     }
     body.booking-success-page .mini-float-toggle { pointer-events: auto !important; cursor: pointer !important; }
 
@@ -370,15 +362,14 @@
 
                     <div id="assigned-driver-box" class="hidden assigned-driver-box">
                         <div id="assigned-driver-notice" class="assigned-driver-notice"></div>
-                        <div id="assigned-driver-meta" class="hidden assigned-driver-meta"></div>
                         <div id="assigned-driver-actions" class="assigned-driver-actions">
                             <a id="driver-call-link" href="tel:68815441" class="driver-action-btn driver-call-btn">
                                 <i class="fa-solid fa-phone"></i>
-                                <span id="driver-call-label">致電同事</span>
+                                <span id="driver-call-label">致電</span>
                             </a>
                             <a id="driver-wa-link" href="https://wa.me/85268815441" target="_blank" rel="noopener noreferrer" class="driver-action-btn driver-wa-btn">
                                 <i class="fa-brands fa-whatsapp"></i>
-                                <span id="driver-wa-label">WhatsApp 同事</span>
+                                <span id="driver-wa-label">WhatsApp</span>
                             </a>
                         </div>
                     </div>
@@ -435,7 +426,6 @@ let changedFields = null;
 let currentOrderStatus = 'pending';
 let assignedDriverName = '';
 let assignedDriverPhone = '';
-let assignedDriverPlate = '';
 let statusPollTimer = null;
 let statusEndpointUnsupported = false;
 
@@ -473,9 +463,8 @@ const translations = {
         status_completed: "✅ 狀態：已完成",
         status_cancelled: "❌ 狀態：已取消",
         driver_contact_notice: "如需更改或取消訂單，請直接同跟進訂單嘅{name}聯絡：",
-        driver_plate_prefix: "車牌：",
-        btn_call_colleague: "致電 {name}",
-        btn_wa_colleague: "WhatsApp {name}",
+        btn_call_short: "致電",
+        btn_wa_short: "WhatsApp",
         confirm_cancel_instant: "確定要取消呢張即時訂單嗎？取消後將無法復原。",
         cancel_success_toast: "訂單已成功取消",
         updated_banner: "訂單資料已成功更新！",
@@ -511,9 +500,8 @@ const translations = {
         status_completed: "✅ Status: Completed",
         status_cancelled: "❌ Status: Cancelled",
         driver_contact_notice: "To change or cancel your order, please contact {name} directly:",
-        driver_plate_prefix: "Plate: ",
-        btn_call_colleague: "Call {name}",
-        btn_wa_colleague: "WhatsApp {name}",
+        btn_call_short: "Call",
+        btn_wa_short: "WhatsApp",
         confirm_cancel_instant: "Are you sure you want to cancel this instant order? This cannot be undone.",
         cancel_success_toast: "Order cancelled",
         updated_banner: "Booking Updated Successfully!",
@@ -698,7 +686,6 @@ function getStatusDisplayText(statusVal) {
 function syncDriverContactBox(normStatus) {
     const driverBox = document.getElementById('assigned-driver-box');
     const noticeEl = document.getElementById('assigned-driver-notice');
-    const metaEl = document.getElementById('assigned-driver-meta');
     const callLink = document.getElementById('driver-call-link');
     const waLink = document.getElementById('driver-wa-link');
     const callLabel = document.getElementById('driver-call-label');
@@ -722,19 +709,6 @@ function syncDriverContactBox(normStatus) {
         noticeEl.textContent = t.driver_contact_notice.replace('{name}', colleagueName);
     }
 
-    if (metaEl) {
-        const parts = [];
-        if (assignedDriverName) parts.push(assignedDriverName);
-        if (assignedDriverPlate) parts.push(t.driver_plate_prefix + assignedDriverPlate);
-        if (cleanDriverPhone.length >= 7) parts.push(cleanDriverPhone);
-        if (parts.length > 0) {
-            metaEl.textContent = parts.join(' · ');
-            metaEl.classList.remove('hidden');
-        } else {
-            metaEl.classList.add('hidden');
-        }
-    }
-
     const bookingId = getCurrentBookingId();
     const waText = currentLang === 'en'
         ? ('Hi ' + colleagueName + ', regarding order #' + (bookingId || '') + ': ')
@@ -747,10 +721,10 @@ function syncDriverContactBox(normStatus) {
         waLink.href = 'https://wa.me/852' + contactDigits + '?text=' + encodeURIComponent(waText);
     }
     if (callLabel) {
-        callLabel.textContent = t.btn_call_colleague.replace('{name}', colleagueName) + (cleanDriverPhone.length >= 7 ? ' (' + cleanDriverPhone + ')' : '');
+        callLabel.textContent = t.btn_call_short;
     }
     if (waLabel) {
-        waLabel.textContent = t.btn_wa_colleague.replace('{name}', colleagueName);
+        waLabel.textContent = t.btn_wa_short;
     }
 }
 
@@ -877,10 +851,6 @@ async function refreshInstantOrderStatus() {
             if (nextPhone !== undefined && nextPhone !== null) {
                 assignedDriverPhone = String(nextPhone).trim();
             }
-            const nextPlate = orderObj.driverPlate || orderObj.driver_plate || orderObj.claimed_by_plate || data.driverPlate || data.driver_plate || '';
-            if (nextPlate !== undefined && nextPlate !== null) {
-                assignedDriverPlate = String(nextPlate).trim();
-            }
             const nextMsg = orderObj.customerMessage || orderObj.customer_message || orderObj.fullMessage || data.customerMessage || '';
             if (nextMsg && nextMsg !== customerMessage) {
                 customerMessage = buildCompleteSummary(nextMsg);
@@ -966,7 +936,6 @@ async function cancelInstantOrder() {
                 const latest = data.order || data;
                 if (latest.driverName || latest.driver_name) assignedDriverName = latest.driverName || latest.driver_name;
                 if (latest.driverPhone || latest.driver_phone) assignedDriverPhone = latest.driverPhone || latest.driver_phone;
-                if (latest.driverPlate || latest.driver_plate) assignedDriverPlate = latest.driverPlate || latest.driver_plate;
                 currentOrderStatus = normalizeOrderStatus(latest.status || data.status || 'accepted');
                 syncInstantButtonsAndStatus();
             } else if (cancelBtn) {
