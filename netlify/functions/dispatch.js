@@ -81,10 +81,22 @@ exports.handler = async function (event) {
         return String(val).trim();
       }
     }
-    const combined = `${row.remarks || ''} ${row.tunnel_note || ''} ${row.car_type || ''}`;
-    if (/85\s*折|八五\s*折|\b0\.85\b/i.test(combined)) return '85折';
-    if (/9\s*折|九\s*折|\b0\.9\b/i.test(combined)) return '9折';
+    const combined = [
+      row.customer_message,
+      row.summary_text,
+      row.order_summary,
+      row.raw_message,
+      row.full_message,
+      row.remarks,
+      row.tunnel_note,
+      row.car_type
+    ]
+      .filter(Boolean)
+      .join(' ');
+    if (/八五\s*折|85\s*折|\b0\.85\b/i.test(combined)) return '85折';
+    if (/九\s*折|9\s*折|\b0\.9\b/i.test(combined)) return '9折';
     if (/最低消費|最低/i.test(combined)) return '最低消費';
+    if (/正價/i.test(combined)) return '正價';
     return '';
   }
 
@@ -105,6 +117,13 @@ exports.handler = async function (event) {
       : null;
 
     const fareMode = resolveFareModeFromRow(row);
+    const customerMessage =
+      row.customer_message ||
+      row.summary_text ||
+      row.order_summary ||
+      row.raw_message ||
+      row.full_message ||
+      '';
 
     return {
       id: row.id,
@@ -118,6 +137,7 @@ exports.handler = async function (event) {
       fareMode,
       discountMode: fareMode,
       selectedFareMode: fareMode,
+      customerMessage,
       estimatedFare: row.estimated_fare,
       tunnelNote: row.tunnel_note || '無',
       passengers: row.passengers || '-',
