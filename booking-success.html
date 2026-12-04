@@ -67,6 +67,34 @@
     html.light-theme body .changed-value { color: #dc2626 !important; font-weight: 700; }
     #install-modal > div { zoom: 1.3; }
 
+    /* 即時單自助修改 / 取消面板 */
+    .instant-manage-box {
+        background: rgba(0, 0, 0, 0.45);
+        border: 1px solid #374151;
+        border-radius: 12px;
+        padding: 14px;
+        margin-bottom: 16px;
+        text-align: left;
+    }
+    html.light-theme body .instant-manage-box {
+        background: #F9FAFB !important;
+        border-color: #D1D5DB !important;
+    }
+    .instant-input {
+        width: 100%;
+        padding: 10px 12px;
+        border-radius: 10px;
+        border: 1px solid #4B5563;
+        background: #111827;
+        color: #FFFFFF;
+        font-size: 16px;
+    }
+    html.light-theme body .instant-input {
+        background: #FFFFFF !important;
+        color: #111827 !important;
+        border-color: #D1D5DB !important;
+    }
+
     .booking-modal {
         position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center;
         padding: 20px; background: rgba(0, 0, 0, .75); opacity: 0; visibility: hidden;
@@ -191,6 +219,54 @@
                     </button>
                 </div>
 
+                <!-- 即時單（instant=1）自助修改 / 取消面板 -->
+                <div id="instant-manage-panel" class="hidden instant-manage-box">
+                    <div class="flex items-center justify-between gap-2 mb-3">
+                        <span class="font-bold text-lg" id="instant-status-badge">⏳ 狀態：待接單（可修改或取消）</span>
+                        <button type="button" onclick="syncInstantOrderFromServer()" class="text-sm underline opacity-80">重新整理狀態</button>
+                    </div>
+
+                    <div id="instant-verify-row" class="mb-3">
+                        <label class="block text-sm font-bold mb-1">核對落單電話（或最後 4 位）</label>
+                        <div class="flex gap-2">
+                            <input type="tel" id="instant-verify-phone" class="instant-input" placeholder="例如：91234567 或 4567">
+                            <button type="button" onclick="verifyAndLoadInstantOrder()" class="bg-blue-600 text-white font-bold px-4 rounded-xl whitespace-nowrap">核對</button>
+                        </div>
+                    </div>
+
+                    <div id="instant-edit-form" class="hidden space-y-3 mt-3 pt-3 border-t border-gray-700">
+                        <div>
+                            <label class="block text-sm font-bold mb-1">📍 起點</label>
+                            <input type="text" id="edit-pickup" class="instant-input">
+                        </div>
+                        <div>
+                            <label class="block text-sm font-bold mb-1">🏁 終點</label>
+                            <input type="text" id="edit-dropoff" class="instant-input">
+                        </div>
+                        <div class="grid grid-cols-2 gap-2">
+                            <div>
+                                <label class="block text-sm font-bold mb-1">👥 人數</label>
+                                <input type="text" id="edit-passengers" class="instant-input">
+                            </div>
+                            <div>
+                                <label class="block text-sm font-bold mb-1">🧳 行李</label>
+                                <input type="text" id="edit-luggages" class="instant-input">
+                            </div>
+                        </div>
+                        <div>
+                            <label class="block text-sm font-bold mb-1">📝 備註</label>
+                            <input type="text" id="edit-remarks" class="instant-input">
+                        </div>
+                        <div class="flex gap-2 pt-1">
+                            <button type="button" onclick="submitInstantUpdate()" class="flex-1 bg-brand-yellow text-black font-bold py-2.5 rounded-xl">儲存修改</button>
+                            <button type="button" onclick="submitInstantCancel()" class="bg-red-600 text-white font-bold px-4 py-2.5 rounded-xl">取消訂單</button>
+                        </div>
+                    </div>
+
+                    <div id="instant-locked-hint" class="hidden mt-2 text-sm text-amber-400 font-bold"></div>
+                    <div id="instant-feedback-msg" class="mt-2 text-sm font-bold"></div>
+                </div>
+
                 <div id="updated-banner" class="hidden bg-green-500/90 text-white rounded-xl p-3 mb-3 text-center font-bold flex items-center justify-center gap-2">
                     <i class="fa-solid fa-circle-check text-lg"></i>
                     <span data-i18n="updated_banner">訂單資料已成功更新！</span>
@@ -235,10 +311,12 @@
     </div>
 
 <script>
+const PASSENGER_ORDER_API = '/.netlify/functions/passenger-order';
 let currentLang = localStorage.getItem('taxiLang') || 'zh';
 let isInstantOrder = (new URLSearchParams(window.location.search)).get('instant') === '1';
 let customerMessage = '';
 let changedFields = null;
+let verifiedPhone = '';
 
 const translations = {
     zh: {
@@ -417,6 +495,152 @@ function renderBookingDetails(text, changedFields) {
     el.innerHTML = htmlLines.join('\n');
 }
 
+function getActiveBookingId() {
+    const urlParams = new URLSearchParams(location.search);
+    return (urlParams.get('id') || sessionStorage.getItem('taxiLastBookingId') || '').trim();
+}
+
+function renderInstantOrderCardText(order) {
+    const lines = [
+        `📍 起點：${order.pickup || ''}`,
+        `🏁 終點：${order.dropoff || ''}`,
+        `🚘 車款：${order.carType || ''}`,
+        `👥 人數：${order.passengers || '-'}`,
+        `🧳 行李：${order.luggages || '-'}`
+    ];
+    if (order.remarks) lines.push(`📝 備註：${order.remarks}`);
+    if (order.status === 'cancelled') lines.push(`❌ 狀態：已取消`);
+    else if (order.status === 'claimed') lines.push(`✅ 狀態：同事跟進中`);
+    else if (order.status === 'completed') lines.push(`🏁 狀態：已完成`);
+    renderBookingDetails(lines.join('\n'), changedFields);
+}
+
+function applyInstantOrderState(order) {
+    const badge = document.getElementById('instant-status-badge');
+    const editForm = document.getElementById('instant-edit-form');
+    const lockedHint = document.getElementById('instant-locked-hint');
+    const feedback = document.getElementById('instant-feedback-msg');
+
+    if (feedback) feedback.textContent = '';
+
+    if (order.status === 'open') {
+        if (badge) badge.textContent = '⏳ 狀態：待接單（可修改或取消）';
+        if (editForm) editForm.classList.remove('hidden');
+        if (lockedHint) lockedHint.classList.add('hidden');
+        document.getElementById('edit-pickup').value = order.pickup || '';
+        document.getElementById('edit-dropoff').value = order.dropoff || '';
+        document.getElementById('edit-passengers').value = order.passengers || '';
+        document.getElementById('edit-luggages').value = order.luggages || '';
+        document.getElementById('edit-remarks').value = order.remarks || '';
+    } else {
+        if (editForm) editForm.classList.add('hidden');
+        if (lockedHint) {
+            lockedHint.classList.remove('hidden');
+            if (order.status === 'cancelled') {
+                lockedHint.textContent = '此訂單已取消，無法再修改。';
+            } else {
+                const rawPhone = String(order.driverPhone || (order.driver && order.driver.phone) || '').trim();
+                const cleanDigits = rawPhone.replace(/\D/g, '').replace(/^852/, '');
+                if (cleanDigits) {
+                    lockedHint.innerHTML =
+                        `訂單已有同事跟進中，如需修改或取消，請直接致電或 WhatsApp 相關同事（` +
+                        `<a href="tel:${escapeHtml(cleanDigits)}" class="underline font-bold">${escapeHtml(cleanDigits)}</a>` +
+                        ` / <a href="https://wa.me/852${escapeHtml(cleanDigits)}" target="_blank" class="underline font-bold">WhatsApp</a>）。`;
+                } else {
+                    lockedHint.textContent = '訂單已有同事跟進中，如需修改或取消，請直接致電或 WhatsApp 相關同事。';
+                }
+            }
+        }
+        if (badge) {
+            badge.textContent = order.status === 'cancelled'
+                ? '❌ 狀態：已取消'
+                : (order.status === 'completed' ? '🏁 狀態：已完成' : '✅ 狀態：訂單已有同事跟進中');
+        }
+    }
+    renderInstantOrderCardText(order);
+}
+
+async function callPassengerApi(action, extra = {}) {
+    const bookingId = getActiveBookingId();
+    const phoneInput = document.getElementById('instant-verify-phone')?.value.trim() || verifiedPhone;
+    const res = await fetch(PASSENGER_ORDER_API, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            action,
+            bookingId,
+            phone: phoneInput,
+            ...extra
+        })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+        const err = new Error(data.error || '操作失敗');
+        err.order = data.order || null;
+        throw err;
+    }
+    verifiedPhone = phoneInput;
+    return data.order;
+}
+
+async function verifyAndLoadInstantOrder() {
+    const feedback = document.getElementById('instant-feedback-msg');
+    try {
+        if (feedback) { feedback.style.color = '#38BDF8'; feedback.textContent = '核對中...'; }
+        const order = await callPassengerApi('lookup');
+        applyInstantOrderState(order);
+        if (feedback) { feedback.style.color = '#4ADE80'; feedback.textContent = '已載入最新訂單資料'; }
+    } catch (e) {
+        if (e.order) applyInstantOrderState(e.order);
+        if (feedback) { feedback.style.color = '#F87171'; feedback.textContent = e.message; }
+    }
+}
+
+async function syncInstantOrderFromServer() {
+    if (!verifiedPhone) {
+        const feedback = document.getElementById('instant-feedback-msg');
+        if (feedback) { feedback.style.color = '#FBBF24'; feedback.textContent = '請先輸入落單電話按「核對」'; }
+        return;
+    }
+    await verifyAndLoadInstantOrder();
+}
+
+async function submitInstantUpdate() {
+    const feedback = document.getElementById('instant-feedback-msg');
+    const updates = {
+        pickup: document.getElementById('edit-pickup').value.trim(),
+        dropoff: document.getElementById('edit-dropoff').value.trim(),
+        passengers: document.getElementById('edit-passengers').value.trim(),
+        luggages: document.getElementById('edit-luggages').value.trim(),
+        remarks: document.getElementById('edit-remarks').value.trim()
+    };
+    try {
+        if (feedback) { feedback.style.color = '#38BDF8'; feedback.textContent = '更新中...'; }
+        const order = await callPassengerApi('update', { updates });
+        applyInstantOrderState(order);
+        const banner = document.getElementById('updated-banner');
+        if (banner) banner.classList.remove('hidden');
+        if (feedback) { feedback.style.color = '#4ADE80'; feedback.textContent = '訂單資料已成功更新！'; }
+    } catch (e) {
+        if (e.order) applyInstantOrderState(e.order);
+        if (feedback) { feedback.style.color = '#F87171'; feedback.textContent = e.message; }
+    }
+}
+
+async function submitInstantCancel() {
+    if (!confirm('確定要取消呢張即時訂單嗎？')) return;
+    const feedback = document.getElementById('instant-feedback-msg');
+    try {
+        if (feedback) { feedback.style.color = '#38BDF8'; feedback.textContent = '取消中...'; }
+        const order = await callPassengerApi('cancel');
+        applyInstantOrderState(order);
+        if (feedback) { feedback.style.color = '#F87171'; feedback.textContent = '訂單已成功取消'; }
+    } catch (e) {
+        if (e.order) applyInstantOrderState(e.order);
+        if (feedback) { feedback.style.color = '#F87171'; feedback.textContent = e.message; }
+    }
+}
+
 updateSuccessDesc();
 
 if (localStorage.getItem('taxiLang') === 'en') currentLang = 'en';
@@ -472,20 +696,27 @@ function goBackToHome() {
     try { sessionStorage.setItem('taxiLastBookingId', bookingId); } catch(e) {}
     const row = document.getElementById('booking-id-row');
     const display = document.getElementById('booking-id-display');
+    const editBtn = document.getElementById('edit-booking-btn');
     if (row) row.classList.remove('hidden');
     if (display) display.textContent = bookingId;
 
-    window.goEditBooking = function () {
-        try {
-            sessionStorage.setItem('taxiEditingBookingId', bookingId);
-            sessionStorage.setItem('taxiInternalAccess', '1');
-            const cleanUrl = new URL(location.href);
-            cleanUrl.searchParams.delete('updated');
-            sessionStorage.setItem('taxiLastSuccessUrl', cleanUrl.toString());
-            sessionStorage.removeItem('taxiChangedFields');
-        } catch(e) {}
-        location.href = 'booking.html?edit=' + encodeURIComponent(bookingId);
-    };
+    if (isInstantOrder) {
+        if (editBtn) editBtn.classList.add('hidden');
+        const panel = document.getElementById('instant-manage-panel');
+        if (panel) panel.classList.remove('hidden');
+    } else {
+        window.goEditBooking = function () {
+            try {
+                sessionStorage.setItem('taxiEditingBookingId', bookingId);
+                sessionStorage.setItem('taxiInternalAccess', '1');
+                const cleanUrl = new URL(location.href);
+                cleanUrl.searchParams.delete('updated');
+                sessionStorage.setItem('taxiLastSuccessUrl', cleanUrl.toString());
+                sessionStorage.removeItem('taxiChangedFields');
+            } catch(e) {}
+            location.href = 'booking.html?edit=' + encodeURIComponent(bookingId);
+        };
+    }
 })();
 
 (function () {
