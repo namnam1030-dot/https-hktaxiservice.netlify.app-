@@ -1292,54 +1292,25 @@ function isMeaninglessValue(val) {
   return ['無', '沒有', '冇', 'none', 'nil', 'na', 'n/a', '-', 'null', 'undefined'].includes(lower);
 }
 
-function extractExtraCustomerFields(order, canViewCustomerPhone) {
-  if (!order || typeof order !== 'object') return [];
+function extractCustomerDisplayName(order) {
+  if (!order || typeof order !== 'object') return '客人';
 
-  const items = [];
-  const seenKeys = new Set();
+  const surname = String(order.contactSurname ?? order.contact_surname ?? order.surname ?? '').trim();
+  const title = String(order.contactTitle ?? order.contact_title ?? order.title ?? order.salutation ?? '').trim();
+  const combined = `${surname}${title}`.trim();
 
-  function addItem(label, value) {
-    const cleanLabel = String(label || '').trim();
-    const cleanVal = String(value ?? '').trim();
-    if (!cleanLabel || isMeaninglessValue(cleanVal)) return;
-    const dedupKey = `${cleanLabel}::${cleanVal}`;
-    if (seenKeys.has(dedupKey)) return;
-    seenKeys.add(dedupKey);
-    items.push({ label: cleanLabel, value: cleanVal });
-  }
+  const candidates = [
+    order.contactName,
+    order.contact_name,
+    order.customerName,
+    order.customer_name,
+    order.contact,
+    combined
+  ]
+    .map(v => String(v || '').trim())
+    .filter(Boolean);
 
-  // 1. 先從結構化欄位擷取（排除上方卡片已經顯示嘅起點/中途站/終點/車型/收費模式/預計車費/備註/接單司機）
-  const dateVal = order.date ?? order.bookingDate ?? order.booking_date ?? order.pickupDate ?? order.pickup_date ?? '';
-  const timeVal = order.time ?? order.pickupTime ?? order.pickup_time ?? order.arrivalTime ?? order.arrival_time ?? '';
-  const flightVal = order.flightNo ?? order.flight_no ?? order.flightNumber ?? order.flight_number ?? '';
-  const passengersVal = order.passengers ?? order.passengerCount ?? order.passenger_count ?? order.pax ?? '';
-  const luggagesVal = order.luggages ?? order.luggageCount ?? order.luggage_count ?? order.luggage ?? '';
-  const paymentsVal = order.payments ?? order.paymentMethod ?? order.payment_method ?? order.payment ?? '';
-
-  const hasPetRaw = order.hasPet ?? order.has_pet ?? order.pet;
-  const hasWheelchairRaw = order.hasWheelchair ?? order.has_wheelchair ?? order.wheelchair;
-  const isWechatRaw = order.isWechatCustomer ?? order.is_wechat_customer ?? order.wechatCustomer ?? order.wechat_customer;
-
-  addItem('日期', dateVal);
-  addItem(flightVal ? '降落時間' : '時間', timeVal);
-  addItem('航班編號', flightVal);
-  addItem('人數', passengersVal);
-  addItem('行李件數', luggagesVal);
-
-  if (hasPetRaw === true || String(hasPetRaw || '').trim() === '✅') {
-    addItem('寵物', '✅');
-  }
-  if (hasWheelchairRaw === true || String(hasWheelchairRaw || '').trim() === '✅') {
-    addItem('輪椅放置尾箱', '✅');
-  }
-  if (paymentsVal && !['現金', 'Cash'].includes(String(paymentsVal).trim())) {
-    addItem('付款方式', paymentsVal);
-  }
-  if (isWechatRaw === true) {
-    addItem('客戶備註', '微訊客戶');
-  }
-
-  // 2. 從客人訊息原文擷取其他未於上方顯示嘅行
+  // 先從訊息原文擷取完整「聯絡人：...」
   const rawMessage = [
     order.customerMessage,
     order.customer_message,
@@ -1356,28 +1327,86 @@ function extractExtraCustomerFields(order, canViewCustomerPhone) {
     .map(v => String(v))
     .join('\n');
 
+  const msgMatch = rawMessage.match(/(?:👤\s*(?:聯絡人|Contact)[：:])\s*([^\n]+)/i);
+  if (msgMatch && msgMatch[1]) {
+    const msgContact = msgMatch[1].trim();
+    if (msgContact) candidates.unshift(msgContact);
+  }
+
+  // 優先揀包含稱謂（生 / 小姐 / 女士 / 太 / 先生 / 太太 / Mr / Ms / Mrs）嘅值
+  const withTitle = candidates.find(c => /(?:先生|小姐|女士|生|太|Mr\.?|Ms\.?|Mrs\.?)$/i.test(c));
+  if (withTitle) return withTitle;
+
+  if (candidates.length > 0) return candidates[0];
+  return '客人';
+}
+
+function normalizeCanonicalFieldKey(label) {
+  const s = String(label || '')
+    .replace(/^[\u2600-\u27BF\u1F300-\u1FAFF\uFE0F\s]+/g, '')
+    .trim()
+    .toLowerCase();
+
+  if (/^(人數|passenger|passengers|pax)/.test(s)) return 'passengers';
+  if (/^(行李件數|行李|luggage|luggages)/.test(s)) return 'luggages';
+  if (/^(寵物|pet)/.test(s)) return 'pet';
+  if (/^(輪椅放置尾箱|輪椅|wheelchair)/.test(s)) return 'wheelchair';
+  if (/^(付款方式|付款|payment)/.test(s)) return 'payment';
+  if (/^(日期|date)/.test(s)) return 'date';
+  if (/^(時間|降落時間|time|arrival time)/.test(s)) return 'time';
+  if (/^(航班編號|航班|flight)/.test(s)) return 'flight';
+  if (/^(備注|備註|客戶備註|remarks|remark|note)/.test(s)) return 'remarks';
+  return s;
+}
+
+function extractExtraCustomerFields(order) {
+  if (!order || typeof order !== 'object') return [];
+
+  const items = [];
+  const seenCanonical = new Set();
+
+  function addItem(label, value) {
+    const cleanLabel = String(label || '').trim();
+    const cleanVal = String(value ?? '').trim();
+    if (!cleanLabel || isMeaninglessValue(cleanVal)) return;
+
+    const canonical = normalizeCanonicalFieldKey(cleanLabel);
+    if (seenCanonical.has(canonical)) return;
+    seenCanonical.add(canonical);
+    items.push({ label: cleanLabel, value: cleanVal });
+  }
+
+  const rawMessage = [
+    order.customerMessage,
+    order.customer_message,
+    order.summaryText,
+    order.summary_text,
+    order.orderSummary,
+    order.order_summary,
+    order.rawMessage,
+    order.raw_message,
+    order.fullMessage,
+    order.full_message
+  ]
+    .filter(v => v !== undefined && v !== null && String(v).trim() !== '')
+    .map(v => String(v))
+    .join('\n');
+
+  // 1. 優先從 customerMessage 原文擷取完整欄位（含 Emoji 及稱謂）
   if (rawMessage) {
     const lines = rawMessage.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
     for (const line of lines) {
-      // 略過上方已顯示或敏感欄位
-      if (/^(?:📍\s*(?:起點|Pickup)|🏁\s*(?:終點|Dropoff)|🛑\s*(?:中途站|Stop)|🚘\s*(?:預約車款|Vehicle)|💰\s*(?:預計車費總額|Estimated Total|收費模式：最低消費|Pricing: Minimum charge)|💎\s*(?:收費模式|Pricing|八五折優惠|九折優惠)|📝\s*(?:備注|備註|Remarks)|👤\s*(?:聯絡人|Contact))/i.test(line)) {
-        continue;
-      }
-      if (/^(?:📞\s*(?:電話|Phone))/i.test(line)) {
-        if (canViewCustomerPhone) {
-          const phoneMatch = line.match(/^(?:📞\s*(?:電話|Phone))[：:]\s*(.+)$/i);
-          if (phoneMatch) addItem('聯絡電話', phoneMatch[1].trim());
-        }
+      // 略過上方卡片已顯示或電話欄位（電話已喺下方聯絡人框顯示）
+      if (/^(?:📍\s*(?:起點|Pickup)|🏁\s*(?:終點|Dropoff)|🛑\s*(?:中途站|Stop)|🚘\s*(?:預約車款|Vehicle)|💰\s*(?:預計車費總額|Estimated Total|收費模式：最低消費|Pricing: Minimum charge)|💎\s*(?:收費模式|Pricing|八五折優惠|九折優惠)|📝\s*(?:備注|備註|Remarks)|👤\s*(?:聯絡人|Contact)|📞\s*(?:電話|Phone))/i.test(line)) {
         continue;
       }
 
-      const kvMatch = line.match(/^([^\u0000-\u001F:：]{1,24})[：:]\s*(.+)$/);
+      const kvMatch = line.match(/^([^\u0000-\u001F:：]{1,28})[：:]\s*(.+)$/);
       if (kvMatch) {
-        const rawKey = kvMatch[1]
-          .replace(/^[\u2600-\u27BF\u1F300-\u1FAFF\uFE0F\s]+/g, '')
-          .trim();
+        const rawKey = kvMatch[1].trim();
         const rawVal = kvMatch[2].trim();
-        if (rawKey && rawVal && !/^(起點|終點|車款|預約車款|收費模式|預計車費|預計車費總額|備注|備註|聯絡人|電話)$/i.test(rawKey)) {
+        const plainKey = rawKey.replace(/^[\u2600-\u27BF\u1F300-\u1FAFF\uFE0F\s]+/g, '').trim();
+        if (rawKey && rawVal && !/^(起點|終點|車款|預約車款|收費模式|預計車費|預計車費總額|備注|備註|聯絡人|電話)$/i.test(plainKey)) {
           addItem(rawKey, rawVal);
         }
       } else if (!/^(起點|終點|車款|預約車款|收費模式|預計車費|預計車費總額|備注|備註|聯絡人|電話)/i.test(line)) {
@@ -1386,61 +1415,44 @@ function extractExtraCustomerFields(order, canViewCustomerPhone) {
     }
   }
 
-  // 3. 檢查物件內其他可能由客人輸入嘅額外欄位
-  const knownHandledKeys = new Set([
-    'id', 'bookingId', 'booking_id', 'status', 'order_status', 'createdAt', 'created_at', 'updatedAt', 'updated_at',
-    'pickup', 'dropoff', 'stopovers', 'stops', 'stopover',
-    'carType', 'car_type', 'carDisplayText', 'selectedCarName',
-    'estimatedFare', 'estimated_fare', 'fareMode', 'fare_mode', 'discountMode', 'discount_mode',
-    'discountRate', 'discount_rate', 'discount', 'pricingMode', 'pricing_mode', 'selectedFareMode', 'selected_fare_mode',
-    'remarks', 'remark', 'note', 'tunnelNote', 'tunnel_note',
-    'customerName', 'customer_name', 'customerPhone', 'customer_phone', 'phone', 'contact',
-    'claimedBy', 'claimed_by', 'driverName', 'driver_name', 'driverPhone', 'driver_phone',
-    'date', 'bookingDate', 'booking_date', 'pickupDate', 'pickup_date',
-    'time', 'pickupTime', 'pickup_time', 'arrivalTime', 'arrival_time',
-    'flightNo', 'flight_no', 'flightNumber', 'flight_number',
-    'passengers', 'passengerCount', 'passenger_count', 'pax',
-    'luggages', 'luggageCount', 'luggage_count', 'luggage',
-    'payments', 'paymentMethod', 'payment_method', 'payment',
-    'hasPet', 'has_pet', 'pet', 'hasWheelchair', 'has_wheelchair', 'wheelchair',
-    'isWechatCustomer', 'is_wechat_customer', 'wechatCustomer', 'wechat_customer',
-    'customerMessage', 'customer_message', 'summaryText', 'summary_text',
-    'orderSummary', 'order_summary', 'rawMessage', 'raw_message', 'fullMessage', 'full_message'
-  ]);
+  // 2. 補充結構化欄位（只補上尚未出現過嘅欄位）
+  const dateVal = order.date ?? order.bookingDate ?? order.booking_date ?? order.pickupDate ?? order.pickup_date ?? '';
+  const timeVal = order.time ?? order.pickupTime ?? order.pickup_time ?? order.arrivalTime ?? order.arrival_time ?? '';
+  const flightVal = order.flightNo ?? order.flight_no ?? order.flightNumber ?? order.flight_number ?? '';
+  const passengersVal = order.passengers ?? order.passengerCount ?? order.passenger_count ?? order.pax ?? '';
+  const luggagesVal = order.luggages ?? order.luggageCount ?? order.luggage_count ?? order.luggage ?? '';
+  const paymentsVal = order.payments ?? order.paymentMethod ?? order.payment_method ?? order.payment ?? '';
 
-  const friendlyKeyMap = {
-    email: '電郵',
-    address: '詳細地址',
-    building: '大廈／屋苑',
-    floor: '樓層',
-    room: '室／單位',
-    district: '地區',
-    airport: '機場／航廈',
-    terminal: '客運大樓',
-    luggageNote: '行李備註',
-    luggage_note: '行李備註',
-    specialRequest: '特別要求',
-    special_request: '特別要求',
-    source: '落單來源'
-  };
+  const hasPetRaw = order.hasPet ?? order.has_pet ?? order.pet;
+  const hasWheelchairRaw = order.hasWheelchair ?? order.has_wheelchair ?? order.wheelchair;
+  const isWechatRaw = order.isWechatCustomer ?? order.is_wechat_customer ?? order.wechatCustomer ?? order.wechat_customer;
 
-  Object.keys(order).forEach(key => {
-    if (knownHandledKeys.has(key)) return;
-    if (/phone|mobile|tel|password|token|secret|driver|admin|claimed/i.test(key)) return;
-    const val = order[key];
-    if (val === null || val === undefined || typeof val === 'object') return;
-    if (isMeaninglessValue(val)) return;
-    const label = friendlyKeyMap[key] || key;
-    addItem(label, String(val));
-  });
+  addItem('📅 日期', dateVal);
+  addItem(flightVal ? '⏰ 降落時間' : '⏰ 時間', timeVal);
+  addItem('✈️ 航班編號', flightVal);
+  addItem('👥 人數', passengersVal);
+  addItem('🧳 行李件數', luggagesVal);
+
+  if (hasPetRaw === true || String(hasPetRaw || '').trim() === '✅') {
+    addItem('🐶 寵物', '✅');
+  }
+  if (hasWheelchairRaw === true || String(hasWheelchairRaw || '').trim() === '✅') {
+    addItem('♿️ 輪椅放置尾箱', '✅');
+  }
+  if (paymentsVal && !['現金', 'Cash'].includes(String(paymentsVal).trim())) {
+    addItem('💳 付款方式', paymentsVal);
+  }
+  if (isWechatRaw === true) {
+    addItem('💚 備注', '微訊客戶');
+  }
 
   return items;
 }
 
-function buildExtraDetailsSection(order, canViewCustomerPhone) {
+function buildExtraDetailsSection(order) {
   // 僅在司機接單後（非待接單 open）顯示
   if (!order || order.status === 'open') return '';
-  const extraItems = extractExtraCustomerFields(order, canViewCustomerPhone);
+  const extraItems = extractExtraCustomerFields(order);
   if (!extraItems.length) return '';
 
   const rowsHtml = extraItems.map(item => `
@@ -1502,6 +1514,7 @@ function buildOrderCardHtml(order, isAdmin) {
   const fareMode = extractFareMode(order);
   const fareVal = order.estimatedFare ?? order.estimated_fare ?? '-';
   const remarks = extractRemarks(order);
+  const customerDisplayName = extractCustomerDisplayName(order);
 
   let statusHtml = '';
   if (order.status === 'open') {
@@ -1528,7 +1541,7 @@ function buildOrderCardHtml(order, isAdmin) {
     customerSection = `
       <div class="customer-box">
         <div style="font-weight:800;">
-          <i class="fa-solid fa-user"></i> ${escapeDriverHtml(order.customerName || '客人')} ·
+          <i class="fa-solid fa-user"></i> ${escapeDriverHtml(customerDisplayName)} ·
           <span class="customer-phone">${escapeDriverHtml(order.customerPhone)}</span>
         </div>
       </div>
@@ -1550,7 +1563,7 @@ function buildOrderCardHtml(order, isAdmin) {
     `;
   }
 
-  const extraDetailsSection = buildExtraDetailsSection(order, canViewCustomerPhone);
+  const extraDetailsSection = buildExtraDetailsSection(order);
 
   let actionsHtml = '';
   if (order.status === 'open') {
