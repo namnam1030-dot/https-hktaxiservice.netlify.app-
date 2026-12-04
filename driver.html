@@ -57,7 +57,6 @@
     --track-text: #A7F3D0;
   }
 
-  /* 淺色主題變數 */
   html.light-theme,
   html[data-theme="light"] {
     --brand-yellow: #FFF200;
@@ -82,7 +81,6 @@
   }
 
   * { box-sizing: border-box; margin: 0; padding: 0; }
-
   html { font-size: 112%; }
 
   body {
@@ -137,7 +135,7 @@
     background: #000000;
     color: var(--brand-yellow);
   }
-  .btn-theme, .btn-logout {
+  .btn-theme, .btn-logout, .btn-sound {
     background: rgba(0,0,0,0.1);
     border: 1.5px solid #000000;
     color: #000000;
@@ -151,7 +149,7 @@
     gap: 5px;
     white-space: nowrap;
   }
-  .btn-theme:hover, .btn-logout:hover {
+  .btn-theme:hover, .btn-logout:hover, .btn-sound:hover {
     background: rgba(0,0,0,0.18);
   }
 
@@ -159,6 +157,58 @@
     max-width: 720px;
     margin: 0 auto;
     padding: 16px;
+  }
+
+  /* 鈴聲設定面板 */
+  .sound-panel {
+    background: var(--card-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 14px;
+    padding: 12px 14px;
+    margin-bottom: 14px;
+  }
+  .sound-panel-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .sound-select {
+    flex: 1;
+    min-width: 170px;
+    background: var(--sub-bg);
+    color: var(--text-main);
+    border: 1.5px solid var(--border-color);
+    border-radius: 10px;
+    padding: 8px 10px;
+    font-size: 15px;
+    font-weight: 700;
+  }
+  .sound-upload-label {
+    background: var(--sub-bg);
+    color: var(--text-main);
+    border: 1.5px solid var(--border-color);
+    border-radius: 10px;
+    padding: 8px 12px;
+    font-size: 14px;
+    font-weight: 800;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+  .sound-upload-label:hover {
+    border-color: #0284C7;
+  }
+  .sound-custom-status {
+    margin-top: 8px;
+    font-size: 13px;
+    color: var(--text-muted);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
   }
 
   /* 登入畫面 */
@@ -536,6 +586,10 @@
       <span id="header-role-badge" class="role-badge hidden">司機</span>
     </div>
     <div class="topbar-actions">
+      <button type="button" id="enable-sound-btn" class="btn-sound" onclick="unlockOrderAlertAudio(); playNewOrderChime();" title="啟用及測試新單提示音">
+        <i class="fa-solid fa-bell"></i>
+        <span>提示音</span>
+      </button>
       <button type="button" id="theme-toggle-btn" class="btn-theme" onclick="toggleDriverTheme()" title="切換深淺主題色">
         <i class="fa-solid fa-circle-half-stroke"></i>
         <span id="theme-label">淺色</span>
@@ -589,7 +643,7 @@
     <section id="dashboard-section" class="hidden">
 
       <!-- 用戶歡迎列 -->
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; font-size:16px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; font-size:16px;">
         <div>
           你好，<strong id="current-user-name" style="color:var(--fare-color); font-size:18px;">-</strong>
           <span id="current-user-plate" style="color:var(--text-muted); font-size:15px;"></span>
@@ -599,7 +653,32 @@
         </button>
       </div>
 
-      <!-- 測試模擬工具列（方便喺 Test 網測試新單彈出） -->
+      <!-- 司機自訂／切換鈴聲選單 -->
+      <div class="sound-panel">
+        <div class="sound-panel-row">
+          <span style="font-size:14px; font-weight:800; white-space:nowrap;"><i class="fa-solid fa-music"></i> 新單鈴聲：</span>
+          <select id="ringtone-select" class="sound-select" onchange="onRingtoneSelectChange()">
+            <option value="chime">🔔 清脆雙響（預設）</option>
+            <option value="urgent">🚨 急促三連響</option>
+            <option value="bell">🛎️ 經典叮噹門鈴</option>
+            <option value="voice">🗣️ 粵語語音播報新單</option>
+            <option value="custom" id="custom-ringtone-option" disabled>🎵 自訂音訊（未上傳）</option>
+          </select>
+          <label class="sound-upload-label" title="從手機選擇 mp3 / wav / m4a 音訊檔">
+            <i class="fa-solid fa-upload"></i> 上傳鈴聲
+            <input type="file" id="custom-ringtone-file" accept="audio/*" class="hidden" onchange="handleCustomRingtoneUpload(event)">
+          </label>
+          <button type="button" class="btn-secondary" onclick="unlockOrderAlertAudio(); playNewOrderChime();" style="padding:8px 11px; font-size:14px;">
+            試聽
+          </button>
+        </div>
+        <div id="custom-ringtone-bar" class="sound-custom-status hidden">
+          <span id="custom-ringtone-name">已載入自訂音訊</span>
+          <button type="button" onclick="clearCustomRingtone()" style="background:none; border:none; color:var(--red); font-weight:800; cursor:pointer; font-size:13px;">移除自訂</button>
+        </div>
+      </div>
+
+      <!-- 測試模擬工具列 -->
       <div class="sim-bar">
         <span><i class="fa-solid fa-flask"></i> 測試模式：模擬乘客落即時單</span>
         <button type="button" class="btn-sim" onclick="simulateNewInstantOrder()">+ 模擬新即時單</button>
@@ -642,10 +721,298 @@
 const USE_MOCK_MODE = false;
 const DISPATCH_API_URL = '/.netlify/functions/dispatch';
 
+const RINGTONE_CHOICE_KEY = 'taxi_driver_ringtone_choice';
+const RINGTONE_DATA_KEY = 'taxi_driver_custom_ringtone_data';
+const RINGTONE_NAME_KEY = 'taxi_driver_custom_ringtone_name';
+
 let currentUser = null;
 let currentTab = 'open';
 let orders = [];
 let pollTimer = null;
+
+// 新訂單提示音與彈窗狀態
+let knownOrderIds = new Set();
+let isFirstOrderLoad = true;
+let soundEnabled = false;
+let audioCtx = null;
+let customAudioObj = null;
+
+function initRingtoneSettings() {
+  const selectEl = document.getElementById('ringtone-select');
+  const customOpt = document.getElementById('custom-ringtone-option');
+  const customBar = document.getElementById('custom-ringtone-bar');
+  const customNameEl = document.getElementById('custom-ringtone-name');
+
+  let savedData = null;
+  let savedName = '';
+  let savedChoice = 'chime';
+  try {
+    savedData = localStorage.getItem(RINGTONE_DATA_KEY);
+    savedName = localStorage.getItem(RINGTONE_NAME_KEY) || '';
+    savedChoice = localStorage.getItem(RINGTONE_CHOICE_KEY) || 'chime';
+  } catch (e) {}
+
+  if (savedData) {
+    customAudioObj = new Audio(savedData);
+    customAudioObj.preload = 'auto';
+    if (customOpt) {
+      customOpt.disabled = false;
+      customOpt.textContent = `🎵 自訂：${savedName || '手機音訊'}`;
+    }
+    if (customBar) customBar.classList.remove('hidden');
+    if (customNameEl) customNameEl.textContent = `已儲存自訂鈴聲：${savedName || '手機音訊'}`;
+  } else {
+    customAudioObj = null;
+    if (customOpt) {
+      customOpt.disabled = true;
+      customOpt.textContent = '🎵 自訂音訊（未上傳）';
+    }
+    if (customBar) customBar.classList.add('hidden');
+    if (savedChoice === 'custom') savedChoice = 'chime';
+  }
+
+  if (selectEl) {
+    selectEl.value = savedChoice;
+  }
+}
+
+function onRingtoneSelectChange() {
+  const selectEl = document.getElementById('ringtone-select');
+  if (!selectEl) return;
+  try {
+    localStorage.setItem(RINGTONE_CHOICE_KEY, selectEl.value);
+  } catch (e) {}
+  unlockOrderAlertAudio();
+  playNewOrderChime();
+}
+
+function handleCustomRingtoneUpload(event) {
+  const file = event.target && event.target.files ? event.target.files[0] : null;
+  if (!file) return;
+
+  if (file.size > 2 * 1024 * 1024) {
+    alert('音訊檔案太大，請揀 2MB 以內嘅短鈴聲（例如 1 至 5 秒 mp3 / m4a）');
+    event.target.value = '';
+    return;
+  }
+
+  const reader = new FileReader();
+  reader.onload = function(e) {
+    const dataUrl = e.target.result;
+    try {
+      localStorage.setItem(RINGTONE_DATA_KEY, dataUrl);
+      localStorage.setItem(RINGTONE_NAME_KEY, file.name);
+      localStorage.setItem(RINGTONE_CHOICE_KEY, 'custom');
+    } catch (err) {
+      alert('瀏覽器儲存空間不足，請換一個更細嘅音訊檔');
+      return;
+    }
+    initRingtoneSettings();
+    unlockOrderAlertAudio();
+    playNewOrderChime();
+  };
+  reader.readAsDataURL(file);
+  event.target.value = '';
+}
+
+function clearCustomRingtone() {
+  try {
+    localStorage.removeItem(RINGTONE_DATA_KEY);
+    localStorage.removeItem(RINGTONE_NAME_KEY);
+    localStorage.setItem(RINGTONE_CHOICE_KEY, 'chime');
+  } catch (e) {}
+  initRingtoneSettings();
+}
+
+function unlockOrderAlertAudio() {
+  try {
+    if (customAudioObj) {
+      customAudioObj.muted = true;
+      const p = customAudioObj.play();
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          customAudioObj.pause();
+          customAudioObj.currentTime = 0;
+          customAudioObj.muted = false;
+        }).catch(() => {
+          customAudioObj.muted = false;
+        });
+      } else {
+        customAudioObj.muted = false;
+      }
+    }
+
+    if (!audioCtx) {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (AudioContextClass) audioCtx = new AudioContextClass();
+    }
+    if (audioCtx && audioCtx.state === 'suspended') {
+      audioCtx.resume();
+    }
+
+    soundEnabled = true;
+    if ('Notification' in window && Notification.permission === 'default') {
+      Notification.requestPermission().catch(() => {});
+    }
+    const btn = document.getElementById('enable-sound-btn');
+    if (btn) btn.innerHTML = '<i class="fa-solid fa-volume-high"></i> <span>已開聲</span>';
+  } catch (e) {}
+}
+
+document.addEventListener('pointerdown', unlockOrderAlertAudio, { once: true });
+
+function playSynthNotes(notes, waveType = 'triangle') {
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextClass) return;
+  if (!audioCtx) audioCtx = new AudioContextClass();
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+
+  const now = audioCtx.currentTime;
+  notes.forEach(item => {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = waveType;
+    osc.frequency.setValueAtTime(item.freq, now + item.start);
+
+    gain.gain.setValueAtTime(0.001, now + item.start);
+    gain.gain.exponentialRampToValueAtTime(0.28, now + item.start + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + item.start + item.dur);
+
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start(now + item.start);
+    osc.stop(now + item.start + item.dur + 0.01);
+  });
+}
+
+function playNewOrderChime() {
+  if (!soundEnabled) return;
+  const selectEl = document.getElementById('ringtone-select');
+  const choice = selectEl ? selectEl.value : 'chime';
+
+  // 1. 自訂音訊檔
+  if (choice === 'custom' && customAudioObj) {
+    try {
+      customAudioObj.muted = false;
+      customAudioObj.currentTime = 0;
+      const p = customAudioObj.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => playSynthNotes([
+          { freq: 880, start: 0, dur: 0.14 },
+          { freq: 1174.66, start: 0.16, dur: 0.16 }
+        ]));
+      }
+      return;
+    } catch (e) {}
+  }
+
+  // 2. 粵語語音播報
+  if (choice === 'voice' && 'speechSynthesis' in window) {
+    try {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance('有新即時訂單，請盡快接單');
+      utter.lang = 'zh-HK';
+      utter.rate = 1.05;
+      window.speechSynthesis.speak(utter);
+      return;
+    } catch (e) {}
+  }
+
+  // 3. 內置合成音色
+  try {
+    if (choice === 'urgent') {
+      playSynthNotes([
+        { freq: 1046.5, start: 0, dur: 0.1 },
+        { freq: 1318.5, start: 0.12, dur: 0.1 },
+        { freq: 1567.98, start: 0.24, dur: 0.16 },
+        { freq: 1567.98, start: 0.44, dur: 0.18 }
+      ], 'sawtooth');
+    } else if (choice === 'bell') {
+      playSynthNotes([
+        { freq: 1318.5, start: 0, dur: 0.28 },
+        { freq: 987.77, start: 0.28, dur: 0.45 }
+      ], 'sine');
+    } else {
+      playSynthNotes([
+        { freq: 880, start: 0, dur: 0.14 },
+        { freq: 1174.66, start: 0.16, dur: 0.16 }
+      ], 'triangle');
+    }
+  } catch (e) {}
+}
+
+function escapeDriverHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function showNewOrderPopup(order) {
+  const id = order.bookingId || order.booking_id || '新訂單';
+  const pickup = order.pickup || '未填起點';
+  const dropoff = order.dropoff || '未填終點';
+  const fareVal = order.estimatedFare ?? order.estimated_fare;
+  const fare = fareVal ? ` · 預計 $${fareVal}` : '';
+
+  let popup = document.getElementById('new-order-alert-popup');
+  if (!popup) {
+    popup = document.createElement('div');
+    popup.id = 'new-order-alert-popup';
+    popup.style.cssText = [
+      'position:fixed;top:64px;left:50%;transform:translateX(-50%);z-index:9999;',
+      'width:min(92vw,440px);background:#111827;color:#FFFFFF;border:2px solid #FFF200;',
+      'border-radius:16px;padding:16px;box-shadow:0 14px 36px rgba(0,0,0,0.65);'
+    ].join('');
+    document.body.appendChild(popup);
+  }
+
+  popup.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+      <span style="background:#FFF200;color:#000;font-weight:800;padding:2px 8px;border-radius:8px;font-size:13px;">🚨 新即時單</span>
+      <button type="button" onclick="this.closest('#new-order-alert-popup').remove()" style="background:transparent;color:#9CA3AF;font-size:18px;border:none;cursor:pointer;">✕</button>
+    </div>
+    <div style="font-weight:700;font-size:16px;margin-bottom:4px;">單號：#${escapeDriverHtml(id)}${escapeDriverHtml(fare)}</div>
+    <div style="font-size:14px;color:#E5E7EB;line-height:1.5;">起：${escapeDriverHtml(pickup)}<br>終：${escapeDriverHtml(dropoff)}</div>
+  `;
+
+  if (navigator.vibrate) {
+    navigator.vibrate([200, 100, 200]);
+  }
+
+  if ('Notification' in window && Notification.permission === 'granted') {
+    try {
+      new Notification(`新即時單 #${id}`, {
+        body: `${pickup} → ${dropoff}${fare}`,
+        icon: 'icon.jpeg'
+      });
+    } catch (e) {}
+  }
+}
+
+function handleNewOrderAlerts(allOrders) {
+  const openList = (Array.isArray(allOrders) ? allOrders : []).filter(o => o.status === 'open');
+  const currentIds = new Set(openList.map(o => String(o.bookingId || o.booking_id || '')).filter(Boolean));
+
+  if (isFirstOrderLoad) {
+    knownOrderIds = currentIds;
+    isFirstOrderLoad = false;
+    return;
+  }
+
+  const newlyArrived = openList.filter(o => {
+    const oid = String(o.bookingId || o.booking_id || '');
+    return oid && !knownOrderIds.has(oid);
+  });
+
+  knownOrderIds = currentIds;
+
+  if (newlyArrived.length > 0) {
+    playNewOrderChime();
+    showNewOrderPopup(newlyArrived[0]);
+  }
+}
 
 function applyThemeState(isLight) {
   const root = document.documentElement;
@@ -673,6 +1040,7 @@ function toggleDriverTheme() {
 
 function loadState() {
   applyThemeState(document.documentElement.classList.contains('light-theme'));
+  initRingtoneSettings();
   const savedUser = sessionStorage.getItem('taxi_pwa_user');
   if (savedUser) {
     try { currentUser = JSON.parse(savedUser); } catch (e) {}
@@ -693,6 +1061,8 @@ async function quickLogin(code) {
     }
     currentUser = data.user;
     sessionStorage.setItem('taxi_pwa_user', JSON.stringify(currentUser));
+    isFirstOrderLoad = true;
+    knownOrderIds = new Set();
     enterDashboard();
   } catch (e) {
     alert('連線後端失敗，請檢查 Netlify Function 部署狀態');
@@ -710,6 +1080,8 @@ function handleManualLogin() {
 
 function logout() {
   currentUser = null;
+  isFirstOrderLoad = true;
+  knownOrderIds = new Set();
   sessionStorage.removeItem('taxi_pwa_user');
   if (pollTimer) clearInterval(pollTimer);
   document.getElementById('login-section').classList.remove('hidden');
@@ -762,6 +1134,7 @@ async function refreshOrders() {
     const data = await res.json();
     if (res.ok && data.success && Array.isArray(data.orders)) {
       orders = data.orders;
+      handleNewOrderAlerts(orders);
       renderOrders();
     }
   } catch (e) {
@@ -1014,7 +1387,6 @@ async function completeOrder(bookingId) {
   }
 }
 
-// 測試模式按鈕：直接寫入一筆真實即時單去 Supabase 測試
 async function simulateNewInstantOrder() {
   alert('請由 booking.html 落一張測試即時單，或直接喺 Supabase instant_orders 新增一筆 status = open 嘅單，畫面會自動更新！');
   await refreshOrders();
