@@ -409,11 +409,6 @@
     font-size: 18px;
     color: var(--fare-color);
   }
-  .order-time {
-    font-size: 14px;
-    color: var(--text-muted);
-    font-weight: 600;
-  }
   .status-pill {
     font-size: 14px;
     font-weight: 900;
@@ -448,16 +443,27 @@
   .route-row { display: flex; gap: 10px; margin-bottom: 6px; }
   .route-row:last-child { margin-bottom: 0; }
   .dot-start { color: var(--green); font-weight: 900; flex-shrink: 0; }
+  .dot-stop { color: var(--blue); font-weight: 900; flex-shrink: 0; }
   .dot-end { color: var(--red); font-weight: 900; flex-shrink: 0; }
 
-  .meta-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 8px 10px;
-    font-size: 15px;
-    color: var(--text-secondary);
+  .info-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
     margin-bottom: 12px;
+    font-size: 16px;
   }
+  .info-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 12px;
+    background: var(--sub-bg);
+    border-radius: 10px;
+    border: 1px solid var(--border-color);
+  }
+  .info-label { color: var(--text-muted); font-weight: 700; flex-shrink: 0; }
+  .info-val { font-weight: 800; text-align: right; word-break: break-word; }
   .fare-highlight {
     color: var(--fare-color);
     font-weight: 900;
@@ -477,13 +483,6 @@
     color: var(--fare-color);
     font-weight: 900;
     font-size: 19px;
-  }
-  .masked-hint {
-    color: var(--text-muted);
-    font-size: 15px;
-    display: flex;
-    align-items: center;
-    gap: 8px;
   }
 
   /* 管理員專屬：接單司機追蹤框 */
@@ -505,6 +504,7 @@
   }
   .btn-accept {
     flex: 1;
+    min-width: 140px;
     background: var(--brand-yellow);
     color: #000000;
     border: 2px solid #000000;
@@ -621,11 +621,11 @@
         <div class="demo-grid">
           <button type="button" class="demo-btn admin" onclick="quickLogin('admin1')">
             👑 管理員 A (陳生)
-            <span class="demo-sub">可睇全單 + 接單司機</span>
+            <span class="demo-sub">可接單 + 睇全單 + 接單司機</span>
           </button>
           <button type="button" class="demo-btn admin" onclick="quickLogin('admin2')">
             👑 管理員 B (李小姐)
-            <span class="demo-sub">可睇全單 + 指派調度</span>
+            <span class="demo-sub">可接單 + 睇全單 + 指派調度</span>
           </button>
           <button type="button" class="demo-btn" onclick="quickLogin('driver1')">
             🚕 司機 1 (張師傅)
@@ -890,7 +890,6 @@ function playNewOrderChime() {
   const selectEl = document.getElementById('ringtone-select');
   const choice = selectEl ? selectEl.value : 'chime';
 
-  // 1. 自訂音訊檔
   if (choice === 'custom' && customAudioObj) {
     try {
       customAudioObj.muted = false;
@@ -906,7 +905,6 @@ function playNewOrderChime() {
     } catch (e) {}
   }
 
-  // 2. 粵語語音播報
   if (choice === 'voice' && 'speechSynthesis' in window) {
     try {
       window.speechSynthesis.cancel();
@@ -918,7 +916,6 @@ function playNewOrderChime() {
     } catch (e) {}
   }
 
-  // 3. 內置合成音色
   try {
     if (choice === 'urgent') {
       playSynthNotes([
@@ -973,7 +970,7 @@ function showNewOrderPopup(order) {
       <span style="background:#FFF200;color:#000;font-weight:800;padding:2px 8px;border-radius:8px;font-size:13px;">🚨 新即時單</span>
       <button type="button" onclick="this.closest('#new-order-alert-popup').remove()" style="background:transparent;color:#9CA3AF;font-size:18px;border:none;cursor:pointer;">✕</button>
     </div>
-    <div style="font-weight:700;font-size:16px;margin-bottom:4px;">單號：#${escapeDriverHtml(id)}${escapeDriverHtml(fare)}</div>
+    <div style="font-weight:700;font-size:16px;margin-bottom:4px;">#${escapeDriverHtml(id)}${escapeDriverHtml(fare)}</div>
     <div style="font-size:14px;color:#E5E7EB;line-height:1.5;">起：${escapeDriverHtml(pickup)}<br>終：${escapeDriverHtml(dropoff)}</div>
   `;
 
@@ -1142,6 +1139,25 @@ async function refreshOrders() {
   }
 }
 
+function extractStops(order) {
+  const raw = order.stopovers ?? order.stops ?? order.stopover ?? '';
+  if (Array.isArray(raw)) {
+    return raw.map(s => String(s || '').trim()).filter(Boolean);
+  }
+  const text = String(raw || '').trim();
+  if (!text) return [];
+  return text.split(/\s*(?:\n|\||→|->|、|；|;)\s*/).filter(Boolean);
+}
+
+function extractFareMode(order) {
+  const raw = order.fareMode ?? order.fare_mode ?? order.selectedFareMode ?? order.selected_fare_mode ?? '';
+  const text = String(raw || '').trim();
+  if (text) return text;
+  const fareNum = Number(order.estimatedFare ?? order.estimated_fare);
+  if (fareNum > 0 && fareNum <= 100) return '最低消費';
+  return '正價 / 85折';
+}
+
 function renderOrders() {
   const isAdmin = currentUser && currentUser.role === 'admin';
 
@@ -1176,35 +1192,32 @@ function renderOrders() {
 function buildOrderCardHtml(order, isAdmin) {
   const isMine = order.claimedBy && currentUser && order.claimedBy.id === currentUser.id;
   const canViewCustomerPhone = (isAdmin || isMine) && Boolean(order.customerPhone);
+  const stops = extractStops(order);
+  const fareMode = extractFareMode(order);
+  const fareVal = order.estimatedFare ?? order.estimated_fare ?? '-';
+  const remarks = order.remarks || '無';
 
   let statusHtml = '';
   if (order.status === 'open') {
-    statusHtml = `<span class="status-pill status-open">⚡ 待接單</span>`;
+    statusHtml = `<span class="status-pill status-open">待接單</span>`;
   } else if (order.status === 'claimed') {
-    statusHtml = `<span class="status-pill status-claimed">✅ 已接單</span>`;
+    statusHtml = `<span class="status-pill status-claimed">已接單</span>`;
   } else {
-    statusHtml = `<span class="status-pill status-completed">🏁 已完成</span>`;
+    statusHtml = `<span class="status-pill status-completed">已完成</span>`;
   }
+
+  const stopsHtml = stops.map(st =>
+    `<div class="route-row"><span class="dot-stop">途</span><span>${escapeDriverHtml(st)}</span></div>`
+  ).join('');
 
   let customerSection = '';
   if (canViewCustomerPhone) {
     customerSection = `
       <div class="customer-box">
-        <div style="font-weight:800; margin-bottom:4px;">
-          <i class="fa-solid fa-user"></i> 乘客：${order.customerName || '客人'} ·
-          <span class="customer-phone">${order.customerPhone}</span>
+        <div style="font-weight:800;">
+          <i class="fa-solid fa-user"></i> ${escapeDriverHtml(order.customerName || '客人')} ·
+          <span class="customer-phone">${escapeDriverHtml(order.customerPhone)}</span>
         </div>
-        ${order.remarks ? `<div style="font-size:15px; color:var(--text-muted);">📝 備註：${order.remarks}</div>` : ''}
-      </div>
-    `;
-  } else {
-    customerSection = `
-      <div class="customer-box">
-        <div class="masked-hint">
-          <i class="fa-solid fa-lock"></i>
-          <span>乘客電話及聯絡方式於<strong>成功接單後即時解鎖</strong></span>
-        </div>
-        ${order.remarks ? `<div style="font-size:15px; color:var(--text-muted); margin-top:5px;">📝 備註：${order.remarks}</div>` : ''}
       </div>
     `;
   }
@@ -1213,12 +1226,9 @@ function buildOrderCardHtml(order, isAdmin) {
   if (isAdmin && order.claimedBy) {
     driverTrackSection = `
       <div class="driver-track-box">
-        <div style="font-weight:900; font-size:16px; margin-bottom:3px;">
-          <i class="fa-solid fa-id-badge"></i> 接單司機：${order.claimedBy.name}（${order.claimedBy.plate || '無車牌'}）
-        </div>
-        <div>
-          司機電話：<a href="tel:+852${order.claimedBy.phone}" style="color:inherit; font-weight:900; text-decoration:underline;">${order.claimedBy.phone}</a>
-          · 接單時間：${order.claimedAt || '-'}
+        <div style="font-weight:900; font-size:15px;">
+          <i class="fa-solid fa-id-badge"></i> 接單司機：${escapeDriverHtml(order.claimedBy.name)}（${escapeDriverHtml(order.claimedBy.plate || '無車牌')}）·
+          <a href="tel:+852${escapeDriverHtml(order.claimedBy.phone)}" style="color:inherit; font-weight:900; text-decoration:underline;">${escapeDriverHtml(order.claimedBy.phone)}</a>
         </div>
       </div>
     `;
@@ -1226,60 +1236,68 @@ function buildOrderCardHtml(order, isAdmin) {
 
   let actionsHtml = '';
   if (order.status === 'open') {
-    if (!isAdmin) {
-      actionsHtml = `
-        <div class="action-row">
-          <button type="button" class="btn-accept" onclick="claimOrder('${order.bookingId}')">
-            <i class="fa-solid fa-bolt"></i> 立即接單
+    actionsHtml = `
+      <div class="action-row">
+        <button type="button" class="btn-accept" onclick="claimOrder('${escapeDriverHtml(order.bookingId)}')">
+          <i class="fa-solid fa-bolt"></i> 立即接單
+        </button>
+        ${isAdmin ? `
+          <button type="button" class="btn-secondary" onclick="adminAssignOrder('${escapeDriverHtml(order.bookingId)}', 'driver1')">
+            指派張師傅
           </button>
-        </div>
-      `;
-    } else {
-      actionsHtml = `
-        <div class="action-row">
-          <button type="button" class="btn-secondary" onclick="adminAssignOrder('${order.bookingId}', 'driver1')">
-            指派畀張師傅
+          <button type="button" class="btn-secondary" onclick="adminAssignOrder('${escapeDriverHtml(order.bookingId)}', 'driver2')">
+            指派黃師傅
           </button>
-          <button type="button" class="btn-secondary" onclick="adminAssignOrder('${order.bookingId}', 'driver2')">
-            指派畀黃師傅
-          </button>
-        </div>
-      `;
-    }
+        ` : ''}
+      </div>
+    `;
   } else if (order.status === 'claimed') {
     actionsHtml = `
       <div class="action-row">
         ${canViewCustomerPhone ? `
-          <a href="tel:+852${order.customerPhone}" class="btn-call">
+          <a href="tel:+852${escapeDriverHtml(order.customerPhone)}" class="btn-call">
             <i class="fa-solid fa-phone"></i> 致電乘客
           </a>
-          <a href="https://wa.me/852${order.customerPhone}" target="_blank" class="btn-wa">
+          <a href="https://wa.me/852${escapeDriverHtml(order.customerPhone)}" target="_blank" class="btn-wa">
             <i class="fa-brands fa-whatsapp"></i> WhatsApp
           </a>
         ` : ''}
-        ${isMine ? `<button type="button" class="btn-secondary" onclick="completeOrder('${order.bookingId}')">完成行程</button>` : ''}
-        ${isAdmin ? `<button type="button" class="btn-danger" onclick="releaseOrder('${order.bookingId}')">釋放重派</button>` : ''}
+        ${(isMine || isAdmin) ? `<button type="button" class="btn-secondary" onclick="completeOrder('${escapeDriverHtml(order.bookingId)}')">完成行程</button>` : ''}
+        ${isAdmin ? `<button type="button" class="btn-danger" onclick="releaseOrder('${escapeDriverHtml(order.bookingId)}')">釋放重派</button>` : ''}
       </div>
     `;
   }
 
   return `
-    <div class="order-card ${order.status}">
+    <div class="order-card ${escapeDriverHtml(order.status)}">
       <div class="order-header">
-        <span class="order-id">🆔 #${order.bookingId} <span class="order-time">· ${order.createdAt}</span></span>
+        <span class="order-id">#${escapeDriverHtml(order.bookingId)}</span>
         ${statusHtml}
       </div>
 
       <div class="route-box">
-        <div class="route-row"><span class="dot-start">起</span><span>${order.pickup}</span></div>
-        <div class="route-row"><span class="dot-end">終</span><span>${order.dropoff}</span></div>
+        <div class="route-row"><span class="dot-start">起</span><span>${escapeDriverHtml(order.pickup)}</span></div>
+        ${stopsHtml}
+        <div class="route-row"><span class="dot-end">終</span><span>${escapeDriverHtml(order.dropoff)}</span></div>
       </div>
 
-      <div class="meta-grid">
-        <div>🚕 車款：<strong>${order.carType}</strong></div>
-        <div>💰 預計：<span class="fare-highlight">HK$ ${order.estimatedFare}</span></div>
-        <div>🛣️ 隧道：${order.tunnelNote || '無'}</div>
-        <div>👥 人數/行李：${order.passengers} / ${order.luggages}</div>
+      <div class="info-list">
+        <div class="info-row">
+          <span class="info-label">車型</span>
+          <span class="info-val">${escapeDriverHtml(order.carType || '-')}</span>
+        </div>
+        <div class="info-row">
+          <span class="info-label">收費模式</span>
+          <span class="info-val">${escapeDriverHtml(fareMode)}</span>
+        </div>
+        <div class="info-row">
+          <span class="info-label">預計車費</span>
+          <span class="info-val fare-highlight">HK$ ${escapeDriverHtml(fareVal)}</span>
+        </div>
+        <div class="info-row">
+          <span class="info-label">備註</span>
+          <span class="info-val">${escapeDriverHtml(remarks)}</span>
+        </div>
       </div>
 
       ${driverTrackSection}
@@ -1290,7 +1308,7 @@ function buildOrderCardHtml(order, isAdmin) {
 }
 
 async function claimOrder(bookingId) {
-  if (!currentUser || currentUser.role !== 'driver') return;
+  if (!currentUser) return;
   try {
     const res = await fetch(DISPATCH_API_URL, {
       method: 'POST',
@@ -1391,6 +1409,12 @@ async function simulateNewInstantOrder() {
   alert('請由 booking.html 落一張測試即時單，或直接喺 Supabase instant_orders 新增一筆 status = open 嘅單，畫面會自動更新！');
   await refreshOrders();
 }
+
+document.addEventListener('visibilitychange', function() {
+  if (document.visibilityState === 'visible' && currentUser) {
+    refreshOrders();
+  }
+});
 
 loadState();
 if (currentUser) {
