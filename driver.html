@@ -491,7 +491,7 @@
     font-weight: 900;
   }
 
-  /* 其餘訂單資料：短項一行兩格，顯示唔哂嘅改為直接一行一項 */
+  /* 其餘訂單資料：左右按內容長度自動調節寬度，避免短字折行 */
   .extra-details-box {
     background: var(--sub-bg);
     border: 1px solid var(--border-color);
@@ -499,36 +499,48 @@
     padding: 10px;
     margin-bottom: 12px;
   }
-  .extra-details-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .extra-details-rows {
+    display: flex;
+    flex-direction: column;
     gap: 8px;
+  }
+  .extra-details-row {
+    display: flex;
+    align-items: stretch;
+    gap: 8px;
+    width: 100%;
   }
   .extra-detail-item {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    gap: 10px;
-    padding: 8px 12px;
+    gap: 6px;
+    padding: 8px 10px;
     border-radius: 9px;
     background: var(--card-bg);
     border: 1px solid var(--border-color);
     min-width: 0;
   }
   .extra-detail-item.is-full {
-    grid-column: 1 / -1;
+    flex: 1 1 100%;
+    padding: 8px 12px;
+    gap: 10px;
   }
   .extra-detail-key {
     color: var(--text-muted);
     font-weight: 700;
     flex-shrink: 0;
+    white-space: nowrap;
   }
   .extra-detail-val {
     font-weight: 800;
     color: var(--text-main);
     text-align: right;
-    word-break: break-word;
+    white-space: nowrap;
+  }
+  .extra-detail-item.is-full .extra-detail-val {
     white-space: pre-line;
+    word-break: break-word;
   }
 
   /* 客人資料區（私隱控制：僅管理員或接單後可見） */
@@ -1502,10 +1514,23 @@ function shouldItemBeFullRow(item) {
   if (valStr.includes('\n') || /[\/／、,，]/.test(valStr)) {
     return true;
   }
-  if ((labelStr.length + valStr.length) >= 12) {
+  if ((labelStr.length + valStr.length) >= 13) {
     return true;
   }
   return false;
+}
+
+function getExtraItemFlexWeight(item) {
+  const plainLabel = String(item?.label || '')
+    .replace(/^[\u2600-\u27BF\u1F300-\u1FAFF\uFE0F\s]+/g, '')
+    .trim();
+  const valStr = String(item?.value || '').trim();
+  // 估算視覺寬度：中文全形字計 2 單位，半形字元計 1 單位
+  let units = 4;
+  for (const ch of (plainLabel + valStr)) {
+    units += /[^\x00-\xff]/.test(ch) ? 2 : 1;
+  }
+  return Math.max(8, units);
 }
 
 function extractExtraCustomerFields(order) {
@@ -1586,33 +1611,61 @@ function buildExtraDetailsSection(order) {
   const extraItems = extractExtraCustomerFields(order);
   if (!extraItems.length) return '';
 
-  const fullFlags = extraItems.map(item => shouldItemBeFullRow(item));
-  let halfRunCount = 0;
+  const rows = [];
+  let i = 0;
 
-  const rowsHtml = extraItems.map((item, idx) => {
-    let isFull = fullFlags[idx];
-    if (!isFull) {
-      halfRunCount += 1;
-      const nextIsFull = idx + 1 < extraItems.length ? fullFlags[idx + 1] : true;
-      if (nextIsFull && halfRunCount % 2 === 1) {
-        isFull = true;
-        halfRunCount = 0;
-      }
-    } else {
-      halfRunCount = 0;
+  while (i < extraItems.length) {
+    const current = extraItems[i];
+    if (shouldItemBeFullRow(current)) {
+      rows.push([current]);
+      i += 1;
+      continue;
     }
 
+    const next = i + 1 < extraItems.length ? extraItems[i + 1] : null;
+    if (next && !shouldItemBeFullRow(next)) {
+      rows.push([current, next]);
+      i += 2;
+    } else {
+      rows.push([current]);
+      i += 1;
+    }
+  }
+
+  const rowsHtml = rows.map(rowItems => {
+    if (rowItems.length === 1) {
+      const item = rowItems[0];
+      return `
+        <div class="extra-details-row">
+          <div class="extra-detail-item is-full">
+            <span class="extra-detail-key">${escapeDriverHtml(item.label)}</span>
+            <span class="extra-detail-val">${escapeDriverHtml(item.value)}</span>
+          </div>
+        </div>
+      `;
+    }
+
+    const [leftItem, rightItem] = rowItems;
+    const leftWeight = getExtraItemFlexWeight(leftItem);
+    const rightWeight = getExtraItemFlexWeight(rightItem);
+
     return `
-      <div class="extra-detail-item${isFull ? ' is-full' : ''}">
-        <span class="extra-detail-key">${escapeDriverHtml(item.label)}</span>
-        <span class="extra-detail-val">${escapeDriverHtml(item.value)}</span>
+      <div class="extra-details-row">
+        <div class="extra-detail-item" style="flex: ${leftWeight} 1 0%;">
+          <span class="extra-detail-key">${escapeDriverHtml(leftItem.label)}</span>
+          <span class="extra-detail-val">${escapeDriverHtml(leftItem.value)}</span>
+        </div>
+        <div class="extra-detail-item" style="flex: ${rightWeight} 1 0%;">
+          <span class="extra-detail-key">${escapeDriverHtml(rightItem.label)}</span>
+          <span class="extra-detail-val">${escapeDriverHtml(rightItem.value)}</span>
+        </div>
       </div>
     `;
   }).join('');
 
   return `
     <div class="extra-details-box">
-      <div class="extra-details-grid">
+      <div class="extra-details-rows">
         ${rowsHtml}
       </div>
     </div>
