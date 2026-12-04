@@ -130,9 +130,44 @@ exports.handler = async function (event) {
     const { action, bookingId, phone, updates } = body;
 
     const cleanBookingId = String(bookingId || '').trim().replace(/^#/, '');
+
+    if (!cleanBookingId) {
+      return {
+        statusCode: 400,
+        headers,
+        body: JSON.stringify({ success: false, error: '請輸入有效嘅訂單編號' })
+      };
+    }
+
+    // 0. 自動同步查詢訂單狀態（供成功頁 3 秒輪詢，不需輸入電話）
+    if (action === 'status') {
+      const statusRows = await sbRequest(
+        `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&select=booking_id,status,claimed_by_name,claimed_by_plate,claimed_by_phone,customer_message&limit=1`
+      );
+      const statusOrder = Array.isArray(statusRows) ? statusRows[0] : null;
+
+      if (!statusOrder) {
+        return {
+          statusCode: 404,
+          headers,
+          body: JSON.stringify({ success: false, error: '搵唔到呢張訂單編號' })
+        };
+      }
+
+      return {
+        statusCode: 200,
+        headers,
+        body: JSON.stringify({
+          success: true,
+          status: statusOrder.status,
+          order: formatSafeOrder(statusOrder)
+        })
+      };
+    }
+
     const inputDigits = normalizeDigits(phone);
 
-    if (!cleanBookingId || inputDigits.length < 4) {
+    if (inputDigits.length < 4) {
       return {
         statusCode: 400,
         headers,
