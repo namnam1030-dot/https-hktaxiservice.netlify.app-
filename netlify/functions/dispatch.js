@@ -67,6 +67,27 @@ exports.handler = async function (event) {
     }
   }
 
+  function resolveFareModeFromRow(row) {
+    if (!row || typeof row !== 'object') return '';
+    const candidates = [
+      row.fare_mode,
+      row.discount_mode,
+      row.discount_rate,
+      row.pricing_mode,
+      row.selected_fare_mode
+    ];
+    for (const val of candidates) {
+      if (val !== undefined && val !== null && String(val).trim() !== '') {
+        return String(val).trim();
+      }
+    }
+    const combined = `${row.remarks || ''} ${row.tunnel_note || ''} ${row.car_type || ''}`;
+    if (/85\s*折|八五\s*折|\b0\.85\b/i.test(combined)) return '85折';
+    if (/9\s*折|九\s*折|\b0\.9\b/i.test(combined)) return '9折';
+    if (/最低消費|最低/i.test(combined)) return '最低消費';
+    return '';
+  }
+
   function formatOrderForRole(row, role) {
     if (!row) return null;
     const isAdmin = role === 'admin';
@@ -83,6 +104,8 @@ exports.handler = async function (event) {
       ? (formatTimeHK(row.claimed_at) || '') + (row.assigned_by_admin ? ' (管理員指派)' : '')
       : null;
 
+    const fareMode = resolveFareModeFromRow(row);
+
     return {
       id: row.id,
       bookingId: row.booking_id,
@@ -92,6 +115,9 @@ exports.handler = async function (event) {
       dropoff: row.dropoff,
       stopovers: row.stopovers || [],
       carType: row.car_type,
+      fareMode,
+      discountMode: fareMode,
+      selectedFareMode: fareMode,
       estimatedFare: row.estimated_fare,
       tunnelNote: row.tunnel_note || '無',
       passengers: row.passengers || '-',
