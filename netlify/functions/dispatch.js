@@ -78,6 +78,22 @@ exports.handler = async function (event) {
     return { ok: true, adminUser };
   }
 
+  // 司機管理／權限操作必須通過管理密碼或有效管理員帳號驗證
+  async function authorizeAdminAction(body) {
+    const providedPin = String(body?.pin || body?.adminPin || '').trim();
+    if (providedPin && providedPin === driverAdminPin) {
+      return { ok: true };
+    }
+    if (body?.adminId) {
+      return await verifyAdminUser(body.adminId);
+    }
+    return {
+      ok: false,
+      status: 403,
+      error: '請先輸入正確嘅管理密碼或以管理員身份驗證'
+    };
+  }
+
   function formatTimeHK(isoStr) {
     if (!isoStr) return null;
     try {
@@ -101,7 +117,7 @@ exports.handler = async function (event) {
       phone: row.phone || '',
       plate: row.plate_no || '',
       carType: row.car_type || '混能',
-      status: row.is_active === false ? 'off' : (row.driver_status || 'active'),
+      role: row.role || 'driver',
       note: row.note || '',
       isActive: row.is_active !== false,
       isApproved: row.is_approved !== false
@@ -109,7 +125,7 @@ exports.handler = async function (event) {
   }
 
   async function fetchDriversList() {
-    const rows = await sbRequest('profiles?role=eq.driver&order=display_name.asc&limit=200');
+    const rows = await sbRequest('profiles?order=display_name.asc&limit=200');
     return (Array.isArray(rows) ? rows : []).map(mapProfileToDriver).filter(Boolean);
   }
 
@@ -197,7 +213,7 @@ exports.handler = async function (event) {
   }
 
   try {
-    // 1. 讀取訂單列表及司機名單（GET）
+    // 1. 讀取訂單列表及帳號名單（GET）
     if (event.httpMethod === 'GET') {
       const params = event.queryStringParameters || {};
       const userId = params.userId;
@@ -245,7 +261,7 @@ exports.handler = async function (event) {
       };
     }
 
-    // 2. 處理操作（POST：登入 / 密碼驗證 / 搶單 / 完成 / 指派 / 釋放 / 司機管理）
+    // 2. 處理操作（POST）
     if (event.httpMethod === 'POST') {
       const body = JSON.parse(event.body || '{}');
       const action = body.action;
@@ -338,25 +354,134 @@ exports.handler = async function (event) {
         };
       }
 
+      // 指派或撤銷管理員身份（set_role）
+      if (action === 'set_role') {
+        const auth = await authorizeAdminAction(body);
+        if (!auth.ok) {
+          return {
+            statusCode: auth.status,
+            headers,
+            body: JSON.stringify({ success: false, error: auth.error })
+          };
+        }
+
+        const targetId = String(body.targetId || body.userId || '').trim();
+        const targetCode = String(body.targetLoginCode || body.loginCode || '').trim();
+        const nextRole = body.role === 'admin' ? 'admin' : 'driver';
+
+        if (!targetId && !targetCode) {
+          return {
+            statusCode: 400,
+            headers,
+            body: JSON.stringify({ success: false, error: '缺少目標帳號 ID 或登入編號' })
+          };
+        }
+
+        const filterQuery = targetId
+          ? `id=eq.${encodeURIComponent(targetId)}`
+          : `login_code=ilike.${encodeURIComponent(targetCode)}`;
+
+        const updated = await sbRequest(`profiles?${filterQuery}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            role: nextRole,
+            is_approved: true
+          })
+        });
+
+        if (!Array.isArray(updated) || updated.length === 0) {
+          return {
+            statusCode: 404,
+            headers,
+            body: JSON.stringify({ success: false, error: '搵唔到目標帳號' })
+          };
+        }
+
+        const drivers = await fetchDriversList().catch(() => []);
+        return {
+          statusCode: 200,
+          headers,
+          body: JSON.stringify({
+            success: true,
+            user: mapProfileToDriver(updated[0]),
+            drivers
+          })
+        };
+      }
+
+      // 收放帳號權限（set_permission：啟用/停用、批準/收回接單權限）
+      if (action === 'set_permission') {
+        const auth = await authorizeAdminAction(body);
+        if (!auth.ok) {
+          return {
+            statusCode: auth.status,
+            headers,
+            body: JSON.stringify({ success: false, error: auth.error })
+          };
+        }
+
+        const targetId = String(body.targetId || body.userId || '').trim();
+        const targetCode = String(body.targetLoginCode || body.loginCode || '').trim();
+
+        if (!targetId && !targetCode) {
+          return {
+            statusCode: 400,
+            headers,
+            body: JSON.stringify({ success: false, error: '缺少目標帳號 ID 或登入編號' })
+          };
+        }
+
+        const patchPayload = {};
+        if (typeof body.isActive === 'boolean') patchPayload.is_active = body.isActive;
+        if (typeof body.is_active === 'boolean') patchPayload.is_active = body.is_active;
+        if (typeof body.isApproved === 'boolean') patchPayload.is_approved = body.isApproved;
+        if (typeof body.is_approved === 'boolean') patchPayload.is_approved = body.is_approved;
+
+        if (Object.keys(patchPayload).length === 0) {
+          return {
+            statusCode: 400,
+            headers,
+            body: JSON.stringify({ success: false, error: '缺少要更新嘅權限狀態' })
+          };
+        }
+
+        const filterQuery = targetId
+          ? `id=eq.${encodeURIComponent(targetId)}`
+          : `login_code=ilike.${encodeURIComponent(targetCode)}`;
+
+        const updated = await sbRequest(`profiles?${filterQuery}`, {
+          method: 'PATCH',
+          body: JSON.stringify(patchPayload)
+        });
+
+        if (!Array.isArray(updated) || updated.length === 0) {
+          return {
+            statusCode: 404,
+            headers,
+            body: JSON.stringify({ success: false, error: '搵唔到目標帳號' })
+          };
+        }
+
+        const drivers = await fetchDriversList().catch(() => []);
+        return {
+          statusCode: 200,
+          headers,
+          body: JSON.stringify({
+            success: true,
+            user: mapProfileToDriver(updated[0]),
+            drivers
+          })
+        };
+      }
+
       // 司機資料管理（新增 / 更新 / 刪除）
       if (action === 'create_driver' || action === 'update_driver' || action === 'delete_driver') {
-        const providedPin = String(body.pin || body.adminPin || '').trim();
-        const hasValidPin = Boolean(providedPin) && providedPin === driverAdminPin;
-
-        if (body.adminId) {
-          const auth = await verifyAdminUser(body.adminId);
-          if (!auth.ok && !hasValidPin) {
-            return {
-              statusCode: auth.status,
-              headers,
-              body: JSON.stringify({ success: false, error: auth.error })
-            };
-          }
-        } else if (providedPin && !hasValidPin) {
+        const auth = await authorizeAdminAction(body);
+        if (!auth.ok) {
           return {
-            statusCode: 403,
+            statusCode: auth.status,
             headers,
-            body: JSON.stringify({ success: false, error: '管理密碼錯誤，無權執行司機管理' })
+            body: JSON.stringify({ success: false, error: auth.error })
           };
         }
 
@@ -366,8 +491,13 @@ exports.handler = async function (event) {
         const phone = String(d.phone || '').replace(/[^\d]/g, '').replace(/^852(?=\d{8}$)/, '');
         const plate = String(d.plate || d.plate_no || '').trim().toUpperCase();
         const carType = String(d.carType || d.car_type || '混能').trim();
-        const status = ['active', 'busy', 'off'].includes(d.status) ? d.status : 'active';
         const note = String(d.note || '').trim();
+        const isActive = typeof d.isActive === 'boolean'
+          ? d.isActive
+          : (typeof d.is_active === 'boolean' ? d.is_active : true);
+        const isApproved = typeof d.isApproved === 'boolean'
+          ? d.isApproved
+          : (typeof d.is_approved === 'boolean' ? d.is_approved : true);
 
         if (action === 'delete_driver') {
           const targetId = String(d.id || '').trim();
@@ -380,11 +510,11 @@ exports.handler = async function (event) {
           }
 
           if (targetId) {
-            await sbRequest(`profiles?id=eq.${encodeURIComponent(targetId)}&role=eq.driver`, {
+            await sbRequest(`profiles?id=eq.${encodeURIComponent(targetId)}`, {
               method: 'DELETE'
             });
           } else {
-            await sbRequest(`profiles?login_code=ilike.${encodeURIComponent(loginCode)}&role=eq.driver`, {
+            await sbRequest(`profiles?login_code=ilike.${encodeURIComponent(loginCode)}`, {
               method: 'DELETE'
             });
           }
@@ -412,11 +542,10 @@ exports.handler = async function (event) {
               phone,
               plate_no: plate,
               car_type: carType,
-              driver_status: status,
               note,
-              role: 'driver',
-              is_active: status !== 'off',
-              is_approved: true
+              role: d.role === 'admin' ? 'admin' : 'driver',
+              is_active: isActive,
+              is_approved: isApproved
             };
             const created = await sbRequest('profiles', {
               method: 'POST',
@@ -444,13 +573,12 @@ exports.handler = async function (event) {
             phone,
             plate_no: plate,
             car_type: carType,
-            driver_status: status,
             note,
-            is_active: status !== 'off',
-            is_approved: true
+            is_active: isActive,
+            is_approved: isApproved
           };
 
-          const updated = await sbRequest(`profiles?${filterQuery}&role=eq.driver`, {
+          const updated = await sbRequest(`profiles?${filterQuery}`, {
             method: 'PATCH',
             body: JSON.stringify(updatePayload)
           });
