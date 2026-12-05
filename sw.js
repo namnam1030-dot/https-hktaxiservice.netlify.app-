@@ -101,8 +101,7 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // ── 2) CSS / JS：緩存優先（加快載入）⭐ 改動位置 ──
-  //      靠 CACHE_NAME 每次 build 一變就清空，唔怕舊版
+  // ── 2) CSS / JS：緩存優先（加快載入）──
   if (isCSSorJS(url)) {
     event.respondWith(
       caches.match(event.request).then(cached => {
@@ -119,7 +118,7 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // ── 3) 圖片 / 字體：緩存優先（不變）──
+  // ── 3) 圖片 / 字體：緩存優先 ──
   if (isStaticAsset(url)) {
     event.respondWith(
       caches.match(event.request).then(cached => {
@@ -155,38 +154,42 @@ self.addEventListener('fetch', event => {
 // 背景推播通知：接收 Web Push 並彈出系統通知
 // =========================================================
 self.addEventListener('push', event => {
-  let payload = {
-    title: '新即時的士訂單',
-    body: '有新即時訂單待接，請盡快查看',
-    url: '/driver.html',
-    tag: 'new-instant-order'
-  };
+  event.waitUntil((async () => {
+    let payload = {
+      title: '🚨 新即時的士訂單',
+      body: '有新即時訂單待接，請盡快查看',
+      url: '/driver.html',
+      tag: 'new-instant-order'
+    };
 
-  if (event.data) {
-    try {
-      const parsed = event.data.json();
-      payload = { ...payload, ...parsed };
-    } catch (e) {
-      const text = event.data.text();
-      if (text) payload.body = text;
+    if (event.data) {
+      try {
+        const parsed = event.data.json();
+        if (parsed && typeof parsed === 'object') {
+          payload = { ...payload, ...parsed };
+        }
+      } catch (e) {
+        try {
+          const text = await event.data.text();
+          if (text) payload.body = text;
+        } catch (_) {}
+      }
     }
-  }
 
-  const options = {
-    body: payload.body,
-    icon: '/icon192.jpeg',
-    badge: '/icon.jpeg',
-    tag: payload.tag || 'new-instant-order',
-    renotify: true,
-    vibrate: [200, 100, 200, 100, 300],
-    data: {
-      url: payload.url || '/driver.html'
-    }
-  };
+    const title = String(payload.title || '🚨 新即時的士訂單');
+    const options = {
+      body: String(payload.body || '有新即時訂單待接，請盡快查看'),
+      icon: payload.icon || '/icon192.jpeg',
+      badge: payload.badge || '/icon.jpeg',
+      tag: payload.tag || 'new-instant-order',
+      renotify: true,
+      data: {
+        url: payload.url || '/driver.html'
+      }
+    };
 
-  event.waitUntil(
-    self.registration.showNotification(payload.title, options)
-  );
+    await self.registration.showNotification(title, options);
+  })());
 });
 
 // =========================================================
@@ -197,10 +200,16 @@ self.addEventListener('notificationclick', event => {
   const targetUrl = (event.notification.data && event.notification.data.url) || '/driver.html';
 
   event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(clientList => {
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async clientList => {
       for (const client of clientList) {
-        if (client.url.includes('/driver.html') && 'focus' in client) {
-          return client.focus();
+        if (client.url.includes('/driver.html')) {
+          if ('focus' in client) {
+            await client.focus();
+          }
+          if ('navigate' in client && !client.url.endsWith(targetUrl)) {
+            return client.navigate(targetUrl);
+          }
+          return client;
         }
       }
       if (self.clients.openWindow) {
