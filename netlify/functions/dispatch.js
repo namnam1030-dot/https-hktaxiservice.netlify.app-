@@ -5,12 +5,12 @@ const hasVapidPrivate = Boolean(process.env.VAPID_PRIVATE_KEY);
 
 if (hasVapidPublic && hasVapidPrivate) {
   webpush.setVapidDetails(
-    process.env.VAPID_SUBJECT || 'mailto:admin@hktaxiservice.netlify.app',
+    process.env.VAPID_SUBJECT || 'mailto:hktaxi688@gmail.com',
     process.env.VAPID_PUBLIC_KEY,
     process.env.VAPID_PRIVATE_KEY
   );
   console.log('[PUSH INIT] VAPID 已設定', {
-    subject: process.env.VAPID_SUBJECT || 'mailto:admin@hktaxiservice.netlify.app',
+    subject: process.env.VAPID_SUBJECT || 'mailto:hktaxi688@gmail.com',
     publicKeyLen: String(process.env.VAPID_PUBLIC_KEY).length
   });
 } else {
