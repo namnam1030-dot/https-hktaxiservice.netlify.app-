@@ -1146,16 +1146,29 @@ async function registerAppServiceWorker() {
 
 async function syncPushSubscriptionForCurrentUser() {
   if (!currentUser || !currentUser.id) return;
-  if (!('Notification' in window) || !('serviceWorker' in navigator)) return;
+  if (!('Notification' in window) || !('serviceWorker' in navigator)) {
+    alert('此裝置不支援 Notification 或 Service Worker');
+    return;
+  }
 
   try {
     if (Notification.permission === 'default') {
       await Notification.requestPermission();
     }
-    if (Notification.permission !== 'granted') return;
+    if (Notification.permission !== 'granted') {
+      alert('通知權限未開啟，目前狀態：' + Notification.permission);
+      return;
+    }
 
     const reg = swRegistration || (await navigator.serviceWorker.ready);
-    if (!reg || !reg.pushManager || !VAPID_PUBLIC_KEY) return;
+    if (!reg || !reg.pushManager) {
+      alert('找不到 pushManager（請確認以 HTTPS 並由主畫面開啟）');
+      return;
+    }
+    if (!VAPID_PUBLIC_KEY) {
+      alert('缺少 VAPID_PUBLIC_KEY');
+      return;
+    }
 
     let sub = await reg.pushManager.getSubscription();
     if (!sub) {
@@ -1166,7 +1179,7 @@ async function syncPushSubscriptionForCurrentUser() {
     }
 
     if (sub) {
-      await fetch(DISPATCH_API_URL, {
+      const res = await fetch(DISPATCH_API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1174,9 +1187,17 @@ async function syncPushSubscriptionForCurrentUser() {
           userId: currentUser.id,
           subscription: sub.toJSON()
         })
-      }).catch(() => {});
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        alert('儲存訂閱失敗：' + (data.error || res.status));
+      } else {
+        alert('已成功向後端儲存 Push 訂閱！');
+      }
     }
-  } catch (e) {}
+  } catch (e) {
+    alert('Push 訂閱例外：' + (e && e.message ? e.message : String(e)));
+  }
 }
 
 function isDriverAdminUnlockedInSession() {
