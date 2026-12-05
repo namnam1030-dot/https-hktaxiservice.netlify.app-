@@ -1,3 +1,25 @@
+const webpush = require('web-push');
+
+const hasVapidPublic = Boolean(process.env.VAPID_PUBLIC_KEY);
+const hasVapidPrivate = Boolean(process.env.VAPID_PRIVATE_KEY);
+
+if (hasVapidPublic && hasVapidPrivate) {
+  webpush.setVapidDetails(
+    process.env.VAPID_SUBJECT || 'mailto:admin@hktaxiservice.netlify.app',
+    process.env.VAPID_PUBLIC_KEY,
+    process.env.VAPID_PRIVATE_KEY
+  );
+  console.log('[PUSH INIT] VAPID 已設定', {
+    subject: process.env.VAPID_SUBJECT || 'mailto:admin@hktaxiservice.netlify.app',
+    publicKeyLen: String(process.env.VAPID_PUBLIC_KEY).length
+  });
+} else {
+  console.warn('[PUSH INIT] 缺少 VAPID 環境變數', {
+    hasVapidPublic,
+    hasVapidPrivate
+  });
+}
+
 exports.handler = async function (event) {
   const headers = {
     'Content-Type': 'application/json; charset=utf-8',
@@ -15,6 +37,7 @@ exports.handler = async function (event) {
   const driverAdminPin = String(process.env.DRIVER_ADMIN_PIN || '852852').trim();
 
   if (!supabaseUrl || !serviceRoleKey) {
+    console.error('[CONFIG ERROR] 缺少 SUPABASE_URL 或 SUPABASE_SERVICE_ROLE_KEY');
     return {
       statusCode: 500,
       headers,
@@ -111,6 +134,192 @@ exports.handler = async function (event) {
       status: 403,
       error: '請先輸入正確嘅管理密碼或以管理員身份驗證'
     };
+  }
+
+  async function handleSavePushSubscription(body) {
+    const userId = String(body.userId || '').trim();
+    const sub = body.subscription || {};
+    const endpoint = String(sub.endpoint || '').trim();
+    const p256dh = String(sub.keys?.p256dh || '').trim();
+    const auth = String(sub.keys?.auth || '').trim();
+
+    console.log('[PUSH SUB] 收到 save_push_subscription 請求', {
+      userId,
+      hasEndpoint: Boolean(endpoint),
+      endpointPreview: endpoint ? `${endpoint.slice(0, 45)}...` : '',
+      hasP256dh: Boolean(p256dh),
+      hasAuth: Boolean(auth)
+    });
+
+    if (!userId || !endpoint || !p256dh || !auth) {
+      console.warn('[PUSH SUB] 缺少必要欄位，拒絕寫入', {
+        userId: Boolean(userId),
+        endpoint: Boolean(endpoint),
+        p256dh: Boolean(p256dh),
+        auth: Boolean(auth)
+      });
+      return {
+        statusCode: 400,
+        headers,
+        body: JSON.stringify({ success: false, error: '缺少必要嘅推送訂閱資料' })
+      };
+    }
+
+    try {
+      const savedRows = await sbRequest('push_subscriptions?on_conflict=endpoint', {
+        method: 'POST',
+        headers: {
+          Prefer: 'resolution=merge-duplicates,return=representation'
+        },
+        body: JSON.stringify([
+          {
+            user_id: userId,
+            endpoint,
+            p256dh,
+            auth,
+            updated_at: new Date().toISOString()
+          }
+        ])
+      });
+
+      console.log('[PUSH SUB] 成功寫入／更新 push_subscriptions', {
+        userId,
+        rowCount: Array.isArray(savedRows) ? savedRows.length : 0,
+        savedId: Array.isArray(savedRows) && savedRows[0] ? savedRows[0].id : null
+      });
+
+      return {
+        statusCode: 200,
+        headers,
+        body: JSON.stringify({ success: true })
+      };
+    } catch (err) {
+      console.error('[PUSH SUB ERROR] 寫入 push_subscriptions 失敗', {
+        userId,
+        message: err.message,
+        code: err.code || '',
+        status: err.status || ''
+      });
+      throw err;
+    }
+  }
+
+  async function broadcastNewOrderPush(order) {
+    if (!process.env.VAPID_PUBLIC_KEY || !process.env.VAPID_PRIVATE_KEY || !order) {
+      console.warn('[PUSH BROADCAST] 略過推播：缺少 VAPID 金鑰或 order 資料', {
+        hasPublicKey: Boolean(process.env.VAPID_PUBLIC_KEY),
+        hasPrivateKey: Boolean(process.env.VAPID_PRIVATE_KEY),
+        hasOrder: Boolean(order)
+      });
+      return;
+    }
+
+    const bookingId = order.bookingId || order.booking_id || '新訂單';
+    console.log('[PUSH BROADCAST] 開始準備發送新單推播', { bookingId });
+
+    const activeProfiles = await sbRequest(
+      'profiles?select=id,role,is_active,is_approved&limit=200'
+    ).catch((err) => {
+      console.error('[PUSH BROADCAST] 讀取 profiles 失敗', err.message);
+      return [];
+    });
+
+    const eligibleUserIds = new Set(
+      (Array.isArray(activeProfiles) ? activeProfiles : [])
+        .filter((p) => p.is_active !== false && (p.role === 'admin' || p.is_approved !== false))
+        .map((p) => String(p.id))
+    );
+
+    console.log('[PUSH BROADCAST] 合資格接收用戶數', { count: eligibleUserIds.size });
+    if (eligibleUserIds.size === 0) return;
+
+    const subs = await sbRequest(
+      'push_subscriptions?select=id,user_id,endpoint,p256dh,auth&limit=500'
+    ).catch((err) => {
+      console.error('[PUSH BROADCAST] 讀取 push_subscriptions 失敗', err.message);
+      return [];
+    });
+
+    const targetSubs = (Array.isArray(subs) ? subs : []).filter((s) =>
+      eligibleUserIds.has(String(s.user_id))
+    );
+
+    console.log('[PUSH BROADCAST] 命中訂閱數', {
+      totalSubs: Array.isArray(subs) ? subs.length : 0,
+      targetSubs: targetSubs.length
+    });
+    if (targetSubs.length === 0) return;
+
+    const pickup = order.pickup || '未填起點';
+    const dropoff = order.dropoff || '未填終點';
+    const fareVal = order.estimatedFare ?? order.estimated_fare;
+    const fareText = fareVal ? ` · 預計 $${fareVal}` : '';
+
+    const payload = JSON.stringify({
+      title: `🚨 新即時單 #${bookingId}`,
+      body: `${pickup} → ${dropoff}${fareText}`,
+      icon: '/icon192.jpeg',
+      badge: '/icon.jpeg',
+      tag: `order-${bookingId}`,
+      url: '/driver.html'
+    });
+
+    const expiredEndpoints = [];
+    let sentCount = 0;
+    let failedCount = 0;
+
+    await Promise.all(
+      targetSubs.map(async (row) => {
+        try {
+          await webpush.sendNotification(
+            {
+              endpoint: row.endpoint,
+              keys: {
+                p256dh: row.p256dh,
+                auth: row.auth
+              }
+            },
+            payload,
+            { TTL: 180 }
+          );
+          sentCount += 1;
+          console.log('[PUSH SEND OK]', {
+            bookingId,
+            subId: row.id,
+            userId: row.user_id,
+            endpointPreview: `${String(row.endpoint).slice(0, 40)}...`
+          });
+        } catch (err) {
+          failedCount += 1;
+          console.error('[PUSH SEND FAIL]', {
+            bookingId,
+            subId: row.id,
+            userId: row.user_id,
+            statusCode: err?.statusCode || '',
+            message: err?.message || String(err)
+          });
+          if (err && (err.statusCode === 404 || err.statusCode === 410)) {
+            expiredEndpoints.push(row.endpoint);
+          }
+        }
+      })
+    );
+
+    console.log('[PUSH BROADCAST DONE]', {
+      bookingId,
+      sentCount,
+      failedCount,
+      expiredCount: expiredEndpoints.length
+    });
+
+    if (expiredEndpoints.length > 0) {
+      const encodedList = expiredEndpoints.map((ep) => `"${String(ep).replace(/"/g, '\\"')}"`).join(',');
+      await sbRequest(`push_subscriptions?endpoint=in.(${encodeURIComponent(encodedList)})`, {
+        method: 'DELETE'
+      }).catch((err) => {
+        console.error('[PUSH CLEANUP FAIL] 刪除失效訂閱失敗', err.message);
+      });
+    }
   }
 
   function formatTimeHK(isoStr) {
@@ -284,6 +493,26 @@ exports.handler = async function (event) {
     if (event.httpMethod === 'POST') {
       const body = JSON.parse(event.body || '{}');
       const action = body.action;
+
+      console.log('[POST ACTION]', { action, userId: body.userId || body.driverId || body.adminId || null });
+
+      // 儲存背景推送訂閱
+      if (action === 'save_push_subscription') {
+        return await handleSavePushSubscription(body);
+      }
+
+      // 外部落單後觸發新即時單推播廣播
+      if (action === 'notify_new_order' && body.order) {
+        console.log('[NOTIFY NEW ORDER] 收到觸發請求', {
+          bookingId: body.order.bookingId || body.order.booking_id || ''
+        });
+        await broadcastNewOrderPush(body.order);
+        return {
+          statusCode: 200,
+          headers,
+          body: JSON.stringify({ success: true })
+        };
+      }
 
       // 司機管理密碼驗證
       if (action === 'verifyDriverAdminPin') {
@@ -837,12 +1066,17 @@ exports.handler = async function (event) {
           }
         );
 
+        const releasedOrder = Array.isArray(updated) ? updated[0] : null;
+        if (releasedOrder) {
+          await broadcastNewOrderPush(releasedOrder).catch(() => {});
+        }
+
         return {
           statusCode: 200,
           headers,
           body: JSON.stringify({
             success: true,
-            order: formatOrderForRole(updated?.[0] || null, 'admin')
+            order: formatOrderForRole(releasedOrder || null, 'admin')
           })
         };
       }
@@ -860,6 +1094,10 @@ exports.handler = async function (event) {
       body: JSON.stringify({ success: false, error: '只支援 GET 或 POST' })
     };
   } catch (err) {
+    console.error('[DISPATCH FATAL ERROR]', {
+      message: err?.message || String(err),
+      stack: err?.stack || ''
+    });
     return {
       statusCode: 500,
       headers,
