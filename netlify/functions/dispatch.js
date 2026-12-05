@@ -87,6 +87,29 @@ exports.handler = async function (event) {
     );
   }
 
+  function normalizeDigits(val) {
+    return String(val ?? '').replace(/\D/g, '');
+  }
+
+  function extractFourDigitPin(record) {
+    if (!record || typeof record !== 'object') return '';
+    const candidates = [
+      record.login_pin,
+      record.loginPin,
+      record.pin,
+      record.passcode,
+      record.password
+    ];
+    for (const c of candidates) {
+      if (c === undefined || c === null || String(c).trim() === '') continue;
+      const digits = normalizeDigits(c);
+      if (/^\d{4}$/.test(digits)) {
+        return digits;
+      }
+    }
+    return '';
+  }
+
   function buildProfileFilter(idVal, loginCodeVal) {
     const cleanId = String(idVal || '').trim();
     const cleanCode = String(loginCodeVal || '').trim();
@@ -358,6 +381,8 @@ exports.handler = async function (event) {
       carType: row.car_type || '混能',
       role: row.role || 'driver',
       note: row.note || '',
+      pin: extractFourDigitPin(row),
+      loginPin: extractFourDigitPin(row),
       isActive: row.is_active !== false,
       isApproved: row.is_approved !== false
     };
@@ -565,14 +590,24 @@ exports.handler = async function (event) {
         };
       }
 
-      // 登入驗證
+      // 登入驗證（每位司機／管理員獨立 4 位數字密碼）
       if (action === 'login') {
         const loginInput = String(body.loginCode || '').trim();
+        const inputPin = normalizeDigits(body.pin ?? body.password ?? '').slice(0, 4);
+
         if (!loginInput) {
           return {
             statusCode: 400,
             headers,
             body: JSON.stringify({ success: false, error: '請輸入登入編號或電話' })
+          };
+        }
+
+        if (!/^\d{4}$/.test(inputPin)) {
+          return {
+            statusCode: 400,
+            headers,
+            body: JSON.stringify({ success: false, error: '請輸入 4 位數字密碼（0-9）' })
           };
         }
 
@@ -617,6 +652,23 @@ exports.handler = async function (event) {
           };
         }
 
+        const storedPin = extractFourDigitPin(user);
+        if (!/^\d{4}$/.test(storedPin)) {
+          return {
+            statusCode: 403,
+            headers,
+            body: JSON.stringify({ success: false, error: '此帳號尚未設定 4 位數字密碼，請聯絡管理員' })
+          };
+        }
+
+        if (inputPin !== storedPin) {
+          return {
+            statusCode: 401,
+            headers,
+            body: JSON.stringify({ success: false, error: '登入編號、電話或 4 位數字密碼錯誤' })
+          };
+        }
+
         const drivers = await fetchDriversList().catch(() => []);
 
         return {
@@ -624,6 +676,7 @@ exports.handler = async function (event) {
           headers,
           body: JSON.stringify({
             success: true,
+            pinVerified: true,
             drivers,
             user: {
               id: user.id,
@@ -770,6 +823,10 @@ exports.handler = async function (event) {
         const plate = String(d.plate || d.plate_no || '').trim().toUpperCase();
         const carType = String(d.carType || d.car_type || '混能').trim();
         const note = String(d.note || '').trim();
+        const hasPinInput = [d.loginPin, d.login_pin, d.pin, d.password].some(
+          (v) => v !== undefined && v !== null && String(v).trim() !== ''
+        );
+        const normalizedPin = normalizeDigits(d.loginPin ?? d.login_pin ?? d.pin ?? d.password ?? '').slice(0, 4);
         const isActive = typeof d.isActive === 'boolean'
           ? d.isActive
           : (typeof d.is_active === 'boolean' ? d.is_active : true);
@@ -806,6 +863,14 @@ exports.handler = async function (event) {
           };
         }
 
+        if (hasPinInput && !/^\d{4}$/.test(normalizedPin)) {
+          return {
+            statusCode: 400,
+            headers,
+            body: JSON.stringify({ success: false, error: '登入密碼必須為 4 位數字（0-9）' })
+          };
+        }
+
         try {
           if (action === 'create_driver') {
             const insertPayload = {
@@ -819,6 +884,9 @@ exports.handler = async function (event) {
               is_active: isActive,
               is_approved: isApproved
             };
+            if (/^\d{4}$/.test(normalizedPin)) {
+              insertPayload.login_pin = normalizedPin;
+            }
             if (isUuid(d.id)) {
               insertPayload.id = String(d.id).trim();
             }
@@ -859,6 +927,9 @@ exports.handler = async function (event) {
             is_active: isActive,
             is_approved: isApproved
           };
+          if (/^\d{4}$/.test(normalizedPin)) {
+            updatePayload.login_pin = normalizedPin;
+          }
 
           const updated = await sbRequest(`profiles?${filterQuery}`, {
             method: 'PATCH',
