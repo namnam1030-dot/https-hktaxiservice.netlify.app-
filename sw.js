@@ -178,7 +178,7 @@ self.addEventListener('push', event => {
     badge: '/icon.jpeg',
     tag: payload.tag || 'new-instant-order',
     renotify: true,
-    requireInteraction: true,
+    vibrate: [200, 100, 200, 100, 300],
     data: {
       url: payload.url || '/driver.html'
     }
