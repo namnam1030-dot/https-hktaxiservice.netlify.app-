@@ -1115,7 +1115,7 @@ let pollTimer = null;
 let isVerifyingDriverAdminPin = false;
 let swRegistration = null;
 
-// 新訂單提示音與彈窗狀態
+// 新訂單提示音與震動狀態（系統通知統一交由 sw.js Web Push 處理，前台不彈系統通知或浮窗）
 let knownOrderIds = new Set();
 let isFirstOrderLoad = true;
 let soundEnabled = true;
@@ -1146,29 +1146,16 @@ async function registerAppServiceWorker() {
 
 async function syncPushSubscriptionForCurrentUser() {
   if (!currentUser || !currentUser.id) return;
-  if (!('Notification' in window) || !('serviceWorker' in navigator)) {
-    alert('此裝置不支援 Notification 或 Service Worker');
-    return;
-  }
+  if (!('Notification' in window) || !('serviceWorker' in navigator)) return;
 
   try {
     if (Notification.permission === 'default') {
       await Notification.requestPermission();
     }
-    if (Notification.permission !== 'granted') {
-      alert('通知權限未開啟，目前狀態：' + Notification.permission);
-      return;
-    }
+    if (Notification.permission !== 'granted') return;
 
     const reg = swRegistration || (await navigator.serviceWorker.ready);
-    if (!reg || !reg.pushManager) {
-      alert('找不到 pushManager（請確認以 HTTPS 並由主畫面開啟）');
-      return;
-    }
-    if (!VAPID_PUBLIC_KEY) {
-      alert('缺少 VAPID_PUBLIC_KEY');
-      return;
-    }
+    if (!reg || !reg.pushManager || !VAPID_PUBLIC_KEY) return;
 
     let sub = await reg.pushManager.getSubscription();
     if (!sub) {
@@ -1179,7 +1166,7 @@ async function syncPushSubscriptionForCurrentUser() {
     }
 
     if (sub) {
-      const res = await fetch(DISPATCH_API_URL, {
+      await fetch(DISPATCH_API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1188,16 +1175,8 @@ async function syncPushSubscriptionForCurrentUser() {
           subscription: sub.toJSON()
         })
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.success) {
-        alert('儲存訂閱失敗：' + (data.error || res.status));
-      } else {
-        alert('已成功向後端儲存 Push 訂閱！');
-      }
     }
-  } catch (e) {
-    alert('Push 訂閱例外：' + (e && e.message ? e.message : String(e)));
-  }
+  } catch (e) {}
 }
 
 function isDriverAdminUnlockedInSession() {
@@ -1759,55 +1738,9 @@ function escapeDriverHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
-function showNewOrderPopup(order) {
-  const id = order.bookingId || order.booking_id || '新訂單';
-  const pickup = order.pickup || '未填起點';
-  const dropoff = order.dropoff || '未填終點';
-  const fareVal = order.estimatedFare ?? order.estimated_fare;
-  const fare = fareVal ? ` · 預計 $${fareVal}` : '';
-
-  let popup = document.getElementById('new-order-alert-popup');
-  if (!popup) {
-    popup = document.createElement('div');
-    popup.id = 'new-order-alert-popup';
-    popup.style.cssText = [
-      'position:fixed;top:64px;left:50%;transform:translateX(-50%);z-index:9999;',
-      'width:min(92vw,440px);background:#111827;color:#FFFFFF;border:2px solid #FFF200;',
-      'border-radius:16px;padding:16px;box-shadow:0 14px 36px rgba(0,0,0,0.65);'
-    ].join('');
-    document.body.appendChild(popup);
-  }
-
-  popup.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
-      <span style="background:#FFF200;color:#000;font-weight:800;padding:2px 8px;border-radius:8px;">🚨 新即時單</span>
-      <button type="button" onclick="this.closest('#new-order-alert-popup').remove()" style="background:transparent;color:#9CA3AF;border:none;cursor:pointer;">✕</button>
-    </div>
-    <div style="font-weight:700;margin-bottom:4px;">#${escapeDriverHtml(id)}${escapeDriverHtml(fare)}</div>
-    <div style="color:#E5E7EB;line-height:1.5;">起：${escapeDriverHtml(pickup)}<br>終：${escapeDriverHtml(dropoff)}</div>
-  `;
-
+function triggerNewOrderAlert() {
   if (navigator.vibrate) {
     navigator.vibrate([200, 100, 200]);
-  }
-
-  if ('Notification' in window && Notification.permission === 'granted') {
-    const notifyTitle = `新即時單 #${id}`;
-    const notifyOpts = {
-      body: `${pickup} → ${dropoff}${fare}`,
-      icon: 'icon192.jpeg',
-      badge: 'icon.jpeg',
-      tag: `order-${id}`,
-      renotify: true,
-      data: { url: '/driver.html' }
-    };
-    if (swRegistration && typeof swRegistration.showNotification === 'function') {
-      swRegistration.showNotification(notifyTitle, notifyOpts).catch(() => {});
-    } else {
-      try {
-        new Notification(notifyTitle, notifyOpts);
-      } catch (e) {}
-    }
   }
 }
 
@@ -1830,7 +1763,7 @@ function handleNewOrderAlerts(allOrders) {
 
   if (newlyArrived.length > 0) {
     playNewOrderChime(false);
-    showNewOrderPopup(newlyArrived[0]);
+    triggerNewOrderAlert();
   }
 }
 
