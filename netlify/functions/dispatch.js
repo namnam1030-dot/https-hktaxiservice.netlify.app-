@@ -211,7 +211,7 @@ exports.handler = async function (event) {
         hasPrivateKey: Boolean(process.env.VAPID_PRIVATE_KEY),
         hasOrder: Boolean(order)
       });
-      return;
+      return { sentCount: 0, failedCount: 0, skipped: 'missing_config' };
     }
 
     const bookingId = order.bookingId || order.booking_id || '新訂單';
@@ -231,7 +231,9 @@ exports.handler = async function (event) {
     );
 
     console.log('[PUSH BROADCAST] 合資格接收用戶數', { count: eligibleUserIds.size });
-    if (eligibleUserIds.size === 0) return;
+    if (eligibleUserIds.size === 0) {
+      return { sentCount: 0, failedCount: 0, skipped: 'no_eligible_users' };
+    }
 
     const subs = await sbRequest(
       'push_subscriptions?select=id,user_id,endpoint,p256dh,auth&limit=500'
@@ -248,7 +250,9 @@ exports.handler = async function (event) {
       totalSubs: Array.isArray(subs) ? subs.length : 0,
       targetSubs: targetSubs.length
     });
-    if (targetSubs.length === 0) return;
+    if (targetSubs.length === 0) {
+      return { sentCount: 0, failedCount: 0, skipped: 'no_subscriptions' };
+    }
 
     const pickup = order.pickup || '未填起點';
     const dropoff = order.dropoff || '未填終點';
@@ -314,13 +318,19 @@ exports.handler = async function (event) {
     });
 
     if (expiredEndpoints.length > 0) {
-      const encodedList = expiredEndpoints.map((ep) => `"${String(ep).replace(/"/g, '\\"')}"`).join(',');
-      await sbRequest(`push_subscriptions?endpoint=in.(${encodeURIComponent(encodedList)})`, {
-        method: 'DELETE'
-      }).catch((err) => {
-        console.error('[PUSH CLEANUP FAIL] 刪除失效訂閱失敗', err.message);
-      });
+      const uniqueExpired = [...new Set(expiredEndpoints)];
+      await Promise.all(
+        uniqueExpired.map((ep) =>
+          sbRequest(`push_subscriptions?endpoint=eq.${encodeURIComponent(ep)}`, {
+            method: 'DELETE'
+          }).catch((err) => {
+            console.error('[PUSH CLEANUP FAIL] 刪除失效訂閱失敗', err.message);
+          })
+        )
+      );
     }
+
+    return { sentCount, failedCount, expiredCount: expiredEndpoints.length };
   }
 
   function formatTimeHK(isoStr) {
@@ -504,23 +514,39 @@ exports.handler = async function (event) {
 
       // 外部落單後觸發新即時單推播廣播
       if (action === 'notify_new_order') {
+        const cleanBookingId = String(
+          body.order?.bookingId || body.order?.booking_id || body.bookingId || ''
+        )
+          .trim()
+          .replace(/^#/, '');
+
+        let orderObj = body.order || null;
+        if (!orderObj && cleanBookingId) {
+          const foundRows = await sbRequest(
+            `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&limit=1`
+          ).catch(() => []);
+          orderObj = Array.isArray(foundRows) && foundRows[0] ? foundRows[0] : null;
+        }
+
         console.log('[NOTIFY NEW ORDER] 收到觸發請求', {
-          hasOrder: Boolean(body.order),
-          bookingId: body.order?.bookingId || body.order?.booking_id || body.bookingId || '',
+          hasOrder: Boolean(orderObj),
+          bookingId: cleanBookingId,
           topLevelKeys: Object.keys(body || {})
         });
-        if (!body.order) {
+
+        if (!orderObj) {
           return {
             statusCode: 400,
             headers,
-            body: JSON.stringify({ success: false, error: '缺少 order 物件' })
+            body: JSON.stringify({ success: false, error: '缺少 order 物件或找不到對應訂單' })
           };
         }
-        await broadcastNewOrderPush(body.order);
+
+        const pushStats = await broadcastNewOrderPush(orderObj);
         return {
           statusCode: 200,
           headers,
-          body: JSON.stringify({ success: true })
+          body: JSON.stringify({ success: true, push: pushStats })
         };
       }
 
