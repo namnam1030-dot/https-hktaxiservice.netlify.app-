@@ -271,20 +271,6 @@
     padding: 8px 10px;
     font-weight: 700;
   }
-  .custom-audio-box {
-    margin-top: 8px;
-    display: flex;
-    gap: 8px;
-    align-items: center;
-  }
-  .custom-audio-input {
-    flex: 1;
-    background: var(--sub-bg);
-    color: var(--text-main);
-    border: 1.5px solid var(--border-color);
-    border-radius: 10px;
-    padding: 8px 10px;
-  }
 
   /* 用戶歡迎列 */
   .welcome-bar {
@@ -705,7 +691,7 @@
 
   <main class="container">
 
-    <!-- 功能設定抽屜：提示音開關 + 深淺主題 + 字體大小 + 多款新單音效 -->
+    <!-- 功能設定抽屜：提示音開關 + 深淺主題 + 字體大小 + 經典鈴聲1/2/3 -->
     <section id="settings-drawer" class="settings-drawer hidden">
       <div class="settings-drawer-header">
         <span><i class="fa-solid fa-sliders"></i> 系統設定</span>
@@ -720,7 +706,7 @@
           </button>
           <button type="button" id="theme-toggle-btn" class="setting-toggle-btn" onclick="toggleDriverTheme()">
             <i class="fa-solid fa-circle-half-stroke"></i>
-            <span id="theme-label">深色</span>
+            <span id="theme-label">深色模式</span>
           </button>
         </div>
       </div>
@@ -739,6 +725,9 @@
         <label class="settings-label"><i class="fa-solid fa-bell"></i> 新單鈴聲</label>
         <div class="ringtone-row">
           <select id="ringtone-select" class="sound-select" onchange="onRingtoneSelectChange()">
+            <option value="classic_1">🎵 經典鈴聲1</option>
+            <option value="classic_2">🎵 經典鈴聲2</option>
+            <option value="classic_3">🎵 經典鈴聲3</option>
             <option value="system_chime">🔔 清脆雙響</option>
             <option value="system_urgent">🚨 急促三連響</option>
             <option value="system_bell">🛎️ 經典叮噹門鈴</option>
@@ -746,14 +735,10 @@
             <option value="system_melody">🎵 柔和三連音</option>
             <option value="system_phone">☎️ 傳統電話鈴聲</option>
             <option value="system_voice">🗣️ 粵語語音播報</option>
-            <option value="custom_file">🎧 自訂音訊檔 (ringtone.mp3)</option>
           </select>
           <button type="button" class="btn-secondary" onclick="unlockOrderAlertAudio(); playNewOrderChime(true);" style="padding:8px 12px;">
             試聽
           </button>
-        </div>
-        <div id="custom-audio-box" class="custom-audio-box hidden">
-          <input type="text" id="custom-audio-url" class="custom-audio-input" value="ringtone.mp3" placeholder="輸入音訊檔名或網址，例如 ringtone.mp3" onchange="saveCustomAudioUrl()">
         </div>
       </div>
     </section>
@@ -847,10 +832,15 @@
 <script>
 const DISPATCH_API_URL = '/.netlify/functions/dispatch';
 const RINGTONE_CHOICE_KEY = 'taxi_driver_ringtone_choice';
-const CUSTOM_AUDIO_URL_KEY = 'taxi_driver_custom_audio_url';
 const SOUND_ENABLED_KEY = 'taxi_driver_sound_enabled';
 const FONT_SCALE_KEY = 'taxi_driver_font_scale';
 const VALID_FONT_SCALES = ['100%', '112%', '126%', '140%'];
+
+const CLASSIC_RINGTONE_FILES = {
+  classic_1: 'MSN.mp3',
+  classic_2: encodeURI('msn震動.mp3'),
+  classic_3: 'icq.mp3'
+};
 
 let currentUser = null;
 let currentTab = 'open';
@@ -862,6 +852,7 @@ let knownOrderIds = new Set();
 let isFirstOrderLoad = true;
 let soundEnabled = true;
 let audioCtx = null;
+let activeRingtoneAudio = null;
 
 function cleanHkPhoneDigits(rawPhone) {
   const digits = String(rawPhone || '').replace(/\D/g, '');
@@ -895,22 +886,20 @@ function setDriverFontScale(scale) {
 
 function initRingtoneSettings() {
   const selectEl = document.getElementById('ringtone-select');
-  const customBox = document.getElementById('custom-audio-box');
-  const customUrlInput = document.getElementById('custom-audio-url');
-
-  let savedChoice = 'system_chime';
-  let savedCustomUrl = 'ringtone.mp3';
+  let savedChoice = 'classic_1';
   try {
     const raw = localStorage.getItem(RINGTONE_CHOICE_KEY);
     const validChoices = [
+      'classic_1',
+      'classic_2',
+      'classic_3',
       'system_chime',
       'system_urgent',
       'system_bell',
       'system_taxi',
       'system_melody',
       'system_phone',
-      'system_voice',
-      'custom_file'
+      'system_voice'
     ];
     if (raw && validChoices.includes(raw)) {
       savedChoice = raw;
@@ -921,39 +910,21 @@ function initRingtoneSettings() {
     } else if (raw === 'voice') {
       savedChoice = 'system_voice';
     }
-
-    const storedUrl = localStorage.getItem(CUSTOM_AUDIO_URL_KEY);
-    if (storedUrl) savedCustomUrl = storedUrl;
   } catch (e) {}
 
-  if (customUrlInput) customUrlInput.value = savedCustomUrl;
-  if (selectEl) selectEl.value = savedChoice;
-  if (customBox) customBox.classList.toggle('hidden', savedChoice !== 'custom_file');
-}
-
-function saveCustomAudioUrl() {
-  const customUrlInput = document.getElementById('custom-audio-url');
-  if (!customUrlInput) return;
-  const val = customUrlInput.value.trim() || 'ringtone.mp3';
-  customUrlInput.value = val;
-  try {
-    localStorage.setItem(CUSTOM_AUDIO_URL_KEY, val);
-  } catch (e) {}
+  if (selectEl) {
+    selectEl.value = savedChoice;
+  }
 }
 
 function onRingtoneSelectChange() {
   const selectEl = document.getElementById('ringtone-select');
-  const customBox = document.getElementById('custom-audio-box');
   if (!selectEl) return;
 
   const choice = selectEl.value;
   try {
     localStorage.setItem(RINGTONE_CHOICE_KEY, choice);
   } catch (e) {}
-
-  if (customBox) {
-    customBox.classList.toggle('hidden', choice !== 'custom_file');
-  }
 
   unlockOrderAlertAudio();
   playNewOrderChime(true);
@@ -1030,13 +1001,16 @@ function playSynthNotes(notes, waveType = 'triangle') {
 function playNewOrderChime(forcePreview = false) {
   if (!soundEnabled && !forcePreview) return;
   const selectEl = document.getElementById('ringtone-select');
-  const choice = selectEl ? selectEl.value : 'system_chime';
+  const choice = selectEl ? selectEl.value : 'classic_1';
 
-  if (choice === 'custom_file') {
-    const customUrlInput = document.getElementById('custom-audio-url');
-    const audioUrl = (customUrlInput && customUrlInput.value.trim()) || 'ringtone.mp3';
+  if (CLASSIC_RINGTONE_FILES[choice]) {
     try {
-      const audio = new Audio(audioUrl);
+      if (activeRingtoneAudio) {
+        activeRingtoneAudio.pause();
+        activeRingtoneAudio.currentTime = 0;
+      }
+      const audio = new Audio(CLASSIC_RINGTONE_FILES[choice]);
+      activeRingtoneAudio = audio;
       const p = audio.play();
       if (p && typeof p.catch === 'function') {
         p.catch(() => {
