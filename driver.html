@@ -610,6 +610,19 @@
     line-height: 1.35;
     cursor: pointer;
   }
+  .btn-dispatch {
+    background: var(--blue);
+    color: #082F49;
+    border: 1.5px solid var(--blue);
+    padding: 9px 14px;
+    border-radius: 10px;
+    font-weight: 900;
+    line-height: 1.35;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
   .btn-call {
     flex: 1;
     background: var(--green);
@@ -659,6 +672,110 @@
     font-weight: 800;
     line-height: 1.35;
     cursor: pointer;
+  }
+
+  /* 派單彈出選單與放大鏡搜尋 */
+  .dispatch-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 9990;
+    background: rgba(0, 0, 0, 0.65);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  }
+  .dispatch-modal {
+    width: min(94vw, 440px);
+    max-height: 82vh;
+    background: var(--card-bg);
+    color: var(--text-main);
+    border: 1.5px solid var(--border-color);
+    border-radius: 18px;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.45);
+  }
+  .dispatch-modal-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border-color);
+    font-weight: 900;
+  }
+  .dispatch-search-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+  .dispatch-search-icon {
+    position: absolute;
+    left: 12px;
+    color: var(--text-muted);
+    pointer-events: none;
+  }
+  .dispatch-search-input {
+    width: 100%;
+    background: var(--sub-bg);
+    color: var(--text-main);
+    border: 1.5px solid var(--border-color);
+    border-radius: 12px;
+    padding: 10px 36px 10px 38px;
+    font-weight: 700;
+  }
+  .dispatch-search-input:focus {
+    outline: none;
+    border-color: var(--blue);
+  }
+  .dispatch-search-clear {
+    position: absolute;
+    right: 8px;
+    background: transparent;
+    border: none;
+    color: var(--text-muted);
+    padding: 4px 6px;
+    cursor: pointer;
+  }
+  .dispatch-driver-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    overflow-y: auto;
+    max-height: 48vh;
+  }
+  .dispatch-driver-item {
+    width: 100%;
+    background: var(--sub-bg);
+    color: var(--text-main);
+    border: 1.5px solid var(--border-color);
+    border-radius: 12px;
+    padding: 11px 12px;
+    cursor: pointer;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    text-align: left;
+  }
+  .dispatch-driver-item:hover {
+    border-color: var(--blue);
+    background: var(--brand-yellow-soft);
+  }
+  .dispatch-driver-name {
+    font-weight: 900;
+  }
+  .dispatch-driver-meta {
+    color: var(--text-muted);
+    margin-top: 2px;
+  }
+  .dispatch-phone-tag {
+    font-weight: 900;
+    color: var(--fare-color);
+    white-space: nowrap;
   }
 
   .hidden { display: none !important; }
@@ -768,7 +885,7 @@
           </button>
           <button type="button" class="demo-btn admin" onclick="quickLogin('admin2')">
             👑 管理員 B (李小姐)
-            <span class="demo-sub">可接單 + 睇全單 + 指派調度</span>
+            <span class="demo-sub">可接單 + 睇全單 + 派單調度</span>
           </button>
           <button type="button" class="demo-btn" onclick="quickLogin('driver1')">
             🚕 司機 1 (張師傅)
@@ -829,6 +946,33 @@
 
   </main>
 
+  <!-- 管理員派單彈出選單（支援放大鏡搜尋師傅電話最後 4 位數字） -->
+  <div id="dispatch-modal-backdrop" class="dispatch-modal-backdrop hidden" onclick="handleDispatchBackdropClick(event)">
+    <div class="dispatch-modal" onclick="event.stopPropagation()">
+      <div class="dispatch-modal-header">
+        <span><i class="fa-solid fa-user-check"></i> 選擇派單師傅 <span id="dispatch-target-order-id" style="color:var(--fare-color);"></span></span>
+        <button type="button" class="btn-secondary" onclick="closeDispatchModal()" style="padding:4px 10px;">關閉</button>
+      </div>
+
+      <div class="dispatch-search-wrap">
+        <i class="fa-solid fa-magnifying-glass dispatch-search-icon"></i>
+        <input
+          type="text"
+          id="dispatch-search-input"
+          class="dispatch-search-input"
+          placeholder="輸入師傅電話尾 4 位（例：1234）、姓名或車牌..."
+          oninput="renderDispatchDriverOptions()"
+          autocomplete="off"
+        >
+        <button type="button" id="dispatch-search-clear" class="dispatch-search-clear hidden" onclick="clearDispatchSearch()" title="清除搜尋">
+          <i class="fa-solid fa-circle-xmark"></i>
+        </button>
+      </div>
+
+      <div id="dispatch-driver-list" class="dispatch-driver-list"></div>
+    </div>
+  </div>
+
 <script>
 const DISPATCH_API_URL = '/.netlify/functions/dispatch';
 const RINGTONE_CHOICE_KEY = 'taxi_driver_ringtone_choice';
@@ -842,9 +986,17 @@ const CLASSIC_RINGTONE_FILES = {
   classic_3: 'icq.mp3'
 };
 
+// 預設師傅名單（若後端有回傳 drivers / dispatchers 亦會自動合併顯示）
+const DEFAULT_DISPATCH_DRIVERS = [
+  { id: 'driver1', loginCode: 'driver1', name: '張師傅', plate: 'AB 1234', phone: '91111234', carType: '混能' },
+  { id: 'driver2', loginCode: 'driver2', name: '黃師傅', plate: 'CD 5678', phone: '92225678', carType: '六座' }
+];
+
 let currentUser = null;
 let currentTab = 'open';
 let orders = [];
+let availableDrivers = [...DEFAULT_DISPATCH_DRIVERS];
+let activeDispatchBookingId = '';
 let pollTimer = null;
 
 // 新訂單提示音與彈窗狀態
@@ -861,6 +1013,172 @@ function cleanHkPhoneDigits(rawPhone) {
     return digits.slice(3);
   }
   return digits;
+}
+
+function syncAvailableDriversFromData(data) {
+  const merged = new Map();
+  DEFAULT_DISPATCH_DRIVERS.forEach(d => {
+    merged.set(String(d.loginCode || d.id), { ...d });
+  });
+
+  const extraLists = [
+    data?.drivers,
+    data?.dispatchers,
+    data?.users
+  ];
+
+  extraLists.forEach(list => {
+    if (!Array.isArray(list)) return;
+    list.forEach(item => {
+      if (!item || typeof item !== 'object') return;
+      if (item.role === 'admin') return;
+      const code = String(item.loginCode || item.login_code || item.id || '').trim();
+      const name = String(item.name || item.driverName || item.driver_name || '').trim();
+      if (!code && !name) return;
+      const key = code || name;
+      const prev = merged.get(key) || {};
+      merged.set(key, {
+        id: String(item.id || prev.id || key),
+        loginCode: code || prev.loginCode || key,
+        name: name || prev.name || key,
+        plate: String(item.plate || item.carPlate || item.car_plate || prev.plate || '').trim(),
+        phone: String(item.phone || item.driverPhone || item.driver_phone || prev.phone || '').trim(),
+        carType: String(item.carType || item.car_type || prev.carType || '').trim()
+      });
+    });
+  });
+
+  availableDrivers = Array.from(merged.values());
+  if (activeDispatchBookingId) {
+    renderDispatchDriverOptions();
+  }
+}
+
+function openDispatchModal(bookingId) {
+  if (!currentUser || currentUser.role !== 'admin') return;
+  activeDispatchBookingId = String(bookingId || '');
+  const backdrop = document.getElementById('dispatch-modal-backdrop');
+  const orderIdEl = document.getElementById('dispatch-target-order-id');
+  const searchInput = document.getElementById('dispatch-search-input');
+  if (!backdrop) return;
+
+  if (orderIdEl) {
+    orderIdEl.textContent = activeDispatchBookingId ? `#${activeDispatchBookingId}` : '';
+  }
+  if (searchInput) {
+    searchInput.value = '';
+  }
+  updateClearSearchBtn();
+  renderDispatchDriverOptions();
+  backdrop.classList.remove('hidden');
+
+  setTimeout(() => {
+    if (searchInput) searchInput.focus();
+  }, 50);
+}
+
+function closeDispatchModal() {
+  activeDispatchBookingId = '';
+  const backdrop = document.getElementById('dispatch-modal-backdrop');
+  if (backdrop) backdrop.classList.add('hidden');
+}
+
+function handleDispatchBackdropClick(event) {
+  if (event.target && event.target.id === 'dispatch-modal-backdrop') {
+    closeDispatchModal();
+  }
+}
+
+function updateClearSearchBtn() {
+  const searchInput = document.getElementById('dispatch-search-input');
+  const clearBtn = document.getElementById('dispatch-search-clear');
+  if (!searchInput || !clearBtn) return;
+  clearBtn.classList.toggle('hidden', !searchInput.value.trim());
+}
+
+function clearDispatchSearch() {
+  const searchInput = document.getElementById('dispatch-search-input');
+  if (searchInput) {
+    searchInput.value = '';
+    searchInput.focus();
+  }
+  updateClearSearchBtn();
+  renderDispatchDriverOptions();
+}
+
+function matchesDriverQuery(driver, rawQuery) {
+  const query = String(rawQuery || '').trim();
+  if (!query) return true;
+
+  const qLower = query.toLowerCase();
+  const qDigits = query.replace(/\D/g, '');
+  const driverDigits = cleanHkPhoneDigits(driver.phone);
+  const last4Digits = driverDigits.slice(-4);
+
+  if (qDigits && (
+    last4Digits.includes(qDigits) ||
+    driverDigits.endsWith(qDigits) ||
+    driverDigits.includes(qDigits)
+  )) {
+    return true;
+  }
+
+  const hay = [
+    driver.name,
+    driver.plate,
+    driver.phone,
+    driver.carType,
+    driver.loginCode
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+
+  return hay.includes(qLower);
+}
+
+function renderDispatchDriverOptions() {
+  updateClearSearchBtn();
+  const listEl = document.getElementById('dispatch-driver-list');
+  const searchInput = document.getElementById('dispatch-search-input');
+  if (!listEl) return;
+
+  const query = searchInput ? searchInput.value : '';
+  const filtered = availableDrivers.filter(d => matchesDriverQuery(d, query));
+
+  if (filtered.length === 0) {
+    listEl.innerHTML = `<div class="empty-state" style="padding:24px 12px;">
+      找不到符合「${escapeDriverHtml(query)}」嘅師傅
+    </div>`;
+    return;
+  }
+
+  listEl.innerHTML = filtered.map(driver => {
+    const cleanPhone = cleanHkPhoneDigits(driver.phone);
+    const last4 = cleanPhone ? cleanPhone.slice(-4) : '';
+    const targetCode = driver.loginCode || driver.id;
+    const subParts = [];
+    if (driver.plate) subParts.push(`車牌 ${driver.plate}`);
+    if (driver.carType) subParts.push(driver.carType);
+    if (cleanPhone) subParts.push(`電話 ${cleanPhone}`);
+
+    return `
+      <button type="button" class="dispatch-driver-item" onclick="selectDriverToAssign('${escapeDriverHtml(targetCode)}')">
+        <div>
+          <div class="dispatch-driver-name">${escapeDriverHtml(driver.name)}</div>
+          <div class="dispatch-driver-meta">${escapeDriverHtml(subParts.join(' · ') || '已註冊司機')}</div>
+        </div>
+        ${last4 ? `<span class="dispatch-phone-tag">尾4：${escapeDriverHtml(last4)}</span>` : ''}
+      </button>
+    `;
+  }).join('');
+}
+
+async function selectDriverToAssign(targetDriverLoginCode) {
+  const bookingId = activeDispatchBookingId;
+  if (!bookingId || !targetDriverLoginCode) return;
+  closeDispatchModal();
+  await adminAssignOrder(bookingId, targetDriverLoginCode);
 }
 
 function toggleSettingsDrawer() {
@@ -1210,6 +1528,7 @@ async function quickLogin(code) {
       return;
     }
     currentUser = data.user;
+    syncAvailableDriversFromData(data);
     sessionStorage.setItem('taxi_pwa_user', JSON.stringify(currentUser));
     isFirstOrderLoad = true;
     knownOrderIds = new Set();
@@ -1230,6 +1549,8 @@ function handleManualLogin() {
 
 function logout() {
   currentUser = null;
+  activeDispatchBookingId = '';
+  closeDispatchModal();
   isFirstOrderLoad = true;
   knownOrderIds = new Set();
   sessionStorage.removeItem('taxi_pwa_user');
@@ -1282,10 +1603,13 @@ async function refreshOrders() {
   try {
     const res = await fetch(`${DISPATCH_API_URL}?userId=${encodeURIComponent(currentUser.id)}`);
     const data = await res.json();
-    if (res.ok && data.success && Array.isArray(data.orders)) {
-      orders = data.orders;
-      handleNewOrderAlerts(orders);
-      renderOrders();
+    if (res.ok && data.success) {
+      syncAvailableDriversFromData(data);
+      if (Array.isArray(data.orders)) {
+        orders = data.orders;
+        handleNewOrderAlerts(orders);
+        renderOrders();
+      }
     }
   } catch (e) {
     console.error('讀取訂單失敗', e);
@@ -1841,11 +2165,8 @@ function buildOrderCardHtml(order, isAdmin) {
           <i class="fa-solid fa-bolt"></i> 立即接單
         </button>
         ${isAdmin ? `
-          <button type="button" class="btn-secondary" onclick="adminAssignOrder('${escapeDriverHtml(order.bookingId)}', 'driver1')">
-            指派張師傅
-          </button>
-          <button type="button" class="btn-secondary" onclick="adminAssignOrder('${escapeDriverHtml(order.bookingId)}', 'driver2')">
-            指派黃師傅
+          <button type="button" class="btn-dispatch" onclick="openDispatchModal('${escapeDriverHtml(order.bookingId)}')">
+            <i class="fa-solid fa-paper-plane"></i> 派單
           </button>
         ` : ''}
       </div>
@@ -2010,6 +2331,12 @@ async function completeOrder(bookingId) {
     alert('更新請求失敗');
   }
 }
+
+document.addEventListener('keydown', function(event) {
+  if (event.key === 'Escape' && activeDispatchBookingId) {
+    closeDispatchModal();
+  }
+});
 
 document.addEventListener('visibilitychange', function() {
   if (document.visibilityState === 'visible' && currentUser) {
