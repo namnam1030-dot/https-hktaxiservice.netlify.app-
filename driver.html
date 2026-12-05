@@ -811,6 +811,48 @@
     white-space: nowrap;
   }
 
+  /* 司機管理密碼保護彈窗 */
+  .pin-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 9995;
+    background: rgba(0, 0, 0, 0.72);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  }
+  .pin-modal-card {
+    width: min(92vw, 380px);
+    background: var(--card-bg);
+    color: var(--text-main);
+    border: 1.5px solid var(--border-color);
+    border-radius: 18px;
+    padding: 18px;
+    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.5);
+  }
+  .pin-modal-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    padding-bottom: 10px;
+    margin-bottom: 12px;
+    border-bottom: 1px solid var(--border-color);
+    font-weight: 900;
+  }
+  .pin-error-text {
+    color: var(--red);
+    font-weight: 800;
+    margin-top: 8px;
+    min-height: 1.2em;
+  }
+  .pin-modal-actions {
+    display: flex;
+    gap: 10px;
+    margin-top: 14px;
+  }
+
   .hidden { display: none !important; }
   .empty-state {
     text-align: center;
@@ -821,7 +863,7 @@
 </head>
 <body>
 
-  <!-- 頂部欄（只保留標題、身份徽章、設定、登出，避免擠壓） -->
+  <!-- 頂部欄（保留標題、身份徽章、司機管理、設定、登出） -->
   <header class="topbar">
     <div class="topbar-left">
       <div class="topbar-title">
@@ -831,6 +873,10 @@
       <span id="header-role-badge" class="role-badge hidden">司機</span>
     </div>
     <div class="topbar-actions">
+      <button type="button" id="driver-admin-link-btn" class="btn-top-action" onclick="openDriverAdminWithGuard()" title="司機管理">
+        <i class="fa-solid fa-users-gear"></i>
+        <span>司機管理</span>
+      </button>
       <button type="button" id="settings-toggle-btn" class="btn-top-action" onclick="toggleSettingsDrawer()" title="系統設定">
         <i class="fa-solid fa-sliders"></i>
         <span>設定</span>
@@ -979,6 +1025,33 @@
 
   </main>
 
+  <!-- 司機管理密碼保護彈窗 -->
+  <div id="driver-admin-pin-backdrop" class="pin-modal-backdrop hidden" onclick="handlePinBackdropClick(event)">
+    <div class="pin-modal-card" onclick="event.stopPropagation()">
+      <div class="pin-modal-header">
+        <span><i class="fa-solid fa-lock"></i> 司機管理密碼驗證</span>
+        <button type="button" class="btn-secondary" onclick="closeDriverAdminPinModal()" style="padding:4px 10px;">關閉</button>
+      </div>
+      <p style="color:var(--text-muted); margin-bottom:12px;">請輸入管理密碼以進入司機管理頁面。</p>
+      <div class="form-group" style="margin-bottom:4px;">
+        <label for="driver-admin-pin-input">管理密碼</label>
+        <input
+          type="password"
+          id="driver-admin-pin-input"
+          class="form-input"
+          placeholder="請輸入密碼"
+          autocomplete="current-password"
+          onkeydown="if(event.key==='Enter'){ submitDriverAdminPin(); }"
+        >
+      </div>
+      <div id="driver-admin-pin-error" class="pin-error-text"></div>
+      <div class="pin-modal-actions">
+        <button type="button" class="btn-secondary" style="flex:1;" onclick="closeDriverAdminPinModal()">取消</button>
+        <button type="button" id="driver-admin-pin-submit-btn" class="btn-primary" style="flex:1; margin-top:0;" onclick="submitDriverAdminPin()">確認進入</button>
+      </div>
+    </div>
+  </div>
+
   <!-- 管理員派單彈出選單（支援放大鏡搜尋師傅電話最後 4 位數字） -->
   <div id="dispatch-modal-backdrop" class="dispatch-modal-backdrop hidden" onclick="handleDispatchBackdropClick(event)">
     <div class="dispatch-modal" onclick="event.stopPropagation()">
@@ -1008,6 +1081,9 @@
 
 <script>
 const DISPATCH_API_URL = '/.netlify/functions/dispatch';
+const DRIVER_ADMIN_URL = 'database.html';
+const DRIVER_ADMIN_UNLOCK_KEY = 'taxi_driver_admin_unlocked_v1';
+const DEFAULT_DRIVER_ADMIN_PIN = '852852';
 const DRIVERS_STORAGE_KEY = 'taxi_dispatch_drivers_v1';
 const RINGTONE_CHOICE_KEY = 'taxi_driver_ringtone_choice';
 const SOUND_ENABLED_KEY = 'taxi_driver_sound_enabled';
@@ -1032,6 +1108,7 @@ let orders = [];
 let availableDrivers = [...DEFAULT_DISPATCH_DRIVERS];
 let activeDispatchBookingId = '';
 let pollTimer = null;
+let isVerifyingDriverAdminPin = false;
 
 // 新訂單提示音與彈窗狀態
 let knownOrderIds = new Set();
@@ -1039,6 +1116,123 @@ let isFirstOrderLoad = true;
 let soundEnabled = true;
 let audioCtx = null;
 let activeRingtoneAudio = null;
+
+function isDriverAdminUnlockedInSession() {
+  try {
+    return sessionStorage.getItem(DRIVER_ADMIN_UNLOCK_KEY) === '1';
+  } catch (e) {
+    return false;
+  }
+}
+
+function markDriverAdminUnlockedInSession() {
+  try {
+    sessionStorage.setItem(DRIVER_ADMIN_UNLOCK_KEY, '1');
+  } catch (e) {}
+}
+
+function navigateToDriverAdmin() {
+  window.location.href = DRIVER_ADMIN_URL;
+}
+
+function openDriverAdminWithGuard() {
+  if (isDriverAdminUnlockedInSession()) {
+    navigateToDriverAdmin();
+    return;
+  }
+
+  const backdrop = document.getElementById('driver-admin-pin-backdrop');
+  const input = document.getElementById('driver-admin-pin-input');
+  const errEl = document.getElementById('driver-admin-pin-error');
+  if (!backdrop) {
+    navigateToDriverAdmin();
+    return;
+  }
+
+  if (errEl) errEl.textContent = '';
+  if (input) input.value = '';
+  backdrop.classList.remove('hidden');
+
+  setTimeout(() => {
+    if (input) input.focus();
+  }, 50);
+}
+
+function closeDriverAdminPinModal() {
+  const backdrop = document.getElementById('driver-admin-pin-backdrop');
+  const errEl = document.getElementById('driver-admin-pin-error');
+  if (errEl) errEl.textContent = '';
+  if (backdrop) backdrop.classList.add('hidden');
+}
+
+function handlePinBackdropClick(event) {
+  if (event.target && event.target.id === 'driver-admin-pin-backdrop') {
+    closeDriverAdminPinModal();
+  }
+}
+
+async function verifyDriverAdminPin(pinValue) {
+  const cleanPin = String(pinValue || '').trim();
+  if (!cleanPin) return false;
+
+  try {
+    const res = await fetch(DISPATCH_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'verifyDriverAdminPin',
+        pin: cleanPin,
+        userId: currentUser?.id || ''
+      })
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (typeof data.valid === 'boolean') {
+        return data.valid;
+      }
+      if (typeof data.success === 'boolean' && !data.error) {
+        return data.success;
+      }
+    }
+  } catch (e) {}
+
+  return cleanPin === DEFAULT_DRIVER_ADMIN_PIN;
+}
+
+async function submitDriverAdminPin() {
+  if (isVerifyingDriverAdminPin) return;
+  const input = document.getElementById('driver-admin-pin-input');
+  const errEl = document.getElementById('driver-admin-pin-error');
+  const submitBtn = document.getElementById('driver-admin-pin-submit-btn');
+  const pinValue = input ? input.value : '';
+
+  if (!String(pinValue || '').trim()) {
+    if (errEl) errEl.textContent = '請輸入管理密碼';
+    if (input) input.focus();
+    return;
+  }
+
+  isVerifyingDriverAdminPin = true;
+  if (submitBtn) submitBtn.disabled = true;
+  if (errEl) errEl.textContent = '';
+
+  const ok = await verifyDriverAdminPin(pinValue);
+
+  isVerifyingDriverAdminPin = false;
+  if (submitBtn) submitBtn.disabled = false;
+
+  if (ok) {
+    markDriverAdminUnlockedInSession();
+    closeDriverAdminPinModal();
+    navigateToDriverAdmin();
+  } else {
+    if (errEl) errEl.textContent = '密碼錯誤，請重新輸入';
+    if (input) {
+      input.select();
+      input.focus();
+    }
+  }
+}
 
 function cleanHkPhoneDigits(rawPhone) {
   const digits = String(rawPhone || '').replace(/\D/g, '');
@@ -1222,9 +1416,30 @@ function renderDispatchDriverOptions() {
   }).join('');
 }
 
+function findDriverByCode(targetDriverLoginCode) {
+  const code = String(targetDriverLoginCode || '').trim().toLowerCase();
+  if (!code) return null;
+  return availableDrivers.find(d =>
+    String(d.loginCode || '').trim().toLowerCase() === code ||
+    String(d.id || '').trim().toLowerCase() === code
+  ) || null;
+}
+
 async function selectDriverToAssign(targetDriverLoginCode) {
   const bookingId = activeDispatchBookingId;
   if (!bookingId || !targetDriverLoginCode) return;
+
+  const driver = findDriverByCode(targetDriverLoginCode);
+  const driverName = driver?.name || targetDriverLoginCode;
+  const driverPlate = driver?.plate ? `（車牌：${driver.plate}）` : '';
+  const driverPhone = driver?.phone ? `\n電話：${driver.phone}` : '';
+  const driverCar = driver?.carType ? `\n車型：${driver.carType}` : '';
+
+  const confirmed = confirm(
+    `請再次確認派單：\n\n訂單編號：#${bookingId}\n指派師傅：${driverName}${driverPlate}${driverPhone}${driverCar}\n\n確定將此訂單派畀以上師傅嗎？`
+  );
+  if (!confirmed) return;
+
   closeDispatchModal();
   await adminAssignOrder(bookingId, targetDriverLoginCode);
 }
@@ -1602,6 +1817,7 @@ function logout() {
   currentUser = null;
   activeDispatchBookingId = '';
   closeDispatchModal();
+  closeDriverAdminPinModal();
   isFirstOrderLoad = true;
   knownOrderIds = new Set();
   sessionStorage.removeItem('taxi_pwa_user');
@@ -2403,8 +2619,15 @@ async function completeOrder(bookingId) {
 }
 
 document.addEventListener('keydown', function(event) {
-  if (event.key === 'Escape' && activeDispatchBookingId) {
-    closeDispatchModal();
+  if (event.key === 'Escape') {
+    const pinBackdrop = document.getElementById('driver-admin-pin-backdrop');
+    if (pinBackdrop && !pinBackdrop.classList.contains('hidden')) {
+      closeDriverAdminPinModal();
+      return;
+    }
+    if (activeDispatchBookingId) {
+      closeDispatchModal();
+    }
   }
 });
 
