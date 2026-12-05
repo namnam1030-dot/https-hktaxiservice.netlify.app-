@@ -58,6 +58,24 @@ exports.handler = async function (event) {
     return data;
   }
 
+  function isUuid(val) {
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+      String(val || '').trim()
+    );
+  }
+
+  function buildProfileFilter(idVal, loginCodeVal) {
+    const cleanId = String(idVal || '').trim();
+    const cleanCode = String(loginCodeVal || '').trim();
+    if (isUuid(cleanId)) {
+      return `id=eq.${encodeURIComponent(cleanId)}`;
+    }
+    if (cleanCode) {
+      return `login_code=ilike.${encodeURIComponent(cleanCode)}`;
+    }
+    return '';
+  }
+
   function formatFriendlyDbError(err, fallbackMsg) {
     const raw = String(err?.message || '');
     if (err?.code === '23505' || /duplicate key|unique constraint/i.test(raw)) {
@@ -69,7 +87,9 @@ exports.handler = async function (event) {
   }
 
   async function verifyAdminUser(adminId) {
-    if (!adminId) return { ok: false, status: 403, error: '只有管理員可以執行此操作' };
+    if (!adminId || !isUuid(adminId)) {
+      return { ok: false, status: 403, error: '只有管理員可以執行此操作' };
+    }
     const rows = await sbRequest(`profiles?id=eq.${encodeURIComponent(String(adminId).trim())}&limit=1`);
     const adminUser = Array.isArray(rows) ? rows[0] : null;
     if (!adminUser || adminUser.role !== 'admin' || !adminUser.is_active) {
@@ -78,7 +98,6 @@ exports.handler = async function (event) {
     return { ok: true, adminUser };
   }
 
-  // 司機管理／權限操作必須通過管理密碼或有效管理員帳號驗證
   async function authorizeAdminAction(body) {
     const providedPin = String(body?.pin || body?.adminPin || '').trim();
     if (providedPin && providedPin === driverAdminPin) {
@@ -216,13 +235,13 @@ exports.handler = async function (event) {
     // 1. 讀取訂單列表及帳號名單（GET）
     if (event.httpMethod === 'GET') {
       const params = event.queryStringParameters || {};
-      const userId = params.userId;
+      const userId = String(params.userId || '').trim();
 
-      if (!userId) {
+      if (!userId || !isUuid(userId)) {
         return {
           statusCode: 400,
           headers,
-          body: JSON.stringify({ success: false, error: '缺少 userId' })
+          body: JSON.stringify({ success: false, error: '缺少或無效嘅 userId' })
         };
       }
 
@@ -368,18 +387,15 @@ exports.handler = async function (event) {
         const targetId = String(body.targetId || body.userId || '').trim();
         const targetCode = String(body.targetLoginCode || body.loginCode || '').trim();
         const nextRole = body.role === 'admin' ? 'admin' : 'driver';
+        const filterQuery = buildProfileFilter(targetId, targetCode);
 
-        if (!targetId && !targetCode) {
+        if (!filterQuery) {
           return {
             statusCode: 400,
             headers,
             body: JSON.stringify({ success: false, error: '缺少目標帳號 ID 或登入編號' })
           };
         }
-
-        const filterQuery = targetId
-          ? `id=eq.${encodeURIComponent(targetId)}`
-          : `login_code=ilike.${encodeURIComponent(targetCode)}`;
 
         const updated = await sbRequest(`profiles?${filterQuery}`, {
           method: 'PATCH',
@@ -422,8 +438,9 @@ exports.handler = async function (event) {
 
         const targetId = String(body.targetId || body.userId || '').trim();
         const targetCode = String(body.targetLoginCode || body.loginCode || '').trim();
+        const filterQuery = buildProfileFilter(targetId, targetCode);
 
-        if (!targetId && !targetCode) {
+        if (!filterQuery) {
           return {
             statusCode: 400,
             headers,
@@ -444,10 +461,6 @@ exports.handler = async function (event) {
             body: JSON.stringify({ success: false, error: '缺少要更新嘅權限狀態' })
           };
         }
-
-        const filterQuery = targetId
-          ? `id=eq.${encodeURIComponent(targetId)}`
-          : `login_code=ilike.${encodeURIComponent(targetCode)}`;
 
         const updated = await sbRequest(`profiles?${filterQuery}`, {
           method: 'PATCH',
@@ -486,7 +499,7 @@ exports.handler = async function (event) {
         }
 
         const d = body.driver || {};
-        const loginCode = String(d.loginCode || d.login_code || d.id || '').trim();
+        const loginCode = String(d.loginCode || d.login_code || '').trim();
         const name = String(d.name || d.display_name || '').trim();
         const phone = String(d.phone || '').replace(/[^\d]/g, '').replace(/^852(?=\d{8}$)/, '');
         const plate = String(d.plate || d.plate_no || '').trim().toUpperCase();
@@ -500,8 +513,8 @@ exports.handler = async function (event) {
           : (typeof d.is_approved === 'boolean' ? d.is_approved : true);
 
         if (action === 'delete_driver') {
-          const targetId = String(d.id || '').trim();
-          if (!targetId && !loginCode) {
+          const filterQuery = buildProfileFilter(d.id, loginCode);
+          if (!filterQuery) {
             return {
               statusCode: 400,
               headers,
@@ -509,15 +522,9 @@ exports.handler = async function (event) {
             };
           }
 
-          if (targetId) {
-            await sbRequest(`profiles?id=eq.${encodeURIComponent(targetId)}`, {
-              method: 'DELETE'
-            });
-          } else {
-            await sbRequest(`profiles?login_code=ilike.${encodeURIComponent(loginCode)}`, {
-              method: 'DELETE'
-            });
-          }
+          await sbRequest(`profiles?${filterQuery}`, {
+            method: 'DELETE'
+          });
           const drivers = await fetchDriversList().catch(() => []);
           return {
             statusCode: 200,
@@ -547,6 +554,10 @@ exports.handler = async function (event) {
               is_active: isActive,
               is_approved: isApproved
             };
+            if (isUuid(d.id)) {
+              insertPayload.id = String(d.id).trim();
+            }
+
             const created = await sbRequest('profiles', {
               method: 'POST',
               body: JSON.stringify(insertPayload)
@@ -563,9 +574,14 @@ exports.handler = async function (event) {
             };
           }
 
-          const filterQuery = d.id
-            ? `id=eq.${encodeURIComponent(String(d.id).trim())}`
-            : `login_code=ilike.${encodeURIComponent(loginCode)}`;
+          const filterQuery = buildProfileFilter(d.id, loginCode);
+          if (!filterQuery) {
+            return {
+              statusCode: 400,
+              headers,
+              body: JSON.stringify({ success: false, error: '缺少要更新嘅司機 ID 或登入編號' })
+            };
+          }
 
           const updatePayload = {
             login_code: loginCode,
@@ -574,6 +590,7 @@ exports.handler = async function (event) {
             plate_no: plate,
             car_type: carType,
             note,
+            role: d.role === 'admin' ? 'admin' : 'driver',
             is_active: isActive,
             is_approved: isApproved
           };
@@ -607,11 +624,11 @@ exports.handler = async function (event) {
       // 司機搶單（原子條件更新防撞單）
       if (action === 'claim') {
         const { bookingId, driverId } = body;
-        if (!bookingId || !driverId) {
+        if (!bookingId || !driverId || !isUuid(driverId)) {
           return {
             statusCode: 400,
             headers,
-            body: JSON.stringify({ success: false, error: '缺少訂單或司機資料' })
+            body: JSON.stringify({ success: false, error: '缺少或無效嘅訂單或司機資料' })
           };
         }
 
@@ -661,13 +678,13 @@ exports.handler = async function (event) {
 
       // 完成行程（接單司機或管理員均可執行）
       if (action === 'complete') {
-        const actorId = body.driverId || body.adminId;
+        const actorId = String(body.driverId || body.adminId || '').trim();
         const { bookingId } = body;
-        if (!actorId || !bookingId) {
+        if (!actorId || !bookingId || !isUuid(actorId)) {
           return {
             statusCode: 400,
             headers,
-            body: JSON.stringify({ success: false, error: '缺少操作人或訂單參數' })
+            body: JSON.stringify({ success: false, error: '缺少或無效嘅操作人或訂單參數' })
           };
         }
 
