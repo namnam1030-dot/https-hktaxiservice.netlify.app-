@@ -1039,15 +1039,10 @@ const CLASSIC_RINGTONE_FILES = {
   classic_3: 'icq.mp3'
 };
 
-const DEFAULT_DISPATCH_DRIVERS = [
-  { id: 'driver1', loginCode: 'driver1', name: '張師傅', plate: 'AB 1234', phone: '91111234', carType: '混能', isActive: true, isApproved: true },
-  { id: 'driver2', loginCode: 'driver2', name: '黃師傅', plate: 'CD 5678', phone: '92225678', carType: '六座', isActive: true, isApproved: true }
-];
-
 let currentUser = null;
 let currentTab = 'open';
 let orders = [];
-let availableDrivers = [...DEFAULT_DISPATCH_DRIVERS];
+let availableDrivers = [];
 let activeDispatchBookingId = '';
 let pollTimer = null;
 let isVerifyingDriverAdminPin = false;
@@ -1263,66 +1258,59 @@ function saveLocalDriversToStorage(list) {
   } catch (e) {}
 }
 
+function normalizeDriverEntry(item) {
+  if (!item || typeof item !== 'object') return null;
+  if (item.isActive === false || item.is_active === false || item.active === false) return null;
+  if (item.isApproved === false || item.is_approved === false || item.approved === false) return null;
+
+  const code = String(item.loginCode || item.login_code || item.id || '').trim();
+  const name = String(item.name || item.display_name || item.driverName || item.driver_name || '').trim();
+  if (!code && !name) return null;
+
+  const key = code || name;
+  return {
+    id: String(item.id || key),
+    loginCode: code || key,
+    name: name || key,
+    plate: String(item.plate || item.plate_no || item.carPlate || item.car_plate || '').trim(),
+    phone: String(item.phone || item.driverPhone || item.driver_phone || '').trim(),
+    carType: String(item.carType || item.car_type || '').trim(),
+    role: String(item.role || 'driver').trim(),
+    isActive: true,
+    isApproved: true
+  };
+}
+
+function dedupeDrivers(list) {
+  const uniqueDrivers = [];
+  const seen = new Set();
+
+  (Array.isArray(list) ? list : []).forEach(raw => {
+    const entry = normalizeDriverEntry(raw);
+    if (!entry) return;
+    const dedupeKey = `${entry.id.toLowerCase()}|${entry.loginCode.toLowerCase()}|${entry.name.toLowerCase()}`;
+    if (seen.has(dedupeKey)) return;
+    seen.add(dedupeKey);
+    uniqueDrivers.push(entry);
+  });
+
+  return uniqueDrivers;
+}
+
 function syncAvailableDriversFromData(data) {
-  const merged = new Map();
-
-  function upsertDriverItem(item, source = 'backend') {
-    if (!item || typeof item !== 'object') return;
-    if (item.isActive === false || item.is_active === false || item.active === false) return;
-    if (item.isApproved === false || item.is_approved === false || item.approved === false) return;
-
-    const code = String(item.loginCode || item.login_code || item.id || '').trim();
-    const name = String(item.name || item.display_name || item.driverName || item.driver_name || '').trim();
-    if (!code && !name) return;
-
-    const key = code || name;
-    const prev = merged.get(key) || {};
-    const record = {
-      id: String(item.id || prev.id || key),
-      loginCode: code || prev.loginCode || key,
-      name: name || prev.name || key,
-      plate: String(item.plate || item.plate_no || item.carPlate || item.car_plate || prev.plate || '').trim(),
-      phone: String(item.phone || item.driverPhone || item.driver_phone || prev.phone || '').trim(),
-      carType: String(item.carType || item.car_type || prev.carType || '').trim(),
-      role: String(item.role || prev.role || 'driver').trim(),
-      isActive: true,
-      isApproved: true
-    };
-    merged.set(key, record);
-    if (source === 'backend' && code.toLowerCase() !== key.toLowerCase()) {
-      merged.set(code.toLowerCase(), record);
-    }
-  }
-
-  DEFAULT_DISPATCH_DRIVERS.forEach(d => upsertDriverItem(d, 'default'));
-  readLocalDriversFromStorage().forEach(d => upsertDriverItem(d, 'local'));
-
-  const extraLists = [
+  const backendLists = [
     data?.drivers,
     data?.dispatchers,
     data?.users
-  ];
+  ].filter(Array.isArray);
 
-  let hasBackendDrivers = false;
-  extraLists.forEach(list => {
-    if (!Array.isArray(list)) return;
-    hasBackendDrivers = true;
-    list.forEach(d => upsertDriverItem(d, 'backend'));
-  });
-
-  const uniqueDrivers = [];
-  const seenIds = new Set();
-  for (const item of merged.values()) {
-    const uniqKey = `${String(item.id).toLowerCase()}|${String(item.loginCode).toLowerCase()}|${String(item.name).toLowerCase()}`;
-    if (seenIds.has(uniqKey)) continue;
-    seenIds.add(uniqKey);
-    uniqueDrivers.push(item);
-  }
-
-  availableDrivers = uniqueDrivers;
-
-  if (hasBackendDrivers && uniqueDrivers.length > 0) {
-    saveLocalDriversToStorage(uniqueDrivers);
+  if (backendLists.length > 0) {
+    const combinedBackend = backendLists.flat();
+    const cleanedBackendDrivers = dedupeDrivers(combinedBackend);
+    availableDrivers = cleanedBackendDrivers;
+    saveLocalDriversToStorage(cleanedBackendDrivers);
+  } else {
+    availableDrivers = dedupeDrivers(readLocalDriversFromStorage());
   }
 
   if (activeDispatchBookingId) {
@@ -1427,8 +1415,11 @@ function renderDispatchDriverOptions() {
   const filtered = availableDrivers.filter(d => matchesDriverQuery(d, query));
 
   if (filtered.length === 0) {
+    const emptyText = query
+      ? `找不到符合「${escapeDriverHtml(query)}」嘅師傅`
+      : '暫時未有可用師傅，請先喺司機管理新增或啟用司機';
     listEl.innerHTML = `<div class="empty-state" style="padding:24px 12px;">
-      找不到符合「${escapeDriverHtml(query)}」嘅師傅
+      ${emptyText}
     </div>`;
     return;
   }
