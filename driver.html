@@ -344,45 +344,6 @@
     margin-top: 6px;
   }
 
-  /* 測試帳號快捷切換列 */
-  .demo-accounts {
-    margin-top: 22px;
-    padding-top: 18px;
-    border-top: 1.5px dashed var(--border-color);
-  }
-  .demo-accounts-title {
-    font-weight: 700;
-    color: var(--text-muted);
-    margin-bottom: 12px;
-  }
-  .demo-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 10px;
-  }
-  .demo-btn {
-    background: var(--sub-bg);
-    border: 1.5px solid var(--border-color);
-    color: var(--text-main);
-    padding: 12px 10px;
-    border-radius: 12px;
-    font-weight: 800;
-    cursor: pointer;
-    text-align: center;
-    line-height: 1.35;
-  }
-  .demo-btn:hover { border-color: #0284C7; }
-  .demo-btn.admin {
-    border-color: var(--blue);
-    color: var(--blue);
-  }
-  .demo-sub {
-    display: block;
-    font-weight: 600;
-    opacity: 0.85;
-    margin-top: 3px;
-  }
-
   /* 狀態統計列 (管理員專用) */
   .admin-stats {
     display: grid;
@@ -954,29 +915,6 @@
         >
       </div>
       <button type="button" class="btn-primary" onclick="handleManualLogin()">登入系統</button>
-
-      <!-- 快速切換測試帳號 -->
-      <div class="demo-accounts">
-        <div class="demo-accounts-title">⚡ 快速測試（一鍵切換身份）：</div>
-        <div class="demo-grid">
-          <button type="button" class="demo-btn admin" onclick="quickLogin('admin1')">
-            👑 管理員 A (陳生)
-            <span class="demo-sub">可接單 + 睇全單 + 接單司機</span>
-          </button>
-          <button type="button" class="demo-btn admin" onclick="quickLogin('admin2')">
-            👑 管理員 B (李小姐)
-            <span class="demo-sub">可接單 + 睇全單 + 派單調度</span>
-          </button>
-          <button type="button" class="demo-btn" onclick="quickLogin('driver1')">
-            🚕 司機 1 (張師傅)
-            <span class="demo-sub">車牌 AB 1234 · 混能</span>
-          </button>
-          <button type="button" class="demo-btn" onclick="quickLogin('driver2')">
-            🚐 司機 2 (黃師傅)
-            <span class="demo-sub">車牌 CD 5678 · 六座</span>
-          </button>
-        </div>
-      </div>
     </section>
 
     <!-- 2. 主工作台（登入後顯示） -->
@@ -1813,7 +1751,7 @@ function loadState() {
   }
 }
 
-async function quickLogin(code) {
+async function loginByCode(code) {
   try {
     const res = await fetch(DISPATCH_API_URL, {
       method: 'POST',
@@ -1842,7 +1780,7 @@ function handleManualLogin() {
     alert('請輸入登入編號或電話');
     return;
   }
-  quickLogin(input);
+  loginByCode(input);
 }
 
 function logout() {
