@@ -112,7 +112,7 @@
     transition: background-color 0.2s ease, color 0.2s ease;
   }
 
-  /* 頂部導航欄（特大字體下亦保持完整不裁切） */
+  /* 頂部導航欄 */
   .topbar {
     position: sticky;
     top: 0;
@@ -176,18 +176,18 @@
     background: rgba(0,0,0,0.12);
   }
 
-  /* 當字體調到特大 (140%) 時，頂部列以 15px 基準控制高度與間距，防止徽章被切或推擠 */
-  html[data-font-scale="140%"] .topbar,
-  html[data-font-scale="140%"] .topbar *,
-  html[data-font-scale="140%"] .settings-drawer,
-  html[data-font-scale="140%"] .settings-drawer * {
-    font-size: 15px;
+  /* 頂部導航欄與系統設定面板統一以「較大」(126%) 尺寸顯示，避免特大時徽章被切或擠壓 */
+  html .topbar,
+  html .topbar *,
+  html .settings-drawer,
+  html .settings-drawer * {
+    font-size: calc(16px * 1.26);
   }
-  html[data-font-scale="140%"] .role-badge {
-    padding: 2px 7px;
+  html .role-badge {
+    padding: 2px 8px;
   }
-  html[data-font-scale="140%"] .btn-top-action {
-    padding: 5px 7px;
+  html .btn-top-action {
+    padding: 5px 8px;
     border-width: 1.5px;
   }
 
