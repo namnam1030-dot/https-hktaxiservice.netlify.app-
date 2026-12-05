@@ -1,0 +1,946 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+<meta charset="UTF-8">
+<meta name="color-scheme" content="dark light">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#FFF200">
+<link rel="apple-touch-icon" href="icon.jpeg">
+<title>司機資料管理 | 24小時網約的士</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+
+<!-- 搶先套用主題色與字體大小，避免閃屏 -->
+<script>
+(function() {
+  var isLight = false;
+  try {
+    var saved = localStorage.getItem('taxiTheme');
+    var override = localStorage.getItem('taxiThemeUserOverride') === '1';
+    if (override && (saved === 'light' || saved === 'dark')) {
+      isLight = saved === 'light';
+    } else {
+      isLight = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches;
+    }
+  } catch (e) {}
+
+  var fontScale = '112%';
+  try {
+    var savedScale = localStorage.getItem('taxi_driver_font_scale');
+    if (savedScale && ['100%', '112%', '126%', '140%'].indexOf(savedScale) !== -1) {
+      fontScale = savedScale;
+    }
+  } catch (e) {}
+
+  var root = document.documentElement;
+  root.classList.toggle('light-theme', isLight);
+  root.style.fontSize = fontScale;
+  root.setAttribute('data-font-scale', fontScale);
+  root.style.backgroundColor = isLight ? '#F8FAFC' : '#0B0B0B';
+  root.style.color = isLight ? '#111827' : '#FFFFFF';
+  root.style.colorScheme = isLight ? 'light' : 'dark';
+  root.setAttribute('data-theme', isLight ? 'light' : 'dark');
+})();
+</script>
+
+<style>
+  :root {
+    --brand-yellow: #FFF200;
+    --brand-yellow-soft: rgba(255, 242, 0, 0.18);
+    --bg-dark: #0B0B0B;
+    --card-bg: #171717;
+    --sub-bg: #0F0F0F;
+    --border-color: #2E2E2E;
+    --text-main: #FFFFFF;
+    --text-secondary: #E5E7EB;
+    --text-muted: #9CA3AF;
+    --green: #10B981;
+    --red: #EF4444;
+    --blue: #0284C7;
+    --fare-color: #FFF200;
+  }
+
+  html.light-theme,
+  html[data-theme="light"] {
+    --brand-yellow: #FFF200;
+    --brand-yellow-soft: rgba(255, 242, 0, 0.45);
+    --bg-dark: #F3F4F6;
+    --card-bg: #FFFFFF;
+    --sub-bg: #F9FAFB;
+    --border-color: #D1D5DB;
+    --text-main: #111827;
+    --text-secondary: #1F2937;
+    --text-muted: #4B5563;
+    --green: #059669;
+    --red: #DC2626;
+    --blue: #0284C7;
+    --fare-color: #B45309;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body,
+  button,
+  input,
+  select,
+  textarea,
+  label,
+  span,
+  div,
+  p,
+  a,
+  h1,
+  h2,
+  h3,
+  strong {
+    font-size: 1rem;
+  }
+
+  body {
+    background-color: var(--bg-dark);
+    color: var(--text-main);
+    font-family: 'PingFang HK', 'Microsoft JhengHei', -apple-system, sans-serif;
+    line-height: 1.5;
+    padding-bottom: 92px;
+    transition: background-color 0.2s ease, color 0.2s ease;
+  }
+
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    background: var(--brand-yellow);
+    color: #000000;
+    padding: 10px 12px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.25);
+  }
+  .topbar-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .topbar-title {
+    font-weight: 900;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: #000000;
+    white-space: nowrap;
+  }
+  .topbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+  .btn-top-action {
+    background: var(--brand-yellow);
+    border: 2px solid #000000;
+    color: #000000;
+    font-weight: 900;
+    padding: 5px 8px;
+    border-radius: 9px;
+    cursor: pointer;
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+    line-height: 1.2;
+  }
+  .btn-top-action:hover {
+    background: rgba(0,0,0,0.12);
+  }
+
+  html[data-font-scale="140%"] .topbar,
+  html[data-font-scale="140%"] .topbar * {
+    font-size: 15px;
+  }
+
+  .container {
+    max-width: 760px;
+    margin: 0 auto;
+    padding: 16px;
+  }
+
+  .toolbar-card {
+    background: var(--card-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 16px;
+    padding: 14px;
+    margin-bottom: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .toolbar-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .stats-strip {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+  }
+  .mini-stat {
+    background: var(--sub-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    padding: 10px 8px;
+    text-align: center;
+  }
+  .mini-stat-num {
+    font-weight: 900;
+    color: var(--fare-color);
+  }
+  .mini-stat-label {
+    color: var(--text-muted);
+    font-weight: 700;
+  }
+
+  .search-row {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .search-wrap {
+    position: relative;
+    flex: 1;
+    min-width: 200px;
+    display: flex;
+    align-items: center;
+  }
+  .search-icon {
+    position: absolute;
+    left: 12px;
+    color: var(--text-muted);
+    pointer-events: none;
+  }
+  .search-input {
+    width: 100%;
+    background: var(--sub-bg);
+    color: var(--text-main);
+    border: 1.5px solid var(--border-color);
+    border-radius: 11px;
+    padding: 9px 12px 9px 36px;
+    font-weight: 700;
+  }
+  .search-input:focus {
+    outline: none;
+    border-color: var(--blue);
+  }
+  .filter-select {
+    background: var(--sub-bg);
+    color: var(--text-main);
+    border: 1.5px solid var(--border-color);
+    border-radius: 11px;
+    padding: 9px 12px;
+    font-weight: 800;
+  }
+
+  .btn-primary {
+    background: var(--brand-yellow);
+    color: #000000;
+    border: 2px solid #000000;
+    padding: 9px 14px;
+    border-radius: 11px;
+    font-weight: 900;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .btn-secondary {
+    background: var(--sub-bg);
+    color: var(--text-main);
+    border: 1.5px solid var(--border-color);
+    padding: 8px 12px;
+    border-radius: 10px;
+    font-weight: 800;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .btn-danger {
+    background: rgba(220, 38, 38, 0.12);
+    color: var(--red);
+    border: 1.5px solid var(--red);
+    padding: 8px 12px;
+    border-radius: 10px;
+    font-weight: 800;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .driver-card {
+    background: var(--card-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 16px;
+    padding: 15px;
+    margin-bottom: 12px;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.08);
+  }
+  .driver-card-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding-bottom: 10px;
+    margin-bottom: 10px;
+    border-bottom: 1px solid var(--border-color);
+  }
+  .driver-name-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .driver-name {
+    font-weight: 900;
+    color: var(--fare-color);
+  }
+  .status-badge {
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-weight: 800;
+    white-space: nowrap;
+  }
+  .status-active {
+    background: rgba(16, 185, 129, 0.16);
+    color: var(--green);
+    border: 1px solid var(--green);
+  }
+  .status-busy {
+    background: var(--brand-yellow-soft);
+    color: var(--fare-color);
+    border: 1px solid #EAB308;
+  }
+  .status-off {
+    background: rgba(156, 163, 175, 0.2);
+    color: var(--text-muted);
+    border: 1px solid var(--border-color);
+  }
+
+  .driver-meta-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .driver-meta-cell {
+    background: var(--sub-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+    padding: 8px 11px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+  }
+  .meta-key {
+    color: var(--text-muted);
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .meta-val {
+    font-weight: 800;
+    text-align: right;
+    word-break: break-word;
+  }
+  .driver-note-box {
+    background: var(--sub-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+    padding: 8px 11px;
+    margin-bottom: 12px;
+    color: var(--text-secondary);
+  }
+  .driver-actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  /* 新增/編輯司機彈窗 */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 9995;
+    background: rgba(0, 0, 0, 0.65);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  }
+  .modal-card {
+    width: min(94vw, 460px);
+    max-height: 88vh;
+    overflow-y: auto;
+    background: var(--card-bg);
+    color: var(--text-main);
+    border: 1.5px solid var(--border-color);
+    border-radius: 18px;
+    padding: 18px;
+    box-shadow: 0 18px 42px rgba(0,0,0,0.45);
+  }
+  .modal-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding-bottom: 10px;
+    margin-bottom: 14px;
+    border-bottom: 1px solid var(--border-color);
+    font-weight: 900;
+  }
+  .form-group {
+    margin-bottom: 12px;
+  }
+  .form-group label {
+    display: block;
+    font-weight: 800;
+    color: var(--text-secondary);
+    margin-bottom: 5px;
+  }
+  .form-input,
+  .form-select,
+  .form-textarea {
+    width: 100%;
+    background: var(--sub-bg);
+    color: var(--text-main);
+    border: 1.5px solid var(--border-color);
+    border-radius: 11px;
+    padding: 10px 12px;
+    font-weight: 700;
+  }
+  .form-input:focus,
+  .form-select:focus,
+  .form-textarea:focus {
+    outline: none;
+    border-color: var(--blue);
+  }
+  .modal-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 14px;
+  }
+
+  .status-banner {
+    background: var(--card-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    padding: 9px 12px;
+    margin-bottom: 12px;
+    color: var(--text-muted);
+  }
+  .empty-state {
+    text-align: center;
+    padding: 40px 16px;
+    color: var(--text-muted);
+  }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="topbar-title">
+        <i class="fa-solid fa-users-gear"></i>
+        <span>司機資料管理</span>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <a href="driver.html" class="btn-top-action">
+        <i class="fa-solid fa-taxi"></i>
+        <span>接單中心</span>
+      </a>
+      <button type="button" class="btn-top-action" onclick="toggleTheme()">
+        <i class="fa-solid fa-circle-half-stroke"></i>
+        <span id="top-theme-label">主題</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="container">
+
+    <div id="sync-banner" class="status-banner">
+      已載入司機名冊；新增或修改會即時儲存並供派單選單使用。
+    </div>
+
+    <section class="toolbar-card">
+      <div class="toolbar-top">
+        <button type="button" class="btn-primary" onclick="openDriverModal()">
+          <i class="fa-solid fa-user-plus"></i>
+          <span>新增司機</span>
+        </button>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button type="button" class="btn-secondary" onclick="exportDriversJson()">
+            <i class="fa-solid fa-download"></i>
+            <span>匯出</span>
+          </button>
+          <button type="button" class="btn-secondary" onclick="triggerImportDriversJson()">
+            <i class="fa-solid fa-upload"></i>
+            <span>匯入</span>
+          </button>
+          <input type="file" id="import-json-file" accept=".json,application/json" class="hidden" onchange="handleImportDriversJson(event)">
+        </div>
+      </div>
+
+      <div class="stats-strip">
+        <div class="mini-stat">
+          <div class="mini-stat-num" id="stat-all">0</div>
+          <div class="mini-stat-label">總司機數</div>
+        </div>
+        <div class="mini-stat">
+          <div class="mini-stat-num" id="stat-active" style="color:var(--green);">0</div>
+          <div class="mini-stat-label">在線候命</div>
+        </div>
+        <div class="mini-stat">
+          <div class="mini-stat-num" id="stat-off" style="color:var(--blue);">0</div>
+          <div class="mini-stat-label">忙碌／休息</div>
+        </div>
+      </div>
+
+      <div class="search-row">
+        <div class="search-wrap">
+          <i class="fa-solid fa-magnifying-glass search-icon"></i>
+          <input
+            type="text"
+            id="driver-search-input"
+            class="search-input"
+            placeholder="搜尋姓名、電話尾 4 位、車牌或車型..."
+            oninput="renderDrivers()"
+          >
+        </div>
+        <select id="driver-status-filter" class="filter-select" onchange="renderDrivers()">
+          <option value="all">全部狀態</option>
+          <option value="active">在線候命</option>
+          <option value="busy">忙碌中</option>
+          <option value="off">休息中</option>
+        </select>
+      </div>
+    </section>
+
+    <section id="drivers-list"></section>
+
+  </main>
+
+  <!-- 新增／編輯司機彈窗 -->
+  <div id="driver-modal-backdrop" class="modal-backdrop hidden" onclick="handleBackdropClick(event)">
+    <div class="modal-card" onclick="event.stopPropagation()">
+      <div class="modal-header">
+        <span id="driver-modal-title">新增司機</span>
+        <button type="button" class="btn-secondary" onclick="closeDriverModal()" style="padding:4px 10px;">關閉</button>
+      </div>
+
+      <form id="driver-form" onsubmit="handleSaveDriver(event)">
+        <input type="hidden" id="driver-edit-index" value="-1">
+
+        <div class="form-group">
+          <label for="driver-name">司機姓名 *</label>
+          <input type="text" id="driver-name" class="form-input" placeholder="例如：陳師傅" required>
+        </div>
+
+        <div class="form-group">
+          <label for="driver-login-code">登入編號 / 帳號 *</label>
+          <input type="text" id="driver-login-code" class="form-input" placeholder="例如：driver3" required>
+        </div>
+
+        <div class="form-group">
+          <label for="driver-phone">聯絡電話（香港 8 位數字）*</label>
+          <input type="tel" id="driver-phone" class="form-input" placeholder="例如：91234567" required>
+        </div>
+
+        <div class="form-group">
+          <label for="driver-plate">車牌號碼</label>
+          <input type="text" id="driver-plate" class="form-input" placeholder="例如：EF 9012">
+        </div>
+
+        <div class="form-group">
+          <label for="driver-car-type">車型</label>
+          <select id="driver-car-type" class="form-select">
+            <option value="混能">混能</option>
+            <option value="六座">六座</option>
+            <option value="市區的士">市區的士</option>
+            <option value="新界的士">新界的士</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label for="driver-status">目前狀態</label>
+          <select id="driver-status" class="form-select">
+            <option value="active">在線候命</option>
+            <option value="busy">忙碌中</option>
+            <option value="off">休息中</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label for="driver-note">備註（更期／區域／收費備註）</label>
+          <textarea id="driver-note" class="form-textarea" rows="2" placeholder="例如：早更為主、熟悉機場及口岸線"></textarea>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn-secondary" onclick="closeDriverModal()">取消</button>
+          <button type="submit" class="btn-primary">儲存資料</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+<script>
+const DISPATCH_API_URL = '/.netlify/functions/dispatch';
+const DRIVERS_STORAGE_KEY = 'taxi_dispatch_drivers_v1';
+
+const INITIAL_DRIVERS = [
+  {
+    id: 'driver1',
+    loginCode: 'driver1',
+    name: '張師傅',
+    phone: '91111234',
+    plate: 'AB 1234',
+    carType: '混能',
+    status: 'active',
+    note: '早更主力'
+  },
+  {
+    id: 'driver2',
+    loginCode: 'driver2',
+    name: '黃師傅',
+    phone: '92225678',
+    plate: 'CD 5678',
+    carType: '六座',
+    status: 'active',
+    note: '可載多人及大件行李'
+  }
+];
+
+let drivers = [];
+
+function cleanPhone(raw) {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (digits.length > 8 && digits.startsWith('852')) {
+    return digits.slice(3);
+  }
+  return digits;
+}
+
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function loadDrivers() {
+  try {
+    const raw = localStorage.getItem(DRIVERS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        drivers = parsed;
+        return;
+      }
+    }
+  } catch (e) {}
+  drivers = INITIAL_DRIVERS.map(d => ({ ...d }));
+  saveDriversLocal();
+}
+
+function saveDriversLocal() {
+  try {
+    localStorage.setItem(DRIVERS_STORAGE_KEY, JSON.stringify(drivers));
+  } catch (e) {}
+}
+
+async function syncDriverToBackend(action, payload) {
+  const banner = document.getElementById('sync-banner');
+  try {
+    const res = await fetch(DISPATCH_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action,
+        driver: payload
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.success) {
+      if (banner) banner.textContent = '已儲存至本地並同步至調度後端。';
+      return;
+    }
+  } catch (e) {}
+  if (banner) {
+    banner.textContent = '已儲存至本機瀏覽器（若後端未設司機寫入端點，本頁與派單選單仍會即時使用此名單）。';
+  }
+}
+
+function getStatusMeta(status) {
+  if (status === 'busy') return { text: '忙碌中', cls: 'status-busy' };
+  if (status === 'off') return { text: '休息中', cls: 'status-off' };
+  return { text: '在線候命', cls: 'status-active' };
+}
+
+function renderDrivers() {
+  const searchEl = document.getElementById('driver-search-input');
+  const filterEl = document.getElementById('driver-status-filter');
+  const query = (searchEl ? searchEl.value : '').trim();
+  const qLower = query.toLowerCase();
+  const qDigits = query.replace(/\D/g, '');
+  const statusFilter = filterEl ? filterEl.value : 'all';
+
+  document.getElementById('stat-all').textContent = drivers.length;
+  document.getElementById('stat-active').textContent = drivers.filter(d => (d.status || 'active') === 'active').length;
+  document.getElementById('stat-off').textContent = drivers.filter(d => (d.status || 'active') !== 'active').length;
+
+  const filtered = drivers.filter(d => {
+    const st = d.status || 'active';
+    if (statusFilter !== 'all' && st !== statusFilter) return false;
+    if (!query) return true;
+
+    const digits = cleanPhone(d.phone);
+    const last4 = digits.slice(-4);
+    if (qDigits && (last4.includes(qDigits) || digits.includes(qDigits))) {
+      return true;
+    }
+    const hay = [d.name, d.phone, d.plate, d.carType, d.loginCode, d.note]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    return hay.includes(qLower);
+  });
+
+  const listEl = document.getElementById('drivers-list');
+  if (filtered.length === 0) {
+    listEl.innerHTML = `<div class="empty-state">暫時未有符合條件嘅司機資料</div>`;
+    return;
+  }
+
+  listEl.innerHTML = filtered.map(d => {
+    const realIndex = drivers.indexOf(d);
+    const phoneDigits = cleanPhone(d.phone);
+    const last4 = phoneDigits ? phoneDigits.slice(-4) : '-';
+    const stMeta = getStatusMeta(d.status || 'active');
+
+    return `
+      <article class="driver-card">
+        <div class="driver-card-top">
+          <div class="driver-name-group">
+            <span class="driver-name"><i class="fa-solid fa-id-card"></i> ${escapeHtml(d.name)}</span>
+            <span class="status-badge ${stMeta.cls}">${stMeta.text}</span>
+          </div>
+          <span style="color:var(--text-muted); font-weight:700;">帳號：${escapeHtml(d.loginCode || '-')}</span>
+        </div>
+
+        <div class="driver-meta-grid">
+          <div class="driver-meta-cell">
+            <span class="meta-key">電話</span>
+            <span class="meta-val">${escapeHtml(phoneDigits || '-')}</span>
+          </div>
+          <div class="driver-meta-cell">
+            <span class="meta-key">尾 4 位</span>
+            <span class="meta-val" style="color:var(--fare-color);">${escapeHtml(last4)}</span>
+          </div>
+          <div class="driver-meta-cell">
+            <span class="meta-key">車牌</span>
+            <span class="meta-val">${escapeHtml(d.plate || '-')}</span>
+          </div>
+          <div class="driver-meta-cell">
+            <span class="meta-key">車型</span>
+            <span class="meta-val">${escapeHtml(d.carType || '-')}</span>
+          </div>
+        </div>
+
+        ${d.note ? `<div class="driver-note-box">備註：${escapeHtml(d.note)}</div>` : ''}
+
+        <div class="driver-actions">
+          ${phoneDigits ? `<a href="tel:+852${escapeHtml(phoneDigits)}" class="btn-secondary" style="text-decoration:none;"><i class="fa-solid fa-phone"></i> 致電</a>` : ''}
+          <button type="button" class="btn-secondary" onclick="openDriverModal(${realIndex})">
+            <i class="fa-solid fa-pen"></i> 編輯
+          </button>
+          <button type="button" class="btn-danger" onclick="deleteDriver(${realIndex})">
+            <i class="fa-solid fa-trash"></i> 刪除
+          </button>
+        </div>
+      </article>
+    `;
+  }).join('');
+}
+
+function openDriverModal(index = -1) {
+  const backdrop = document.getElementById('driver-modal-backdrop');
+  const titleEl = document.getElementById('driver-modal-title');
+  const idxEl = document.getElementById('driver-edit-index');
+
+  if (index >= 0 && drivers[index]) {
+    const d = drivers[index];
+    titleEl.textContent = '編輯司機資料';
+    idxEl.value = String(index);
+    document.getElementById('driver-name').value = d.name || '';
+    document.getElementById('driver-login-code').value = d.loginCode || d.id || '';
+    document.getElementById('driver-phone').value = cleanPhone(d.phone) || '';
+    document.getElementById('driver-plate').value = d.plate || '';
+    document.getElementById('driver-car-type').value = d.carType || '混能';
+    document.getElementById('driver-status').value = d.status || 'active';
+    document.getElementById('driver-note').value = d.note || '';
+  } else {
+    titleEl.textContent = '新增司機';
+    idxEl.value = '-1';
+    document.getElementById('driver-form').reset();
+    document.getElementById('driver-car-type').value = '混能';
+    document.getElementById('driver-status').value = 'active';
+  }
+
+  backdrop.classList.remove('hidden');
+}
+
+function closeDriverModal() {
+  document.getElementById('driver-modal-backdrop').classList.add('hidden');
+}
+
+function handleBackdropClick(e) {
+  if (e.target && e.target.id === 'driver-modal-backdrop') {
+    closeDriverModal();
+  }
+}
+
+async function handleSaveDriver(e) {
+  e.preventDefault();
+  const idx = Number(document.getElementById('driver-edit-index').value);
+  const name = document.getElementById('driver-name').value.trim();
+  const loginCode = document.getElementById('driver-login-code').value.trim();
+  const phone = cleanPhone(document.getElementById('driver-phone').value.trim());
+  const plate = document.getElementById('driver-plate').value.trim().toUpperCase();
+  const carType = document.getElementById('driver-car-type').value;
+  const status = document.getElementById('driver-status').value;
+  const note = document.getElementById('driver-note').value.trim();
+
+  if (!name || !loginCode || !phone) {
+    alert('請填寫司機姓名、登入編號及聯絡電話');
+    return;
+  }
+
+  const record = {
+    id: idx >= 0 && drivers[idx]?.id ? drivers[idx].id : loginCode,
+    loginCode,
+    name,
+    phone,
+    plate,
+    carType,
+    status,
+    note
+  };
+
+  if (idx >= 0 && drivers[idx]) {
+    drivers[idx] = record;
+  } else {
+    drivers.push(record);
+  }
+
+  saveDriversLocal();
+  renderDrivers();
+  closeDriverModal();
+  await syncDriverToBackend(idx >= 0 ? 'update_driver' : 'create_driver', record);
+}
+
+async function deleteDriver(index) {
+  const target = drivers[index];
+  if (!target) return;
+  if (!confirm(`確定要刪除司機「${target.name}」嘅資料嗎？`)) return;
+
+  drivers.splice(index, 1);
+  saveDriversLocal();
+  renderDrivers();
+  await syncDriverToBackend('delete_driver', target);
+}
+
+function exportDriversJson() {
+  const blob = new Blob([JSON.stringify(drivers, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'drivers-list.json';
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function triggerImportDriversJson() {
+  document.getElementById('import-json-file').click();
+}
+
+function handleImportDriversJson(e) {
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = function() {
+    try {
+      const parsed = JSON.parse(String(reader.result || '[]'));
+      if (!Array.isArray(parsed)) {
+        alert('JSON 格式需為司機陣列');
+        return;
+      }
+      drivers = parsed.map((item, i) => ({
+        id: String(item.id || item.loginCode || `driver_${i + 1}`),
+        loginCode: String(item.loginCode || item.id || `driver_${i + 1}`),
+        name: String(item.name || '').trim(),
+        phone: cleanPhone(item.phone),
+        plate: String(item.plate || '').trim(),
+        carType: String(item.carType || '混能').trim(),
+        status: ['active', 'busy', 'off'].includes(item.status) ? item.status : 'active',
+        note: String(item.note || '').trim()
+      })).filter(d => d.name);
+
+      saveDriversLocal();
+      renderDrivers();
+      alert('已匯入司機名單');
+    } catch (err) {
+      alert('無法解析 JSON 檔案');
+    }
+    e.target.value = '';
+  };
+  reader.readAsText(file);
+}
+
+function toggleTheme() {
+  const isLight = !document.documentElement.classList.contains('light-theme');
+  document.documentElement.classList.toggle('light-theme', isLight);
+  document.documentElement.setAttribute('data-theme', isLight ? 'light' : 'dark');
+  document.documentElement.style.colorScheme = isLight ? 'light' : 'dark';
+  document.documentElement.style.backgroundColor = isLight ? '#F3F4F6' : '#0B0B0B';
+  document.documentElement.style.color = isLight ? '#111827' : '#FFFFFF';
+  try {
+    localStorage.setItem('taxiTheme', isLight ? 'light' : 'dark');
+    localStorage.setItem('taxiThemeUserOverride', '1');
+  } catch (e) {}
+  updateThemeLabel();
+}
+
+function updateThemeLabel() {
+  const el = document.getElementById('top-theme-label');
+  if (el) {
+    el.textContent = document.documentElement.classList.contains('light-theme') ? '淺色' : '深色';
+  }
+}
+
+updateThemeLabel();
+loadDrivers();
+renderDrivers();
+</script>
+</body>
+</html>
