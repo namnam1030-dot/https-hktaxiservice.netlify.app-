@@ -296,7 +296,8 @@ exports.handler = async function (event) {
             subId: row.id,
             userId: row.user_id,
             statusCode: err?.statusCode || '',
-            message: err?.message || String(err)
+            message: err?.message || String(err),
+            body: err?.body || ''
           });
           if (err && (err.statusCode === 404 || err.statusCode === 410)) {
             expiredEndpoints.push(row.endpoint);
@@ -502,10 +503,19 @@ exports.handler = async function (event) {
       }
 
       // 外部落單後觸發新即時單推播廣播
-      if (action === 'notify_new_order' && body.order) {
+      if (action === 'notify_new_order') {
         console.log('[NOTIFY NEW ORDER] 收到觸發請求', {
-          bookingId: body.order.bookingId || body.order.booking_id || ''
+          hasOrder: Boolean(body.order),
+          bookingId: body.order?.bookingId || body.order?.booking_id || body.bookingId || '',
+          topLevelKeys: Object.keys(body || {})
         });
+        if (!body.order) {
+          return {
+            statusCode: 400,
+            headers,
+            body: JSON.stringify({ success: false, error: '缺少 order 物件' })
+          };
+        }
         await broadcastNewOrderPush(body.order);
         return {
           statusCode: 200,
