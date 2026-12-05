@@ -691,10 +691,11 @@
         <div class="form-group">
           <label for="driver-car-type">車型</label>
           <select id="driver-car-type" class="form-select">
-            <option value="混能">混能</option>
-            <option value="六座">六座</option>
-            <option value="市區的士">市區的士</option>
-            <option value="新界的士">新界的士</option>
+            <option value="豐田混能">豐田混能</option>
+            <option value="MIFA 7">MIFA 7</option>
+            <option value="大黃蜂">大黃蜂</option>
+            <option value="廣汽 E9">廣汽 E9</option>
+            <option value="豐田NOAH">豐田NOAH</option>
           </select>
         </div>
 
@@ -737,6 +738,30 @@ const DRIVER_ADMIN_UNLOCK_KEY = 'taxi_driver_admin_unlocked_v1';
 const DRIVER_ADMIN_PIN_SESSION_KEY = 'taxi_driver_admin_pin_v1';
 const DEFAULT_DRIVER_ADMIN_PIN = '852852';
 
+const ALLOWED_CAR_TYPES = [
+  '豐田混能',
+  'MIFA 7',
+  '大黃蜂',
+  '廣汽 E9',
+  '豐田NOAH'
+];
+const DEFAULT_CAR_TYPE = '豐田混能';
+
+function normalizeCarType(raw) {
+  const cleaned = String(raw || '').trim();
+  if (!cleaned) return DEFAULT_CAR_TYPE;
+  if (ALLOWED_CAR_TYPES.includes(cleaned)) return cleaned;
+
+  const compact = cleaned.replace(/\s+/g, '').toLowerCase();
+  if (compact === 'mifa7' || compact.includes('mifa')) return 'MIFA 7';
+  if (compact.includes('大黃蜂') || compact.includes('bumblebee')) return '大黃蜂';
+  if (compact === '廣汽e9' || compact.includes('廣汽') || compact.endsWith('e9')) return '廣汽 E9';
+  if (compact === '豐田noah' || compact.includes('noah')) return '豐田NOAH';
+  if (compact.includes('混能') || compact.includes('豐田') || compact.includes('hybrid')) return '豐田混能';
+
+  return DEFAULT_CAR_TYPE;
+}
+
 const INITIAL_DRIVERS = [
   {
     id: 'driver1',
@@ -745,7 +770,7 @@ const INITIAL_DRIVERS = [
     name: '張師傅',
     phone: '91111234',
     plate: 'AB 1234',
-    carType: '混能',
+    carType: '豐田混能',
     role: 'driver',
     isActive: true,
     isApproved: true,
@@ -758,7 +783,7 @@ const INITIAL_DRIVERS = [
     name: '黃師傅',
     phone: '92225678',
     plate: 'CD 5678',
-    carType: '六座',
+    carType: 'MIFA 7',
     role: 'driver',
     isActive: true,
     isApproved: true,
@@ -915,7 +940,7 @@ function normalizeDriverItem(item, i = 0) {
     name,
     phone: cleanPhone(item.phone || item.driverPhone || item.driver_phone || ''),
     plate: String(item.plate || item.plate_no || item.carPlate || item.car_plate || '').trim().toUpperCase(),
-    carType: String(item.carType || item.car_type || '混能').trim(),
+    carType: normalizeCarType(item.carType || item.car_type || DEFAULT_CAR_TYPE),
     role: item.role === 'admin' ? 'admin' : 'driver',
     isActive: typeof item.isActive === 'boolean'
       ? item.isActive
@@ -1036,8 +1061,8 @@ function renderDrivers() {
   listEl.innerHTML = filtered.map(d => {
     const realIndex = drivers.indexOf(d);
     const phoneDigits = cleanPhone(d.phone);
-    const last4 = phoneDigits ? phoneDigits.slice(-4) : '-';
     const pinDisplay = normalizeFourDigitPin(d.loginPin || d.pin) || '未設定';
+    const carTypeDisplay = normalizeCarType(d.carType);
     const isAdmin = d.role === 'admin';
     const isActive = d.isActive !== false;
     const isApproved = d.isApproved !== false;
@@ -1078,7 +1103,7 @@ function renderDrivers() {
           </div>
           <div class="driver-meta-cell">
             <span class="meta-key">車型</span>
-            <span class="meta-val">${escapeHtml(d.carType || '-')}</span>
+            <span class="meta-val">${escapeHtml(carTypeDisplay)}</span>
           </div>
         </div>
 
@@ -1189,7 +1214,7 @@ function openDriverModal(index = -1) {
     pinInputEl.value = normalizeFourDigitPin(d.loginPin || d.pin) || '';
     document.getElementById('driver-phone').value = cleanPhone(d.phone) || '';
     document.getElementById('driver-plate').value = d.plate || '';
-    document.getElementById('driver-car-type').value = d.carType || '混能';
+    document.getElementById('driver-car-type').value = normalizeCarType(d.carType);
     document.getElementById('driver-role').value = d.role === 'admin' ? 'admin' : 'driver';
     document.getElementById('driver-is-active').checked = d.isActive !== false;
     document.getElementById('driver-is-approved').checked = d.isApproved !== false;
@@ -1199,7 +1224,7 @@ function openDriverModal(index = -1) {
     idxEl.value = '-1';
     document.getElementById('driver-form').reset();
     pinInputEl.value = '';
-    document.getElementById('driver-car-type').value = '混能';
+    document.getElementById('driver-car-type').value = DEFAULT_CAR_TYPE;
     document.getElementById('driver-role').value = 'driver';
     document.getElementById('driver-is-active').checked = true;
     document.getElementById('driver-is-approved').checked = true;
@@ -1226,7 +1251,7 @@ async function handleSaveDriver(e) {
   const loginPin = normalizeFourDigitPin(document.getElementById('driver-login-pin').value);
   const phone = cleanPhone(document.getElementById('driver-phone').value.trim());
   const plate = document.getElementById('driver-plate').value.trim().toUpperCase();
-  const carType = document.getElementById('driver-car-type').value;
+  const carType = normalizeCarType(document.getElementById('driver-car-type').value);
   const role = document.getElementById('driver-role').value === 'admin' ? 'admin' : 'driver';
   const isActive = document.getElementById('driver-is-active').checked;
   const isApproved = document.getElementById('driver-is-approved').checked;
@@ -1270,7 +1295,7 @@ async function handleSaveDriver(e) {
 
   try {
     await postAdminAction(idx >= 0 ? 'update_driver' : 'create_driver', { driver: record });
-    updateBanner(`已儲存「${name}」嘅 4 位登入密碼及資料並同步至後端。`);
+    updateBanner(`已儲存「${name}」嘅資料（車型：${carType}、4 位密碼）並同步至後端。`);
   } catch (err) {
     alert(err.message || '同步後端失敗，已暫存於本機');
   }
