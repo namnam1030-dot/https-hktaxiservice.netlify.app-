@@ -773,7 +773,10 @@ function getCurrentUserFromSession() {
 function getAuthPayload() {
   const user = getCurrentUserFromSession();
   const payload = {};
-  if (adminPinValue) payload.pin = adminPinValue;
+  const effectivePin = adminPinValue || (() => {
+    try { return sessionStorage.getItem(DRIVER_ADMIN_PIN_SESSION_KEY) || ''; } catch (e) { return ''; }
+  })();
+  if (effectivePin) payload.pin = effectivePin;
   if (user && user.role === 'admin' && user.id) payload.adminId = user.id;
   return payload;
 }
@@ -861,16 +864,22 @@ function lockAdminPanel() {
 }
 
 function normalizeDriverItem(item, i = 0) {
+  const loginCode = String(item.loginCode || item.login_code || item.id || `driver_${i + 1}`).trim();
+  const name = String(item.name || item.display_name || item.driverName || item.driver_name || '').trim();
   return {
-    id: String(item.id || item.loginCode || `driver_${i + 1}`),
-    loginCode: String(item.loginCode || item.login_code || item.id || `driver_${i + 1}`),
-    name: String(item.name || item.display_name || '').trim(),
-    phone: cleanPhone(item.phone),
-    plate: String(item.plate || item.plate_no || '').trim().toUpperCase(),
+    id: String(item.id || loginCode || `driver_${i + 1}`),
+    loginCode,
+    name,
+    phone: cleanPhone(item.phone || item.driverPhone || item.driver_phone || ''),
+    plate: String(item.plate || item.plate_no || item.carPlate || item.car_plate || '').trim().toUpperCase(),
     carType: String(item.carType || item.car_type || '混能').trim(),
     role: item.role === 'admin' ? 'admin' : 'driver',
-    isActive: typeof item.isActive === 'boolean' ? item.isActive : (item.is_active !== false),
-    isApproved: typeof item.isApproved === 'boolean' ? item.isApproved : (item.is_approved !== false),
+    isActive: typeof item.isActive === 'boolean'
+      ? item.isActive
+      : (typeof item.is_active === 'boolean' ? item.is_active : (item.active !== false)),
+    isApproved: typeof item.isApproved === 'boolean'
+      ? item.isApproved
+      : (typeof item.is_approved === 'boolean' ? item.is_approved : (item.approved !== false)),
     note: String(item.note || '').trim()
   };
 }
@@ -907,10 +916,13 @@ async function syncFromBackend() {
   try {
     const res = await fetch(`${DISPATCH_API_URL}?userId=${encodeURIComponent(user.id)}`);
     const data = await res.json().catch(() => ({}));
-    if (res.ok && data.success && Array.isArray(data.drivers) && data.drivers.length > 0) {
-      drivers = data.drivers.map((d, idx) => normalizeDriverItem(d, idx)).filter(d => d.name);
-      saveDriversLocal();
-      renderDrivers();
+    if (res.ok && data.success && Array.isArray(data.drivers)) {
+      const normalized = data.drivers.map((d, idx) => normalizeDriverItem(d, idx)).filter(d => d.name);
+      if (normalized.length > 0) {
+        drivers = normalized;
+        saveDriversLocal();
+        renderDrivers();
+      }
       updateBanner('已同步最新後端司機與帳號名冊。');
     }
   } catch (e) {}
@@ -931,9 +943,12 @@ async function postAdminAction(action, extraPayload = {}) {
     throw new Error(data.error || '操作失敗');
   }
   if (Array.isArray(data.drivers)) {
-    drivers = data.drivers.map((d, idx) => normalizeDriverItem(d, idx)).filter(d => d.name);
-    saveDriversLocal();
-    renderDrivers();
+    const normalized = data.drivers.map((d, idx) => normalizeDriverItem(d, idx)).filter(d => d.name);
+    if (normalized.length > 0) {
+      drivers = normalized;
+      saveDriversLocal();
+      renderDrivers();
+    }
   }
   return data;
 }

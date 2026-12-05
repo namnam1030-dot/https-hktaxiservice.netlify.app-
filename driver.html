@@ -1257,32 +1257,45 @@ function readLocalDriversFromStorage() {
   }
 }
 
+function saveLocalDriversToStorage(list) {
+  try {
+    localStorage.setItem(DRIVERS_STORAGE_KEY, JSON.stringify(list));
+  } catch (e) {}
+}
+
 function syncAvailableDriversFromData(data) {
   const merged = new Map();
 
-  function upsertDriverItem(item) {
+  function upsertDriverItem(item, source = 'backend') {
     if (!item || typeof item !== 'object') return;
-    if (item.role === 'admin') return;
-    if (item.isActive === false || item.is_active === false) return;
-    if (item.isApproved === false || item.is_approved === false) return;
+    if (item.isActive === false || item.is_active === false || item.active === false) return;
+    if (item.isApproved === false || item.is_approved === false || item.approved === false) return;
 
     const code = String(item.loginCode || item.login_code || item.id || '').trim();
     const name = String(item.name || item.display_name || item.driverName || item.driver_name || '').trim();
     if (!code && !name) return;
+
     const key = code || name;
     const prev = merged.get(key) || {};
-    merged.set(key, {
+    const record = {
       id: String(item.id || prev.id || key),
       loginCode: code || prev.loginCode || key,
       name: name || prev.name || key,
       plate: String(item.plate || item.plate_no || item.carPlate || item.car_plate || prev.plate || '').trim(),
       phone: String(item.phone || item.driverPhone || item.driver_phone || prev.phone || '').trim(),
-      carType: String(item.carType || item.car_type || prev.carType || '').trim()
-    });
+      carType: String(item.carType || item.car_type || prev.carType || '').trim(),
+      role: String(item.role || prev.role || 'driver').trim(),
+      isActive: true,
+      isApproved: true
+    };
+    merged.set(key, record);
+    if (source === 'backend' && code.toLowerCase() !== key.toLowerCase()) {
+      merged.set(code.toLowerCase(), record);
+    }
   }
 
-  DEFAULT_DISPATCH_DRIVERS.forEach(upsertDriverItem);
-  readLocalDriversFromStorage().forEach(upsertDriverItem);
+  DEFAULT_DISPATCH_DRIVERS.forEach(d => upsertDriverItem(d, 'default'));
+  readLocalDriversFromStorage().forEach(d => upsertDriverItem(d, 'local'));
 
   const extraLists = [
     data?.drivers,
@@ -1290,18 +1303,34 @@ function syncAvailableDriversFromData(data) {
     data?.users
   ];
 
+  let hasBackendDrivers = false;
   extraLists.forEach(list => {
     if (!Array.isArray(list)) return;
-    list.forEach(upsertDriverItem);
+    hasBackendDrivers = true;
+    list.forEach(d => upsertDriverItem(d, 'backend'));
   });
 
-  availableDrivers = Array.from(merged.values());
+  const uniqueDrivers = [];
+  const seenIds = new Set();
+  for (const item of merged.values()) {
+    const uniqKey = `${String(item.id).toLowerCase()}|${String(item.loginCode).toLowerCase()}|${String(item.name).toLowerCase()}`;
+    if (seenIds.has(uniqKey)) continue;
+    seenIds.add(uniqKey);
+    uniqueDrivers.push(item);
+  }
+
+  availableDrivers = uniqueDrivers;
+
+  if (hasBackendDrivers && uniqueDrivers.length > 0) {
+    saveLocalDriversToStorage(uniqueDrivers);
+  }
+
   if (activeDispatchBookingId) {
     renderDispatchDriverOptions();
   }
 }
 
-function openDispatchModal(bookingId) {
+async function openDispatchModal(bookingId) {
   if (!currentUser || currentUser.role !== 'admin') return;
   syncAvailableDriversFromData({});
   activeDispatchBookingId = String(bookingId || '');
@@ -1323,6 +1352,9 @@ function openDispatchModal(bookingId) {
   setTimeout(() => {
     if (searchInput) searchInput.focus();
   }, 50);
+
+  // 主動向後端重新拉取最新司機名冊，確保派單前攞到最新名單
+  await refreshOrders();
 }
 
 function closeDispatchModal() {
