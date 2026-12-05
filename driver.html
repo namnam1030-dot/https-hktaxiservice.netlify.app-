@@ -36,6 +36,7 @@
   var root = document.documentElement;
   root.classList.toggle('light-theme', isLight);
   root.style.fontSize = fontScale;
+  root.setAttribute('data-font-scale', fontScale);
   root.style.backgroundColor = isLight ? '#F8FAFC' : '#0B0B0B';
   root.style.color = isLight ? '#111827' : '#FFFFFF';
   root.style.colorScheme = isLight ? 'light' : 'dark';
@@ -56,7 +57,7 @@
     --text-muted: #9CA3AF;
     --green: #10B981;
     --red: #EF4444;
-    --blue: #38BDF8;
+    --blue: #0284C7;
     --fare-color: #FFF200;
     --track-bg: rgba(16, 185, 129, 0.14);
     --track-border: rgba(16, 185, 129, 0.45);
@@ -111,33 +112,32 @@
     transition: background-color 0.2s ease, color 0.2s ease;
   }
 
-  /* 頂部導航欄（固定水平排位，避免擠壓直排） */
+  /* 頂部導航欄（特大字體下亦保持完整不裁切） */
   .topbar {
     position: sticky;
     top: 0;
     z-index: 40;
     background: var(--brand-yellow);
     color: #000000;
-    padding: 11px 14px;
+    padding: 10px 12px;
     display: flex;
     justify-content: space-between;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     box-shadow: 0 4px 12px rgba(0,0,0,0.25);
   }
   .topbar-left {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     flex-wrap: nowrap;
     min-width: 0;
-    overflow: hidden;
   }
   .topbar-title {
     font-weight: 900;
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     color: #000000;
     white-space: nowrap;
     flex-shrink: 0;
@@ -145,13 +145,13 @@
   .topbar-actions {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     flex-wrap: nowrap;
     flex-shrink: 0;
   }
   .role-badge {
     font-weight: 900;
-    padding: 3px 9px;
+    padding: 2px 8px;
     border-radius: 999px;
     background: #000000;
     color: var(--brand-yellow);
@@ -163,17 +163,32 @@
     border: 2px solid #000000;
     color: #000000;
     font-weight: 900;
-    padding: 6px 10px;
-    border-radius: 10px;
+    padding: 5px 8px;
+    border-radius: 9px;
     cursor: pointer;
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
     white-space: nowrap;
-    line-height: 1.25;
+    line-height: 1.2;
   }
   .btn-top-action:hover {
     background: rgba(0,0,0,0.12);
+  }
+
+  /* 當字體調到特大 (140%) 時，頂部列以 15px 基準控制高度與間距，防止徽章被切或推擠 */
+  html[data-font-scale="140%"] .topbar,
+  html[data-font-scale="140%"] .topbar *,
+  html[data-font-scale="140%"] .settings-drawer,
+  html[data-font-scale="140%"] .settings-drawer * {
+    font-size: 15px;
+  }
+  html[data-font-scale="140%"] .role-badge {
+    padding: 2px 7px;
+  }
+  html[data-font-scale="140%"] .btn-top-action {
+    padding: 5px 7px;
+    border-width: 1.5px;
   }
 
   .container {
@@ -432,18 +447,49 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
     margin-bottom: 12px;
     padding-bottom: 10px;
     border-bottom: 1px solid var(--border-color);
+  }
+  .order-header-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .order-header-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
   }
   .order-id {
     font-weight: 900;
     color: var(--fare-color);
   }
+  .btn-header-mini {
+    padding: 4px 9px;
+    border-radius: 8px;
+    font-weight: 800;
+    line-height: 1.25;
+    cursor: pointer;
+    white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .btn-header-dispatch {
+    background: #0284C7;
+    color: #FFFFFF;
+    border: 1.5px solid #0284C7;
+  }
   .status-pill {
     font-weight: 900;
     padding: 4px 12px;
     border-radius: 999px;
+    white-space: nowrap;
   }
   .status-open {
     background: var(--brand-yellow-soft);
@@ -609,19 +655,6 @@
     font-weight: 900;
     line-height: 1.35;
     cursor: pointer;
-  }
-  .btn-dispatch {
-    background: var(--blue);
-    color: #082F49;
-    border: 1.5px solid var(--blue);
-    padding: 9px 14px;
-    border-radius: 10px;
-    font-weight: 900;
-    line-height: 1.35;
-    cursor: pointer;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
   }
   .btn-call {
     flex: 1;
@@ -975,6 +1008,7 @@
 
 <script>
 const DISPATCH_API_URL = '/.netlify/functions/dispatch';
+const DRIVERS_STORAGE_KEY = 'taxi_dispatch_drivers_v1';
 const RINGTONE_CHOICE_KEY = 'taxi_driver_ringtone_choice';
 const SOUND_ENABLED_KEY = 'taxi_driver_sound_enabled';
 const FONT_SCALE_KEY = 'taxi_driver_font_scale';
@@ -986,7 +1020,7 @@ const CLASSIC_RINGTONE_FILES = {
   classic_3: 'icq.mp3'
 };
 
-// 預設師傅名單（若後端有回傳 drivers / dispatchers 亦會自動合併顯示）
+// 預設師傅名單（若後端有回傳 drivers / dispatchers 或 localStorage 有儲存，會自動合併顯示）
 const DEFAULT_DISPATCH_DRIVERS = [
   { id: 'driver1', loginCode: 'driver1', name: '張師傅', plate: 'AB 1234', phone: '91111234', carType: '混能' },
   { id: 'driver2', loginCode: 'driver2', name: '黃師傅', plate: 'CD 5678', phone: '92225678', carType: '六座' }
@@ -1015,11 +1049,40 @@ function cleanHkPhoneDigits(rawPhone) {
   return digits;
 }
 
+function readLocalDriversFromStorage() {
+  try {
+    const raw = localStorage.getItem(DRIVERS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    return [];
+  }
+}
+
 function syncAvailableDriversFromData(data) {
   const merged = new Map();
-  DEFAULT_DISPATCH_DRIVERS.forEach(d => {
-    merged.set(String(d.loginCode || d.id), { ...d });
-  });
+
+  function upsertDriverItem(item) {
+    if (!item || typeof item !== 'object') return;
+    if (item.role === 'admin') return;
+    const code = String(item.loginCode || item.login_code || item.id || '').trim();
+    const name = String(item.name || item.display_name || item.driverName || item.driver_name || '').trim();
+    if (!code && !name) return;
+    const key = code || name;
+    const prev = merged.get(key) || {};
+    merged.set(key, {
+      id: String(item.id || prev.id || key),
+      loginCode: code || prev.loginCode || key,
+      name: name || prev.name || key,
+      plate: String(item.plate || item.plate_no || item.carPlate || item.car_plate || prev.plate || '').trim(),
+      phone: String(item.phone || item.driverPhone || item.driver_phone || prev.phone || '').trim(),
+      carType: String(item.carType || item.car_type || prev.carType || '').trim()
+    });
+  }
+
+  DEFAULT_DISPATCH_DRIVERS.forEach(upsertDriverItem);
+  readLocalDriversFromStorage().forEach(upsertDriverItem);
 
   const extraLists = [
     data?.drivers,
@@ -1029,23 +1092,7 @@ function syncAvailableDriversFromData(data) {
 
   extraLists.forEach(list => {
     if (!Array.isArray(list)) return;
-    list.forEach(item => {
-      if (!item || typeof item !== 'object') return;
-      if (item.role === 'admin') return;
-      const code = String(item.loginCode || item.login_code || item.id || '').trim();
-      const name = String(item.name || item.driverName || item.driver_name || '').trim();
-      if (!code && !name) return;
-      const key = code || name;
-      const prev = merged.get(key) || {};
-      merged.set(key, {
-        id: String(item.id || prev.id || key),
-        loginCode: code || prev.loginCode || key,
-        name: name || prev.name || key,
-        plate: String(item.plate || item.carPlate || item.car_plate || prev.plate || '').trim(),
-        phone: String(item.phone || item.driverPhone || item.driver_phone || prev.phone || '').trim(),
-        carType: String(item.carType || item.car_type || prev.carType || '').trim()
-      });
-    });
+    list.forEach(upsertDriverItem);
   });
 
   availableDrivers = Array.from(merged.values());
@@ -1056,6 +1103,7 @@ function syncAvailableDriversFromData(data) {
 
 function openDispatchModal(bookingId) {
   if (!currentUser || currentUser.role !== 'admin') return;
+  syncAvailableDriversFromData({});
   activeDispatchBookingId = String(bookingId || '');
   const backdrop = document.getElementById('dispatch-modal-backdrop');
   const orderIdEl = document.getElementById('dispatch-target-order-id');
@@ -1196,6 +1244,7 @@ function updateFontScaleButtons(scale) {
 function setDriverFontScale(scale) {
   const targetScale = VALID_FONT_SCALES.includes(scale) ? scale : '112%';
   document.documentElement.style.fontSize = targetScale;
+  document.documentElement.setAttribute('data-font-scale', targetScale);
   try {
     localStorage.setItem(FONT_SCALE_KEY, targetScale);
   } catch (e) {}
@@ -1500,6 +1549,7 @@ function loadState() {
   const activeScale = VALID_FONT_SCALES.includes(document.documentElement.style.fontSize)
     ? document.documentElement.style.fontSize
     : '112%';
+  document.documentElement.setAttribute('data-font-scale', activeScale);
   updateFontScaleButtons(activeScale);
 
   try {
@@ -1508,6 +1558,7 @@ function loadState() {
   } catch (e) {}
   updateSoundButtonState();
   initRingtoneSettings();
+  syncAvailableDriversFromData({});
 
   const savedUser = sessionStorage.getItem('taxi_pwa_user');
   if (savedUser) {
@@ -2118,6 +2169,27 @@ function buildOrderCardHtml(order, isAdmin) {
     statusHtml = `<span class="status-pill status-completed">已完成</span>`;
   }
 
+  const headerActionsHtml = [];
+  if (order.status === 'open' && isAdmin) {
+    headerActionsHtml.push(
+      `<button type="button" class="btn-header-mini btn-header-dispatch" onclick="openDispatchModal('${escapeDriverHtml(order.bookingId)}')" title="派單">
+         <i class="fa-solid fa-paper-plane"></i> 派單
+       </button>`
+    );
+  }
+  if (order.status === 'claimed') {
+    if (isMine || isAdmin) {
+      headerActionsHtml.push(
+        `<button type="button" class="btn-secondary btn-header-mini" onclick="completeOrder('${escapeDriverHtml(order.bookingId)}')" title="完成行程">完成行程</button>`
+      );
+    }
+    if (isAdmin) {
+      headerActionsHtml.push(
+        `<button type="button" class="btn-danger btn-header-mini" onclick="releaseOrder('${escapeDriverHtml(order.bookingId)}')" title="放出訂單">放出訂單</button>`
+      );
+    }
+  }
+
   const stopsHtml = stops.map(st =>
     `<div class="route-row"><span class="dot-stop">途</span><span>${escapeDriverHtml(st)}</span></div>`
   ).join('');
@@ -2164,35 +2236,33 @@ function buildOrderCardHtml(order, isAdmin) {
         <button type="button" class="btn-accept" onclick="claimOrder('${escapeDriverHtml(order.bookingId)}')">
           <i class="fa-solid fa-bolt"></i> 立即接單
         </button>
-        ${isAdmin ? `
-          <button type="button" class="btn-dispatch" onclick="openDispatchModal('${escapeDriverHtml(order.bookingId)}')">
-            <i class="fa-solid fa-paper-plane"></i> 派單
-          </button>
-        ` : ''}
       </div>
     `;
   } else if (order.status === 'claimed') {
-    actionsHtml = `
-      <div class="action-row">
-        ${(canViewCustomerInfo && cleanCustomerPhone) ? `
+    if (canViewCustomerInfo && cleanCustomerPhone) {
+      actionsHtml = `
+        <div class="action-row">
           <a href="tel:+852${escapeDriverHtml(cleanCustomerPhone)}" class="btn-call">
             <i class="fa-solid fa-phone"></i> 致電
           </a>
           <a href="https://wa.me/852${escapeDriverHtml(cleanCustomerPhone)}" target="_blank" class="btn-wa">
             <i class="fa-brands fa-whatsapp"></i> WhatsApp
           </a>
-        ` : ''}
-        ${(isMine || isAdmin) ? `<button type="button" class="btn-secondary" onclick="completeOrder('${escapeDriverHtml(order.bookingId)}')">完成行程</button>` : ''}
-        ${isAdmin ? `<button type="button" class="btn-danger" onclick="releaseOrder('${escapeDriverHtml(order.bookingId)}')">釋放重派</button>` : ''}
-      </div>
-    `;
+        </div>
+      `;
+    }
   }
 
   return `
     <div class="order-card ${escapeDriverHtml(order.status)}">
       <div class="order-header">
-        <span class="order-id">#${escapeDriverHtml(order.bookingId)}</span>
-        ${statusHtml}
+        <div class="order-header-left">
+          <span class="order-id">#${escapeDriverHtml(order.bookingId)}</span>
+          ${headerActionsHtml.join('')}
+        </div>
+        <div class="order-header-right">
+          ${statusHtml}
+        </div>
       </div>
 
       ${driverTrackSection}
@@ -2281,7 +2351,7 @@ async function adminAssignOrder(bookingId, targetDriverLoginCode) {
 
 async function releaseOrder(bookingId) {
   if (!currentUser || currentUser.role !== 'admin') return;
-  if (!confirm('確定要取消目前司機接單並重新放出大廳嗎？')) return;
+  if (!confirm('確定要放出訂單並重新放回待接即時單嗎？')) return;
   try {
     const res = await fetch(DISPATCH_API_URL, {
       method: 'POST',
@@ -2294,12 +2364,12 @@ async function releaseOrder(bookingId) {
     });
     const data = await res.json();
     if (!res.ok || !data.success) {
-      alert(data.error || '釋放失敗');
+      alert(data.error || '放出訂單失敗');
       return;
     }
     await refreshOrders();
   } catch (e) {
-    alert('釋放請求失敗');
+    alert('放出訂單請求失敗');
   }
 }
 
@@ -2341,6 +2411,12 @@ document.addEventListener('keydown', function(event) {
 document.addEventListener('visibilitychange', function() {
   if (document.visibilityState === 'visible' && currentUser) {
     refreshOrders();
+  }
+});
+
+window.addEventListener('storage', function(event) {
+  if (event.key === DRIVERS_STORAGE_KEY) {
+    syncAvailableDriversFromData({});
   }
 });
 
