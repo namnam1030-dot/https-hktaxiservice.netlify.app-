@@ -67,6 +67,27 @@ exports.handler = async function (event) {
     }
   }
 
+  function mapProfileToDriver(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      loginCode: row.login_code || row.id,
+      name: row.display_name || row.login_code || '未命名司機',
+      phone: row.phone || '',
+      plate: row.plate_no || '',
+      carType: row.car_type || '混能',
+      status: row.is_active === false ? 'off' : (row.driver_status || 'active'),
+      note: row.note || '',
+      isActive: row.is_active !== false,
+      isApproved: row.is_approved !== false
+    };
+  }
+
+  async function fetchDriversList() {
+    const rows = await sbRequest('profiles?role=eq.driver&order=display_name.asc&limit=200');
+    return (Array.isArray(rows) ? rows : []).map(mapProfileToDriver).filter(Boolean);
+  }
+
   function resolveFareModeFromRow(row) {
     if (!row || typeof row !== 'object') return '';
     const candidates = [
@@ -151,7 +172,7 @@ exports.handler = async function (event) {
   }
 
   try {
-    // 1. 讀取訂單列表（GET）
+    // 1. 讀取訂單列表及司機名單（GET）
     if (event.httpMethod === 'GET') {
       const params = event.queryStringParameters || {};
       const userId = params.userId;
@@ -174,7 +195,10 @@ exports.handler = async function (event) {
         };
       }
 
-      const rows = await sbRequest('instant_orders?order=created_at.desc&limit=100');
+      const [rows, drivers] = await Promise.all([
+        sbRequest('instant_orders?order=created_at.desc&limit=100'),
+        fetchDriversList().catch(() => [])
+      ]);
       const list = Array.isArray(rows) ? rows : [];
 
       let filteredRows = list;
@@ -190,12 +214,13 @@ exports.handler = async function (event) {
         headers,
         body: JSON.stringify({
           success: true,
+          drivers,
           orders: filteredRows.map((r) => formatOrderForRole(r, profile.role))
         })
       };
     }
 
-    // 2. 處理操作（POST：登入 / 搶單 / 完成 / 指派 / 釋放）
+    // 2. 處理操作（POST：登入 / 搶單 / 完成 / 指派 / 釋放 / 司機管理）
     if (event.httpMethod === 'POST') {
       const body = JSON.parse(event.body || '{}');
       const action = body.action;
@@ -252,11 +277,14 @@ exports.handler = async function (event) {
           };
         }
 
+        const drivers = await fetchDriversList().catch(() => []);
+
         return {
           statusCode: 200,
           headers,
           body: JSON.stringify({
             success: true,
+            drivers,
             user: {
               id: user.id,
               loginCode: user.login_code,
@@ -266,6 +294,106 @@ exports.handler = async function (event) {
               plate: user.plate_no || '',
               car: user.car_type || ''
             }
+          })
+        };
+      }
+
+      // 司機資料管理（新增 / 更新 / 刪除）
+      if (action === 'create_driver' || action === 'update_driver' || action === 'delete_driver') {
+        const d = body.driver || {};
+        const loginCode = String(d.loginCode || d.login_code || d.id || '').trim();
+        const name = String(d.name || d.display_name || '').trim();
+        const phone = String(d.phone || '').replace(/[^\d]/g, '').replace(/^852(?=\d{8}$)/, '');
+        const plate = String(d.plate || d.plate_no || '').trim().toUpperCase();
+        const carType = String(d.carType || d.car_type || '混能').trim();
+        const status = ['active', 'busy', 'off'].includes(d.status) ? d.status : 'active';
+        const note = String(d.note || '').trim();
+
+        if (action === 'delete_driver') {
+          const targetId = String(d.id || '').trim();
+          if (targetId) {
+            await sbRequest(`profiles?id=eq.${encodeURIComponent(targetId)}&role=eq.driver`, {
+              method: 'DELETE'
+            });
+          } else if (loginCode) {
+            await sbRequest(`profiles?login_code=ilike.${encodeURIComponent(loginCode)}&role=eq.driver`, {
+              method: 'DELETE'
+            });
+          }
+          const drivers = await fetchDriversList().catch(() => []);
+          return {
+            statusCode: 200,
+            headers,
+            body: JSON.stringify({ success: true, drivers })
+          };
+        }
+
+        if (!name || !loginCode) {
+          return {
+            statusCode: 400,
+            headers,
+            body: JSON.stringify({ success: false, error: '缺少司機姓名或登入編號' })
+          };
+        }
+
+        if (action === 'create_driver') {
+          const insertPayload = {
+            login_code: loginCode,
+            display_name: name,
+            phone,
+            plate_no: plate,
+            car_type: carType,
+            driver_status: status,
+            note,
+            role: 'driver',
+            is_active: status !== 'off',
+            is_approved: true
+          };
+          const created = await sbRequest('profiles', {
+            method: 'POST',
+            body: JSON.stringify(insertPayload)
+          });
+          const drivers = await fetchDriversList().catch(() => []);
+          return {
+            statusCode: 200,
+            headers,
+            body: JSON.stringify({
+              success: true,
+              driver: mapProfileToDriver(Array.isArray(created) ? created[0] : created),
+              drivers
+            })
+          };
+        }
+
+        // update_driver
+        const filterQuery = d.id
+          ? `id=eq.${encodeURIComponent(String(d.id).trim())}`
+          : `login_code=ilike.${encodeURIComponent(loginCode)}`;
+
+        const updatePayload = {
+          login_code: loginCode,
+          display_name: name,
+          phone,
+          plate_no: plate,
+          car_type: carType,
+          driver_status: status,
+          note,
+          is_active: status !== 'off',
+          is_approved: true
+        };
+
+        const updated = await sbRequest(`profiles?${filterQuery}&role=eq.driver`, {
+          method: 'PATCH',
+          body: JSON.stringify(updatePayload)
+        });
+        const drivers = await fetchDriversList().catch(() => []);
+        return {
+          statusCode: 200,
+          headers,
+          body: JSON.stringify({
+            success: true,
+            driver: mapProfileToDriver(Array.isArray(updated) ? updated[0] : updated),
+            drivers
           })
         };
       }
