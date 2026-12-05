@@ -169,6 +169,34 @@
     padding: 16px;
   }
 
+  /* 密碼鎖畫面 */
+  .gate-card {
+    background: var(--card-bg);
+    border: 1.5px solid var(--border-color);
+    border-radius: 18px;
+    padding: 24px 20px;
+    margin-top: 24px;
+    box-shadow: 0 10px 26px rgba(0,0,0,0.18);
+  }
+  .gate-card h2 {
+    font-weight: 900;
+    color: var(--fare-color);
+    margin-bottom: 8px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .gate-card p {
+    color: var(--text-muted);
+    margin-bottom: 16px;
+  }
+  .gate-error {
+    color: var(--red);
+    font-weight: 800;
+    margin-top: 8px;
+    min-height: 1.2em;
+  }
+
   .toolbar-card {
     background: var(--card-bg);
     border: 1px solid var(--border-color);
@@ -257,6 +285,7 @@
     cursor: pointer;
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 6px;
   }
   .btn-secondary {
@@ -269,6 +298,20 @@
     cursor: pointer;
     display: inline-flex;
     align-items: center;
+    justify-content: center;
+    gap: 5px;
+  }
+  .btn-role {
+    background: rgba(2, 132, 199, 0.14);
+    color: var(--blue);
+    border: 1.5px solid var(--blue);
+    padding: 8px 12px;
+    border-radius: 10px;
+    font-weight: 800;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     gap: 5px;
   }
   .btn-danger {
@@ -281,6 +324,7 @@
     cursor: pointer;
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 5px;
   }
 
@@ -312,23 +356,28 @@
     font-weight: 900;
     color: var(--fare-color);
   }
-  .status-badge {
+  .badge {
     padding: 3px 10px;
     border-radius: 999px;
     font-weight: 800;
     white-space: nowrap;
   }
-  .status-active {
-    background: rgba(16, 185, 129, 0.16);
-    color: var(--green);
-    border: 1px solid var(--green);
+  .badge-admin {
+    background: rgba(2, 132, 199, 0.18);
+    color: var(--blue);
+    border: 1px solid var(--blue);
   }
-  .status-busy {
+  .badge-driver {
     background: var(--brand-yellow-soft);
     color: var(--fare-color);
     border: 1px solid #EAB308;
   }
-  .status-off {
+  .badge-ok {
+    background: rgba(16, 185, 129, 0.16);
+    color: var(--green);
+    border: 1px solid var(--green);
+  }
+  .badge-off {
     background: rgba(156, 163, 175, 0.2);
     color: var(--text-muted);
     border: 1px solid var(--border-color);
@@ -432,6 +481,19 @@
     outline: none;
     border-color: var(--blue);
   }
+  .checkbox-row {
+    display: flex;
+    gap: 16px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+  }
+  .checkbox-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 800;
+    cursor: pointer;
+  }
   .modal-footer {
     display: flex;
     justify-content: flex-end;
@@ -473,70 +535,102 @@
         <i class="fa-solid fa-circle-half-stroke"></i>
         <span id="top-theme-label">主題</span>
       </button>
+      <button type="button" id="lock-admin-btn" class="btn-top-action hidden" onclick="lockAdminPanel()">
+        <i class="fa-solid fa-lock"></i>
+        <span>上鎖</span>
+      </button>
     </div>
   </header>
 
   <main class="container">
 
-    <div id="sync-banner" class="status-banner">
-      已載入司機名冊；新增或修改會即時儲存並供派單選單使用。
-    </div>
-
-    <section class="toolbar-card">
-      <div class="toolbar-top">
-        <button type="button" class="btn-primary" onclick="openDriverModal()">
-          <i class="fa-solid fa-user-plus"></i>
-          <span>新增司機</span>
-        </button>
-        <div style="display:flex; gap:6px; flex-wrap:wrap;">
-          <button type="button" class="btn-secondary" onclick="exportDriversJson()">
-            <i class="fa-solid fa-download"></i>
-            <span>匯出</span>
-          </button>
-          <button type="button" class="btn-secondary" onclick="triggerImportDriversJson()">
-            <i class="fa-solid fa-upload"></i>
-            <span>匯入</span>
-          </button>
-          <input type="file" id="import-json-file" accept=".json,application/json" class="hidden" onchange="handleImportDriversJson(event)">
-        </div>
+    <!-- 密碼驗證鎖畫面 -->
+    <section id="admin-gate-section" class="gate-card">
+      <h2><i class="fa-solid fa-lock"></i> 司機管理密碼驗證</h2>
+      <p>請輸入管理密碼以管理司機資料、指派管理員及收放帳號權限。</p>
+      <div class="form-group">
+        <label for="gate-pin-input">管理密碼</label>
+        <input
+          type="password"
+          id="gate-pin-input"
+          class="form-input"
+          placeholder="請輸入管理密碼"
+          autocomplete="current-password"
+          onkeydown="if(event.key==='Enter'){ verifyGatePin(); }"
+        >
       </div>
-
-      <div class="stats-strip">
-        <div class="mini-stat">
-          <div class="mini-stat-num" id="stat-all">0</div>
-          <div class="mini-stat-label">總司機數</div>
-        </div>
-        <div class="mini-stat">
-          <div class="mini-stat-num" id="stat-active" style="color:var(--green);">0</div>
-          <div class="mini-stat-label">在線候命</div>
-        </div>
-        <div class="mini-stat">
-          <div class="mini-stat-num" id="stat-off" style="color:var(--blue);">0</div>
-          <div class="mini-stat-label">忙碌／休息</div>
-        </div>
-      </div>
-
-      <div class="search-row">
-        <div class="search-wrap">
-          <i class="fa-solid fa-magnifying-glass search-icon"></i>
-          <input
-            type="text"
-            id="driver-search-input"
-            class="search-input"
-            placeholder="搜尋姓名、電話尾 4 位、車牌或車型..."
-            oninput="renderDrivers()"
-          >
-        </div>
-        <select id="driver-status-filter" class="filter-select" onchange="renderDrivers()">
-          <option value="all">全部狀態</option>
-          <option value="active">在線候命</option>
-          <option value="busy">忙碌中</option>
-          <option value="off">休息中</option>
-        </select>
-      </div>
+      <div id="gate-pin-error" class="gate-error"></div>
+      <button type="button" id="gate-pin-btn" class="btn-primary" style="width:100%;" onclick="verifyGatePin()">
+        確認解鎖
+      </button>
     </section>
 
-    <section id="drivers-list"></section>
+    <!-- 管理主面板（解鎖後顯示） -->
+    <section id="admin-panel-section" class="hidden">
+      <div id="sync-banner" class="status-banner">
+        已解鎖司機管理；新增、修改、指派管理員或收放權限會同步至後端。
+      </div>
+
+      <section class="toolbar-card">
+        <div class="toolbar-top">
+          <button type="button" class="btn-primary" onclick="openDriverModal()">
+            <i class="fa-solid fa-user-plus"></i>
+            <span>新增司機</span>
+          </button>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button type="button" class="btn-secondary" onclick="syncFromBackend()">
+              <i class="fa-solid fa-rotate"></i>
+              <span>重新載入</span>
+            </button>
+            <button type="button" class="btn-secondary" onclick="exportDriversJson()">
+              <i class="fa-solid fa-download"></i>
+              <span>匯出</span>
+            </button>
+            <button type="button" class="btn-secondary" onclick="triggerImportDriversJson()">
+              <i class="fa-solid fa-upload"></i>
+              <span>匯入</span>
+            </button>
+            <input type="file" id="import-json-file" accept=".json,application/json" class="hidden" onchange="handleImportDriversJson(event)">
+          </div>
+        </div>
+
+        <div class="stats-strip">
+          <div class="mini-stat">
+            <div class="mini-stat-num" id="stat-all">0</div>
+            <div class="mini-stat-label">總帳號數</div>
+          </div>
+          <div class="mini-stat">
+            <div class="mini-stat-num" id="stat-admin" style="color:var(--blue);">0</div>
+            <div class="mini-stat-label">管理員</div>
+          </div>
+          <div class="mini-stat">
+            <div class="mini-stat-num" id="stat-active" style="color:var(--green);">0</div>
+            <div class="mini-stat-label">已啟用接單</div>
+          </div>
+        </div>
+
+        <div class="search-row">
+          <div class="search-wrap">
+            <i class="fa-solid fa-magnifying-glass search-icon"></i>
+            <input
+              type="text"
+              id="driver-search-input"
+              class="search-input"
+              placeholder="搜尋姓名、電話尾 4 位、車牌或車型..."
+              oninput="renderDrivers()"
+            >
+          </div>
+          <select id="driver-status-filter" class="filter-select" onchange="renderDrivers()">
+            <option value="all">全部帳號</option>
+            <option value="admin">管理員</option>
+            <option value="active">已啟用／已批準</option>
+            <option value="restricted">已停用／未批準</option>
+          </select>
+        </div>
+      </section>
+
+      <section id="drivers-list"></section>
+    </section>
 
   </main>
 
@@ -552,7 +646,7 @@
         <input type="hidden" id="driver-edit-index" value="-1">
 
         <div class="form-group">
-          <label for="driver-name">司機姓名 *</label>
+          <label for="driver-name">姓名 *</label>
           <input type="text" id="driver-name" class="form-input" placeholder="例如：陳師傅" required>
         </div>
 
@@ -582,12 +676,22 @@
         </div>
 
         <div class="form-group">
-          <label for="driver-status">目前狀態</label>
-          <select id="driver-status" class="form-select">
-            <option value="active">在線候命</option>
-            <option value="busy">忙碌中</option>
-            <option value="off">休息中</option>
+          <label for="driver-role">角色身份</label>
+          <select id="driver-role" class="form-select">
+            <option value="driver">司機</option>
+            <option value="admin">管理員</option>
           </select>
+        </div>
+
+        <div class="checkbox-row">
+          <label class="checkbox-label">
+            <input type="checkbox" id="driver-is-active" checked>
+            <span>啟用帳號</span>
+          </label>
+          <label class="checkbox-label">
+            <input type="checkbox" id="driver-is-approved" checked>
+            <span>批準接單權限</span>
+          </label>
         </div>
 
         <div class="form-group">
@@ -606,6 +710,9 @@
 <script>
 const DISPATCH_API_URL = '/.netlify/functions/dispatch';
 const DRIVERS_STORAGE_KEY = 'taxi_dispatch_drivers_v1';
+const DRIVER_ADMIN_UNLOCK_KEY = 'taxi_driver_admin_unlocked_v1';
+const DRIVER_ADMIN_PIN_SESSION_KEY = 'taxi_driver_admin_pin_v1';
+const DEFAULT_DRIVER_ADMIN_PIN = '852852';
 
 const INITIAL_DRIVERS = [
   {
@@ -615,7 +722,9 @@ const INITIAL_DRIVERS = [
     phone: '91111234',
     plate: 'AB 1234',
     carType: '混能',
-    status: 'active',
+    role: 'driver',
+    isActive: true,
+    isApproved: true,
     note: '早更主力'
   },
   {
@@ -625,12 +734,16 @@ const INITIAL_DRIVERS = [
     phone: '92225678',
     plate: 'CD 5678',
     carType: '六座',
-    status: 'active',
+    role: 'driver',
+    isActive: true,
+    isApproved: true,
     note: '可載多人及大件行李'
   }
 ];
 
 let drivers = [];
+let adminPinValue = '';
+let isUnlocked = false;
 
 function cleanPhone(raw) {
   const digits = String(raw || '').replace(/\D/g, '');
@@ -648,18 +761,132 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+function getCurrentUserFromSession() {
+  try {
+    const raw = sessionStorage.getItem('taxi_pwa_user');
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function getAuthPayload() {
+  const user = getCurrentUserFromSession();
+  const payload = {};
+  if (adminPinValue) payload.pin = adminPinValue;
+  if (user && user.role === 'admin' && user.id) payload.adminId = user.id;
+  return payload;
+}
+
+async function verifyPinWithBackend(pin) {
+  const clean = String(pin || '').trim();
+  if (!clean) return false;
+  try {
+    const res = await fetch(DISPATCH_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'verifyDriverAdminPin', pin: clean })
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (typeof data.valid === 'boolean') return data.valid;
+      if (typeof data.success === 'boolean' && !data.error) return data.success;
+    }
+  } catch (e) {}
+  return clean === DEFAULT_DRIVER_ADMIN_PIN;
+}
+
+function setUnlockedState(unlocked, pin = '') {
+  isUnlocked = Boolean(unlocked);
+  if (isUnlocked) {
+    if (pin) {
+      adminPinValue = pin;
+      try { sessionStorage.setItem(DRIVER_ADMIN_PIN_SESSION_KEY, pin); } catch (e) {}
+    }
+    try { sessionStorage.setItem(DRIVER_ADMIN_UNLOCK_KEY, '1'); } catch (e) {}
+    document.getElementById('admin-gate-section').classList.add('hidden');
+    document.getElementById('admin-panel-section').classList.remove('hidden');
+    document.getElementById('lock-admin-btn').classList.remove('hidden');
+    loadDrivers();
+    renderDrivers();
+    syncFromBackend();
+  } else {
+    adminPinValue = '';
+    try {
+      sessionStorage.removeItem(DRIVER_ADMIN_UNLOCK_KEY);
+      sessionStorage.removeItem(DRIVER_ADMIN_PIN_SESSION_KEY);
+    } catch (e) {}
+    document.getElementById('admin-panel-section').classList.add('hidden');
+    document.getElementById('lock-admin-btn').classList.add('hidden');
+    document.getElementById('admin-gate-section').classList.remove('hidden');
+    const input = document.getElementById('gate-pin-input');
+    if (input) {
+      input.value = '';
+      setTimeout(() => input.focus(), 50);
+    }
+  }
+}
+
+async function verifyGatePin() {
+  const input = document.getElementById('gate-pin-input');
+  const errEl = document.getElementById('gate-pin-error');
+  const btn = document.getElementById('gate-pin-btn');
+  const pin = input ? input.value.trim() : '';
+
+  if (!pin) {
+    if (errEl) errEl.textContent = '請輸入管理密碼';
+    return;
+  }
+
+  if (btn) btn.disabled = true;
+  if (errEl) errEl.textContent = '';
+
+  const ok = await verifyPinWithBackend(pin);
+
+  if (btn) btn.disabled = false;
+
+  if (ok) {
+    setUnlockedState(true, pin);
+  } else {
+    if (errEl) errEl.textContent = '密碼錯誤，請重新輸入';
+    if (input) {
+      input.select();
+      input.focus();
+    }
+  }
+}
+
+function lockAdminPanel() {
+  setUnlockedState(false);
+}
+
+function normalizeDriverItem(item, i = 0) {
+  return {
+    id: String(item.id || item.loginCode || `driver_${i + 1}`),
+    loginCode: String(item.loginCode || item.login_code || item.id || `driver_${i + 1}`),
+    name: String(item.name || item.display_name || '').trim(),
+    phone: cleanPhone(item.phone),
+    plate: String(item.plate || item.plate_no || '').trim().toUpperCase(),
+    carType: String(item.carType || item.car_type || '混能').trim(),
+    role: item.role === 'admin' ? 'admin' : 'driver',
+    isActive: typeof item.isActive === 'boolean' ? item.isActive : (item.is_active !== false),
+    isApproved: typeof item.isApproved === 'boolean' ? item.isApproved : (item.is_approved !== false),
+    note: String(item.note || '').trim()
+  };
+}
+
 function loadDrivers() {
   try {
     const raw = localStorage.getItem(DRIVERS_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        drivers = parsed;
+        drivers = parsed.map((d, idx) => normalizeDriverItem(d, idx)).filter(d => d.name);
         return;
       }
     }
   } catch (e) {}
-  drivers = INITIAL_DRIVERS.map(d => ({ ...d }));
+  drivers = INITIAL_DRIVERS.map((d, idx) => normalizeDriverItem(d, idx));
   saveDriversLocal();
 }
 
@@ -669,32 +896,46 @@ function saveDriversLocal() {
   } catch (e) {}
 }
 
-async function syncDriverToBackend(action, payload) {
+function updateBanner(msg) {
   const banner = document.getElementById('sync-banner');
-  try {
-    const res = await fetch(DISPATCH_API_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action,
-        driver: payload
-      })
-    });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok && data.success) {
-      if (banner) banner.textContent = '已儲存至本地並同步至調度後端。';
-      return;
-    }
-  } catch (e) {}
-  if (banner) {
-    banner.textContent = '已儲存至本機瀏覽器（若後端未設司機寫入端點，本頁與派單選單仍會即時使用此名單）。';
-  }
+  if (banner && msg) banner.textContent = msg;
 }
 
-function getStatusMeta(status) {
-  if (status === 'busy') return { text: '忙碌中', cls: 'status-busy' };
-  if (status === 'off') return { text: '休息中', cls: 'status-off' };
-  return { text: '在線候命', cls: 'status-active' };
+async function syncFromBackend() {
+  const user = getCurrentUserFromSession();
+  if (!user || !user.id) return;
+  try {
+    const res = await fetch(`${DISPATCH_API_URL}?userId=${encodeURIComponent(user.id)}`);
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.success && Array.isArray(data.drivers) && data.drivers.length > 0) {
+      drivers = data.drivers.map((d, idx) => normalizeDriverItem(d, idx)).filter(d => d.name);
+      saveDriversLocal();
+      renderDrivers();
+      updateBanner('已同步最新後端司機與帳號名冊。');
+    }
+  } catch (e) {}
+}
+
+async function postAdminAction(action, extraPayload = {}) {
+  const res = await fetch(DISPATCH_API_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action,
+      ...getAuthPayload(),
+      ...extraPayload
+    })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.success) {
+    throw new Error(data.error || '操作失敗');
+  }
+  if (Array.isArray(data.drivers)) {
+    drivers = data.drivers.map((d, idx) => normalizeDriverItem(d, idx)).filter(d => d.name);
+    saveDriversLocal();
+    renderDrivers();
+  }
+  return data;
 }
 
 function renderDrivers() {
@@ -706,20 +947,22 @@ function renderDrivers() {
   const statusFilter = filterEl ? filterEl.value : 'all';
 
   document.getElementById('stat-all').textContent = drivers.length;
-  document.getElementById('stat-active').textContent = drivers.filter(d => (d.status || 'active') === 'active').length;
-  document.getElementById('stat-off').textContent = drivers.filter(d => (d.status || 'active') !== 'active').length;
+  document.getElementById('stat-admin').textContent = drivers.filter(d => d.role === 'admin').length;
+  document.getElementById('stat-active').textContent = drivers.filter(d => d.isActive !== false && d.isApproved !== false).length;
 
   const filtered = drivers.filter(d => {
-    const st = d.status || 'active';
-    if (statusFilter !== 'all' && st !== statusFilter) return false;
-    if (!query) return true;
+    const isOk = d.isActive !== false && d.isApproved !== false;
+    if (statusFilter === 'admin' && d.role !== 'admin') return false;
+    if (statusFilter === 'active' && !isOk) return false;
+    if (statusFilter === 'restricted' && isOk) return false;
 
+    if (!query) return true;
     const digits = cleanPhone(d.phone);
     const last4 = digits.slice(-4);
     if (qDigits && (last4.includes(qDigits) || digits.includes(qDigits))) {
       return true;
     }
-    const hay = [d.name, d.phone, d.plate, d.carType, d.loginCode, d.note]
+    const hay = [d.name, d.phone, d.plate, d.carType, d.loginCode, d.note, d.role]
       .filter(Boolean)
       .join(' ')
       .toLowerCase();
@@ -728,7 +971,7 @@ function renderDrivers() {
 
   const listEl = document.getElementById('drivers-list');
   if (filtered.length === 0) {
-    listEl.innerHTML = `<div class="empty-state">暫時未有符合條件嘅司機資料</div>`;
+    listEl.innerHTML = `<div class="empty-state">暫時未有符合條件嘅司機或帳號資料</div>`;
     return;
   }
 
@@ -736,14 +979,27 @@ function renderDrivers() {
     const realIndex = drivers.indexOf(d);
     const phoneDigits = cleanPhone(d.phone);
     const last4 = phoneDigits ? phoneDigits.slice(-4) : '-';
-    const stMeta = getStatusMeta(d.status || 'active');
+    const isAdmin = d.role === 'admin';
+    const isActive = d.isActive !== false;
+    const isApproved = d.isApproved !== false;
+
+    const roleBadge = isAdmin
+      ? `<span class="badge badge-admin"><i class="fa-solid fa-crown"></i> 管理員</span>`
+      : `<span class="badge badge-driver">司機</span>`;
+
+    const permBadge = (!isActive)
+      ? `<span class="badge badge-off">已停用</span>`
+      : (!isApproved
+          ? `<span class="badge badge-off">未批準接單</span>`
+          : `<span class="badge badge-ok">已啟用接單</span>`);
 
     return `
       <article class="driver-card">
         <div class="driver-card-top">
           <div class="driver-name-group">
             <span class="driver-name"><i class="fa-solid fa-id-card"></i> ${escapeHtml(d.name)}</span>
-            <span class="status-badge ${stMeta.cls}">${stMeta.text}</span>
+            ${roleBadge}
+            ${permBadge}
           </div>
           <span style="color:var(--text-muted); font-weight:700;">帳號：${escapeHtml(d.loginCode || '-')}</span>
         </div>
@@ -771,6 +1027,18 @@ function renderDrivers() {
 
         <div class="driver-actions">
           ${phoneDigits ? `<a href="tel:+852${escapeHtml(phoneDigits)}" class="btn-secondary" style="text-decoration:none;"><i class="fa-solid fa-phone"></i> 致電</a>` : ''}
+          <button type="button" class="btn-role" onclick="toggleRole(${realIndex})">
+            <i class="fa-solid fa-user-shield"></i>
+            <span>${isAdmin ? '改為司機' : '設為管理員'}</span>
+          </button>
+          <button type="button" class="btn-secondary" onclick="toggleActive(${realIndex})">
+            <i class="fa-solid fa-power-off"></i>
+            <span>${isActive ? '停用帳號' : '啟用帳號'}</span>
+          </button>
+          <button type="button" class="btn-secondary" onclick="toggleApproved(${realIndex})">
+            <i class="fa-solid fa-key"></i>
+            <span>${isApproved ? '收回接單' : '批準接單'}</span>
+          </button>
           <button type="button" class="btn-secondary" onclick="openDriverModal(${realIndex})">
             <i class="fa-solid fa-pen"></i> 編輯
           </button>
@@ -781,6 +1049,70 @@ function renderDrivers() {
       </article>
     `;
   }).join('');
+}
+
+async function toggleRole(index) {
+  const target = drivers[index];
+  if (!target) return;
+  const nextRole = target.role === 'admin' ? 'driver' : 'admin';
+  const actionText = nextRole === 'admin' ? '指派為管理員' : '改回普通司機';
+  if (!confirm(`確定要將「${target.name}」${actionText}嗎？`)) return;
+
+  target.role = nextRole;
+  target.isApproved = true;
+  saveDriversLocal();
+  renderDrivers();
+
+  try {
+    await postAdminAction('set_role', {
+      targetId: target.id,
+      targetLoginCode: target.loginCode,
+      role: nextRole
+    });
+    updateBanner(`已將「${target.name}」${actionText}。`);
+  } catch (err) {
+    alert(err.message || '更新角色失敗');
+  }
+}
+
+async function toggleActive(index) {
+  const target = drivers[index];
+  if (!target) return;
+  const nextActive = !(target.isActive !== false);
+  target.isActive = nextActive;
+  saveDriversLocal();
+  renderDrivers();
+
+  try {
+    await postAdminAction('set_permission', {
+      targetId: target.id,
+      targetLoginCode: target.loginCode,
+      isActive: nextActive
+    });
+    updateBanner(`已${nextActive ? '啟用' : '停用'}「${target.name}」嘅帳號。`);
+  } catch (err) {
+    alert(err.message || '更新啟用狀態失敗');
+  }
+}
+
+async function toggleApproved(index) {
+  const target = drivers[index];
+  if (!target) return;
+  const nextApproved = !(target.isApproved !== false);
+  target.isApproved = nextApproved;
+  saveDriversLocal();
+  renderDrivers();
+
+  try {
+    await postAdminAction('set_permission', {
+      targetId: target.id,
+      targetLoginCode: target.loginCode,
+      isApproved: nextApproved
+    });
+    updateBanner(`已${nextApproved ? '批準' : '收回'}「${target.name}」嘅接單權限。`);
+  } catch (err) {
+    alert(err.message || '更新接單權限失敗');
+  }
 }
 
 function openDriverModal(index = -1) {
@@ -797,14 +1129,18 @@ function openDriverModal(index = -1) {
     document.getElementById('driver-phone').value = cleanPhone(d.phone) || '';
     document.getElementById('driver-plate').value = d.plate || '';
     document.getElementById('driver-car-type').value = d.carType || '混能';
-    document.getElementById('driver-status').value = d.status || 'active';
+    document.getElementById('driver-role').value = d.role === 'admin' ? 'admin' : 'driver';
+    document.getElementById('driver-is-active').checked = d.isActive !== false;
+    document.getElementById('driver-is-approved').checked = d.isApproved !== false;
     document.getElementById('driver-note').value = d.note || '';
   } else {
     titleEl.textContent = '新增司機';
     idxEl.value = '-1';
     document.getElementById('driver-form').reset();
     document.getElementById('driver-car-type').value = '混能';
-    document.getElementById('driver-status').value = 'active';
+    document.getElementById('driver-role').value = 'driver';
+    document.getElementById('driver-is-active').checked = true;
+    document.getElementById('driver-is-approved').checked = true;
   }
 
   backdrop.classList.remove('hidden');
@@ -828,11 +1164,13 @@ async function handleSaveDriver(e) {
   const phone = cleanPhone(document.getElementById('driver-phone').value.trim());
   const plate = document.getElementById('driver-plate').value.trim().toUpperCase();
   const carType = document.getElementById('driver-car-type').value;
-  const status = document.getElementById('driver-status').value;
+  const role = document.getElementById('driver-role').value === 'admin' ? 'admin' : 'driver';
+  const isActive = document.getElementById('driver-is-active').checked;
+  const isApproved = document.getElementById('driver-is-approved').checked;
   const note = document.getElementById('driver-note').value.trim();
 
   if (!name || !loginCode || !phone) {
-    alert('請填寫司機姓名、登入編號及聯絡電話');
+    alert('請填寫姓名、登入編號及聯絡電話');
     return;
   }
 
@@ -843,7 +1181,9 @@ async function handleSaveDriver(e) {
     phone,
     plate,
     carType,
-    status,
+    role,
+    isActive,
+    isApproved,
     note
   };
 
@@ -856,18 +1196,30 @@ async function handleSaveDriver(e) {
   saveDriversLocal();
   renderDrivers();
   closeDriverModal();
-  await syncDriverToBackend(idx >= 0 ? 'update_driver' : 'create_driver', record);
+
+  try {
+    await postAdminAction(idx >= 0 ? 'update_driver' : 'create_driver', { driver: record });
+    updateBanner('已儲存並同步至調度後端。');
+  } catch (err) {
+    alert(err.message || '同步後端失敗，已暫存於本機');
+  }
 }
 
 async function deleteDriver(index) {
   const target = drivers[index];
   if (!target) return;
-  if (!confirm(`確定要刪除司機「${target.name}」嘅資料嗎？`)) return;
+  if (!confirm(`確定要刪除「${target.name}」嘅資料嗎？`)) return;
 
   drivers.splice(index, 1);
   saveDriversLocal();
   renderDrivers();
-  await syncDriverToBackend('delete_driver', target);
+
+  try {
+    await postAdminAction('delete_driver', { driver: target });
+    updateBanner('已從後端刪除資料。');
+  } catch (err) {
+    alert(err.message || '後端刪除失敗');
+  }
 }
 
 function exportDriversJson() {
@@ -895,17 +1247,7 @@ function handleImportDriversJson(e) {
         alert('JSON 格式需為司機陣列');
         return;
       }
-      drivers = parsed.map((item, i) => ({
-        id: String(item.id || item.loginCode || `driver_${i + 1}`),
-        loginCode: String(item.loginCode || item.id || `driver_${i + 1}`),
-        name: String(item.name || '').trim(),
-        phone: cleanPhone(item.phone),
-        plate: String(item.plate || '').trim(),
-        carType: String(item.carType || '混能').trim(),
-        status: ['active', 'busy', 'off'].includes(item.status) ? item.status : 'active',
-        note: String(item.note || '').trim()
-      })).filter(d => d.name);
-
+      drivers = parsed.map((item, i) => normalizeDriverItem(item, i)).filter(d => d.name);
       saveDriversLocal();
       renderDrivers();
       alert('已匯入司機名單');
@@ -939,8 +1281,22 @@ function updateThemeLabel() {
 }
 
 updateThemeLabel();
-loadDrivers();
-renderDrivers();
+
+(function initGate() {
+  let unlockedInSession = false;
+  let savedPin = '';
+  try {
+    unlockedInSession = sessionStorage.getItem(DRIVER_ADMIN_UNLOCK_KEY) === '1';
+    savedPin = sessionStorage.getItem(DRIVER_ADMIN_PIN_SESSION_KEY) || '';
+  } catch (e) {}
+
+  const user = getCurrentUserFromSession();
+  if (unlockedInSession || (user && user.role === 'admin')) {
+    setUnlockedState(true, savedPin);
+  } else {
+    setUnlockedState(false);
+  }
+})();
 </script>
 </body>
 </html>
