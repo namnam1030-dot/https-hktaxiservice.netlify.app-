@@ -464,6 +464,12 @@
     color: var(--text-secondary);
     margin-bottom: 5px;
   }
+  .form-hint {
+    display: block;
+    color: var(--text-muted);
+    margin-top: 4px;
+    font-weight: 600;
+  }
   .form-input,
   .form-select,
   .form-textarea {
@@ -547,7 +553,7 @@
     <!-- 密碼驗證鎖畫面 -->
     <section id="admin-gate-section" class="gate-card">
       <h2><i class="fa-solid fa-lock"></i> 司機管理密碼驗證</h2>
-      <p>請輸入管理密碼以管理司機資料、指派管理員及收放帳號權限。</p>
+      <p>請輸入管理密碼以管理司機資料、設定 4 位登入密碼、指派管理員及收放帳號權限。</p>
       <div class="form-group">
         <label for="gate-pin-input">管理密碼</label>
         <input
@@ -568,7 +574,7 @@
     <!-- 管理主面板（解鎖後顯示） -->
     <section id="admin-panel-section" class="hidden">
       <div id="sync-banner" class="status-banner">
-        已解鎖司機管理；新增、修改、指派管理員或收放權限會同步至後端。
+        已解鎖司機管理；新增、修改 4 位登入密碼、指派管理員或收放權限會同步至後端。
       </div>
 
       <section class="toolbar-card">
@@ -656,6 +662,23 @@
         </div>
 
         <div class="form-group">
+          <label for="driver-login-pin">4 位數字登入密碼 *</label>
+          <input
+            type="text"
+            id="driver-login-pin"
+            class="form-input"
+            placeholder="例如：1234"
+            inputmode="numeric"
+            pattern="[0-9]{4}"
+            maxlength="4"
+            autocomplete="off"
+            oninput="sanitizeFourDigitPinInput(this)"
+            required
+          >
+          <span class="form-hint">每位司機／管理員獨立 4 位數字（0–9），用於登入接單中心。</span>
+        </div>
+
+        <div class="form-group">
           <label for="driver-phone">聯絡電話（香港 8 位數字）*</label>
           <input type="tel" id="driver-phone" class="form-input" placeholder="例如：91234567" required>
         </div>
@@ -718,6 +741,7 @@ const INITIAL_DRIVERS = [
   {
     id: 'driver1',
     loginCode: 'driver1',
+    loginPin: '1111',
     name: '張師傅',
     phone: '91111234',
     plate: 'AB 1234',
@@ -730,6 +754,7 @@ const INITIAL_DRIVERS = [
   {
     id: 'driver2',
     loginCode: 'driver2',
+    loginPin: '2222',
     name: '黃師傅',
     phone: '92225678',
     plate: 'CD 5678',
@@ -751,6 +776,19 @@ function cleanPhone(raw) {
     return digits.slice(3);
   }
   return digits;
+}
+
+function normalizeFourDigitPin(raw) {
+  const digits = String(raw ?? '').replace(/\D/g, '').slice(0, 4);
+  return /^\d{4}$/.test(digits) ? digits : '';
+}
+
+function sanitizeFourDigitPinInput(inputEl) {
+  if (!inputEl) return;
+  const cleaned = String(inputEl.value || '').replace(/\D/g, '').slice(0, 4);
+  if (inputEl.value !== cleaned) {
+    inputEl.value = cleaned;
+  }
 }
 
 function escapeHtml(str) {
@@ -866,9 +904,14 @@ function lockAdminPanel() {
 function normalizeDriverItem(item, i = 0) {
   const loginCode = String(item.loginCode || item.login_code || item.id || `driver_${i + 1}`).trim();
   const name = String(item.name || item.display_name || item.driverName || item.driver_name || '').trim();
+  const pin = normalizeFourDigitPin(
+    item.loginPin ?? item.login_pin ?? item.pin ?? item.passcode ?? item.password ?? ''
+  );
   return {
     id: String(item.id || loginCode || `driver_${i + 1}`),
     loginCode,
+    loginPin: pin,
+    pin,
     name,
     phone: cleanPhone(item.phone || item.driverPhone || item.driver_phone || ''),
     plate: String(item.plate || item.plate_no || item.carPlate || item.car_plate || '').trim().toUpperCase(),
@@ -977,7 +1020,7 @@ function renderDrivers() {
     if (qDigits && (last4.includes(qDigits) || digits.includes(qDigits))) {
       return true;
     }
-    const hay = [d.name, d.phone, d.plate, d.carType, d.loginCode, d.note, d.role]
+    const hay = [d.name, d.phone, d.plate, d.carType, d.loginCode, d.loginPin, d.note, d.role]
       .filter(Boolean)
       .join(' ')
       .toLowerCase();
@@ -994,6 +1037,7 @@ function renderDrivers() {
     const realIndex = drivers.indexOf(d);
     const phoneDigits = cleanPhone(d.phone);
     const last4 = phoneDigits ? phoneDigits.slice(-4) : '-';
+    const pinDisplay = normalizeFourDigitPin(d.loginPin || d.pin) || '未設定';
     const isAdmin = d.role === 'admin';
     const isActive = d.isActive !== false;
     const isApproved = d.isApproved !== false;
@@ -1025,8 +1069,8 @@ function renderDrivers() {
             <span class="meta-val">${escapeHtml(phoneDigits || '-')}</span>
           </div>
           <div class="driver-meta-cell">
-            <span class="meta-key">尾 4 位</span>
-            <span class="meta-val" style="color:var(--fare-color);">${escapeHtml(last4)}</span>
+            <span class="meta-key">登入密碼</span>
+            <span class="meta-val" style="color:var(--fare-color);">${escapeHtml(pinDisplay)}</span>
           </div>
           <div class="driver-meta-cell">
             <span class="meta-key">車牌</span>
@@ -1134,6 +1178,7 @@ function openDriverModal(index = -1) {
   const backdrop = document.getElementById('driver-modal-backdrop');
   const titleEl = document.getElementById('driver-modal-title');
   const idxEl = document.getElementById('driver-edit-index');
+  const pinInputEl = document.getElementById('driver-login-pin');
 
   if (index >= 0 && drivers[index]) {
     const d = drivers[index];
@@ -1141,6 +1186,7 @@ function openDriverModal(index = -1) {
     idxEl.value = String(index);
     document.getElementById('driver-name').value = d.name || '';
     document.getElementById('driver-login-code').value = d.loginCode || d.id || '';
+    pinInputEl.value = normalizeFourDigitPin(d.loginPin || d.pin) || '';
     document.getElementById('driver-phone').value = cleanPhone(d.phone) || '';
     document.getElementById('driver-plate').value = d.plate || '';
     document.getElementById('driver-car-type').value = d.carType || '混能';
@@ -1152,6 +1198,7 @@ function openDriverModal(index = -1) {
     titleEl.textContent = '新增司機';
     idxEl.value = '-1';
     document.getElementById('driver-form').reset();
+    pinInputEl.value = '';
     document.getElementById('driver-car-type').value = '混能';
     document.getElementById('driver-role').value = 'driver';
     document.getElementById('driver-is-active').checked = true;
@@ -1176,6 +1223,7 @@ async function handleSaveDriver(e) {
   const idx = Number(document.getElementById('driver-edit-index').value);
   const name = document.getElementById('driver-name').value.trim();
   const loginCode = document.getElementById('driver-login-code').value.trim();
+  const loginPin = normalizeFourDigitPin(document.getElementById('driver-login-pin').value);
   const phone = cleanPhone(document.getElementById('driver-phone').value.trim());
   const plate = document.getElementById('driver-plate').value.trim().toUpperCase();
   const carType = document.getElementById('driver-car-type').value;
@@ -1189,9 +1237,17 @@ async function handleSaveDriver(e) {
     return;
   }
 
+  if (!/^\d{4}$/.test(loginPin)) {
+    alert('請設定 4 位數字登入密碼（0–9）');
+    document.getElementById('driver-login-pin').focus();
+    return;
+  }
+
   const record = {
     id: idx >= 0 && drivers[idx]?.id ? drivers[idx].id : loginCode,
     loginCode,
+    loginPin,
+    pin: loginPin,
     name,
     phone,
     plate,
@@ -1214,7 +1270,7 @@ async function handleSaveDriver(e) {
 
   try {
     await postAdminAction(idx >= 0 ? 'update_driver' : 'create_driver', { driver: record });
-    updateBanner('已儲存並同步至調度後端。');
+    updateBanner(`已儲存「${name}」嘅 4 位登入密碼及資料並同步至後端。`);
   } catch (err) {
     alert(err.message || '同步後端失敗，已暫存於本機');
   }

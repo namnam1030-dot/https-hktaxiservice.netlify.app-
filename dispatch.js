@@ -5,12 +5,12 @@ const hasVapidPrivate = Boolean(process.env.VAPID_PRIVATE_KEY);
 
 if (hasVapidPublic && hasVapidPrivate) {
   webpush.setVapidDetails(
-    process.env.VAPID_SUBJECT || 'mailto:admin@hktaxiservice.netlify.app',
+    process.env.VAPID_SUBJECT || 'mailto:hktaxi688@gmail.com',
     process.env.VAPID_PUBLIC_KEY,
     process.env.VAPID_PRIVATE_KEY
   );
   console.log('[PUSH INIT] VAPID 已設定', {
-    subject: process.env.VAPID_SUBJECT || 'mailto:admin@hktaxiservice.netlify.app',
+    subject: process.env.VAPID_SUBJECT || 'mailto:hktaxi688@gmail.com',
     publicKeyLen: String(process.env.VAPID_PUBLIC_KEY).length
   });
 } else {
@@ -85,6 +85,29 @@ exports.handler = async function (event) {
     return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
       String(val || '').trim()
     );
+  }
+
+  function normalizeDigits(val) {
+    return String(val ?? '').replace(/\D/g, '');
+  }
+
+  function extractFourDigitPin(record) {
+    if (!record || typeof record !== 'object') return '';
+    const candidates = [
+      record.login_pin,
+      record.loginPin,
+      record.pin,
+      record.passcode,
+      record.password
+    ];
+    for (const c of candidates) {
+      if (c === undefined || c === null || String(c).trim() === '') continue;
+      const digits = normalizeDigits(c);
+      if (/^\d{4}$/.test(digits)) {
+        return digits;
+      }
+    }
+    return '';
   }
 
   function buildProfileFilter(idVal, loginCodeVal) {
@@ -211,7 +234,7 @@ exports.handler = async function (event) {
         hasPrivateKey: Boolean(process.env.VAPID_PRIVATE_KEY),
         hasOrder: Boolean(order)
       });
-      return;
+      return { sentCount: 0, failedCount: 0, skipped: 'missing_config' };
     }
 
     const bookingId = order.bookingId || order.booking_id || '新訂單';
@@ -231,7 +254,9 @@ exports.handler = async function (event) {
     );
 
     console.log('[PUSH BROADCAST] 合資格接收用戶數', { count: eligibleUserIds.size });
-    if (eligibleUserIds.size === 0) return;
+    if (eligibleUserIds.size === 0) {
+      return { sentCount: 0, failedCount: 0, skipped: 'no_eligible_users' };
+    }
 
     const subs = await sbRequest(
       'push_subscriptions?select=id,user_id,endpoint,p256dh,auth&limit=500'
@@ -248,7 +273,9 @@ exports.handler = async function (event) {
       totalSubs: Array.isArray(subs) ? subs.length : 0,
       targetSubs: targetSubs.length
     });
-    if (targetSubs.length === 0) return;
+    if (targetSubs.length === 0) {
+      return { sentCount: 0, failedCount: 0, skipped: 'no_subscriptions' };
+    }
 
     const pickup = order.pickup || '未填起點';
     const dropoff = order.dropoff || '未填終點';
@@ -296,7 +323,8 @@ exports.handler = async function (event) {
             subId: row.id,
             userId: row.user_id,
             statusCode: err?.statusCode || '',
-            message: err?.message || String(err)
+            message: err?.message || String(err),
+            body: err?.body || ''
           });
           if (err && (err.statusCode === 404 || err.statusCode === 410)) {
             expiredEndpoints.push(row.endpoint);
@@ -313,13 +341,19 @@ exports.handler = async function (event) {
     });
 
     if (expiredEndpoints.length > 0) {
-      const encodedList = expiredEndpoints.map((ep) => `"${String(ep).replace(/"/g, '\\"')}"`).join(',');
-      await sbRequest(`push_subscriptions?endpoint=in.(${encodeURIComponent(encodedList)})`, {
-        method: 'DELETE'
-      }).catch((err) => {
-        console.error('[PUSH CLEANUP FAIL] 刪除失效訂閱失敗', err.message);
-      });
+      const uniqueExpired = [...new Set(expiredEndpoints)];
+      await Promise.all(
+        uniqueExpired.map((ep) =>
+          sbRequest(`push_subscriptions?endpoint=eq.${encodeURIComponent(ep)}`, {
+            method: 'DELETE'
+          }).catch((err) => {
+            console.error('[PUSH CLEANUP FAIL] 刪除失效訂閱失敗', err.message);
+          })
+        )
+      );
     }
+
+    return { sentCount, failedCount, expiredCount: expiredEndpoints.length };
   }
 
   function formatTimeHK(isoStr) {
@@ -347,6 +381,8 @@ exports.handler = async function (event) {
       carType: row.car_type || '混能',
       role: row.role || 'driver',
       note: row.note || '',
+      pin: extractFourDigitPin(row),
+      loginPin: extractFourDigitPin(row),
       isActive: row.is_active !== false,
       isApproved: row.is_approved !== false
     };
@@ -502,15 +538,40 @@ exports.handler = async function (event) {
       }
 
       // 外部落單後觸發新即時單推播廣播
-      if (action === 'notify_new_order' && body.order) {
+      if (action === 'notify_new_order') {
+        const cleanBookingId = String(
+          body.order?.bookingId || body.order?.booking_id || body.bookingId || ''
+        )
+          .trim()
+          .replace(/^#/, '');
+
+        let orderObj = body.order || null;
+        if (!orderObj && cleanBookingId) {
+          const foundRows = await sbRequest(
+            `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&limit=1`
+          ).catch(() => []);
+          orderObj = Array.isArray(foundRows) && foundRows[0] ? foundRows[0] : null;
+        }
+
         console.log('[NOTIFY NEW ORDER] 收到觸發請求', {
-          bookingId: body.order.bookingId || body.order.booking_id || ''
+          hasOrder: Boolean(orderObj),
+          bookingId: cleanBookingId,
+          topLevelKeys: Object.keys(body || {})
         });
-        await broadcastNewOrderPush(body.order);
+
+        if (!orderObj) {
+          return {
+            statusCode: 400,
+            headers,
+            body: JSON.stringify({ success: false, error: '缺少 order 物件或找不到對應訂單' })
+          };
+        }
+
+        const pushStats = await broadcastNewOrderPush(orderObj);
         return {
           statusCode: 200,
           headers,
-          body: JSON.stringify({ success: true })
+          body: JSON.stringify({ success: true, push: pushStats })
         };
       }
 
@@ -529,14 +590,24 @@ exports.handler = async function (event) {
         };
       }
 
-      // 登入驗證
+      // 登入驗證（每位司機／管理員獨立 4 位數字密碼）
       if (action === 'login') {
         const loginInput = String(body.loginCode || '').trim();
+        const inputPin = normalizeDigits(body.pin ?? body.password ?? '').slice(0, 4);
+
         if (!loginInput) {
           return {
             statusCode: 400,
             headers,
             body: JSON.stringify({ success: false, error: '請輸入登入編號或電話' })
+          };
+        }
+
+        if (!/^\d{4}$/.test(inputPin)) {
+          return {
+            statusCode: 400,
+            headers,
+            body: JSON.stringify({ success: false, error: '請輸入 4 位數字密碼（0-9）' })
           };
         }
 
@@ -581,6 +652,23 @@ exports.handler = async function (event) {
           };
         }
 
+        const storedPin = extractFourDigitPin(user);
+        if (!/^\d{4}$/.test(storedPin)) {
+          return {
+            statusCode: 403,
+            headers,
+            body: JSON.stringify({ success: false, error: '此帳號尚未設定 4 位數字密碼，請聯絡管理員' })
+          };
+        }
+
+        if (inputPin !== storedPin) {
+          return {
+            statusCode: 401,
+            headers,
+            body: JSON.stringify({ success: false, error: '登入編號、電話或 4 位數字密碼錯誤' })
+          };
+        }
+
         const drivers = await fetchDriversList().catch(() => []);
 
         return {
@@ -588,6 +676,7 @@ exports.handler = async function (event) {
           headers,
           body: JSON.stringify({
             success: true,
+            pinVerified: true,
             drivers,
             user: {
               id: user.id,
@@ -734,6 +823,10 @@ exports.handler = async function (event) {
         const plate = String(d.plate || d.plate_no || '').trim().toUpperCase();
         const carType = String(d.carType || d.car_type || '混能').trim();
         const note = String(d.note || '').trim();
+        const hasPinInput = [d.loginPin, d.login_pin, d.pin, d.password].some(
+          (v) => v !== undefined && v !== null && String(v).trim() !== ''
+        );
+        const normalizedPin = normalizeDigits(d.loginPin ?? d.login_pin ?? d.pin ?? d.password ?? '').slice(0, 4);
         const isActive = typeof d.isActive === 'boolean'
           ? d.isActive
           : (typeof d.is_active === 'boolean' ? d.is_active : true);
@@ -770,6 +863,14 @@ exports.handler = async function (event) {
           };
         }
 
+        if (hasPinInput && !/^\d{4}$/.test(normalizedPin)) {
+          return {
+            statusCode: 400,
+            headers,
+            body: JSON.stringify({ success: false, error: '登入密碼必須為 4 位數字（0-9）' })
+          };
+        }
+
         try {
           if (action === 'create_driver') {
             const insertPayload = {
@@ -783,6 +884,9 @@ exports.handler = async function (event) {
               is_active: isActive,
               is_approved: isApproved
             };
+            if (/^\d{4}$/.test(normalizedPin)) {
+              insertPayload.login_pin = normalizedPin;
+            }
             if (isUuid(d.id)) {
               insertPayload.id = String(d.id).trim();
             }
@@ -823,6 +927,9 @@ exports.handler = async function (event) {
             is_active: isActive,
             is_approved: isApproved
           };
+          if (/^\d{4}$/.test(normalizedPin)) {
+            updatePayload.login_pin = normalizedPin;
+          }
 
           const updated = await sbRequest(`profiles?${filterQuery}`, {
             method: 'PATCH',

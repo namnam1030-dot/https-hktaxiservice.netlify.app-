@@ -332,6 +332,12 @@
     outline: none;
     border-color: #0284C7;
   }
+  .login-error-text {
+    color: var(--red);
+    font-weight: 800;
+    margin-bottom: 8px;
+    min-height: 1.2em;
+  }
   .btn-primary {
     width: 100%;
     background: var(--brand-yellow);
@@ -902,7 +908,7 @@
     <!-- 1. 登入畫面 -->
     <section id="login-section" class="login-card">
       <h2><i class="fa-solid fa-id-card-clip"></i> 司機 / 管理員登入</h2>
-      <p>輸入登記編號或電話即可接收即時訂單；管理員可檢視全部訂單詳情及派單調度。</p>
+      <p>輸入登記編號或電話，以及你嘅 4 位數字密碼即可登入。</p>
 
       <div class="form-group">
         <label for="login-phone">登入編號 / 電話</label>
@@ -911,10 +917,27 @@
           id="login-phone"
           class="form-input"
           placeholder="例如：91112222 或 driver1"
+          autocomplete="username"
+          onkeydown="if(event.key==='Enter'){ document.getElementById('login-password').focus(); }"
+        >
+      </div>
+      <div class="form-group">
+        <label for="login-password">4 位數字密碼</label>
+        <input
+          type="password"
+          id="login-password"
+          class="form-input"
+          placeholder="請輸入 4 位數字密碼（例：1234）"
+          inputmode="numeric"
+          pattern="[0-9]{4}"
+          maxlength="4"
+          autocomplete="current-password"
+          oninput="sanitizeFourDigitInput(this)"
           onkeydown="if(event.key==='Enter'){ handleManualLogin(); }"
         >
       </div>
-      <button type="button" class="btn-primary" onclick="handleManualLogin()">登入系統</button>
+      <div id="login-error-msg" class="login-error-text"></div>
+      <button type="button" id="login-submit-btn" class="btn-primary" onclick="handleManualLogin()">登入系統</button>
     </section>
 
     <!-- 2. 主工作台（登入後顯示） -->
@@ -1046,6 +1069,7 @@ let availableDrivers = [];
 let activeDispatchBookingId = '';
 let pollTimer = null;
 let isVerifyingDriverAdminPin = false;
+let isLoggingIn = false;
 let swRegistration = null;
 
 // 新訂單提示音與震動狀態（系統通知統一交由 sw.js Web Push 處理，前台不彈系統通知或浮窗）
@@ -1054,6 +1078,14 @@ let isFirstOrderLoad = true;
 let soundEnabled = true;
 let audioCtx = null;
 let activeRingtoneAudio = null;
+
+function sanitizeFourDigitInput(inputEl) {
+  if (!inputEl) return;
+  const cleaned = String(inputEl.value || '').replace(/\D/g, '').slice(0, 4);
+  if (inputEl.value !== cleaned) {
+    inputEl.value = cleaned;
+  }
+}
 
 function urlBase64ToUint8Array(base64String) {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
@@ -1258,6 +1290,25 @@ function saveLocalDriversToStorage(list) {
   } catch (e) {}
 }
 
+function extractUserFourDigitPin(raw) {
+  if (!raw || typeof raw !== 'object') return '';
+  const candidates = [
+    raw.pin,
+    raw.loginPin,
+    raw.login_pin,
+    raw.passcode,
+    raw.password,
+    raw.userPin,
+    raw.user_pin
+  ];
+  for (const c of candidates) {
+    if (c === undefined || c === null) continue;
+    const digits = String(c).replace(/\D/g, '');
+    if (digits.length === 4) return digits;
+  }
+  return '';
+}
+
 function normalizeDriverEntry(item) {
   if (!item || typeof item !== 'object') return null;
   if (item.isActive === false || item.is_active === false || item.active === false) return null;
@@ -1276,6 +1327,7 @@ function normalizeDriverEntry(item) {
     phone: String(item.phone || item.driverPhone || item.driver_phone || '').trim(),
     carType: String(item.carType || item.car_type || '').trim(),
     role: String(item.role || 'driver').trim(),
+    pin: extractUserFourDigitPin(item),
     isActive: true,
     isApproved: true
   };
@@ -1341,7 +1393,6 @@ async function openDispatchModal(bookingId) {
     if (searchInput) searchInput.focus();
   }, 50);
 
-  // 主動向後端重新拉取最新司機名冊，確保派單前攞到最新名單
   await refreshOrders();
 }
 
@@ -1774,36 +1825,99 @@ function loadState() {
   }
 }
 
-async function loginByCode(code) {
+function setLoginError(msg) {
+  const el = document.getElementById('login-error-msg');
+  if (el) el.textContent = msg || '';
+}
+
+function findMatchingLocalDriverPin(code) {
+  const cleanCode = String(code || '').trim().toLowerCase();
+  const cleanCodeDigits = cleanHkPhoneDigits(code);
+  const localList = dedupeDrivers(readLocalDriversFromStorage());
+  const matched = localList.find(d => {
+    const dCode = String(d.loginCode || '').trim().toLowerCase();
+    const dId = String(d.id || '').trim().toLowerCase();
+    const dPhoneDigits = cleanHkPhoneDigits(d.phone);
+    return (
+      (cleanCode && (dCode === cleanCode || dId === cleanCode)) ||
+      (cleanCodeDigits && dPhoneDigits && dPhoneDigits === cleanCodeDigits)
+    );
+  });
+  return matched ? String(matched.pin || '').trim() : '';
+}
+
+async function loginByCode(code, pin4) {
+  if (isLoggingIn) return;
+  const submitBtn = document.getElementById('login-submit-btn');
+  isLoggingIn = true;
+  if (submitBtn) submitBtn.disabled = true;
+  setLoginError('');
+
   try {
     const res = await fetch(DISPATCH_API_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'login', loginCode: code })
+      body: JSON.stringify({
+        action: 'login',
+        loginCode: code,
+        pin: pin4,
+        password: pin4
+      })
     });
     const data = await res.json();
     if (!res.ok || !data.success) {
-      alert(data.error || '登入失敗');
+      setLoginError(data.error || '登入編號、電話或 4 位數字密碼錯誤');
       return;
     }
+
+    const expectedPin = extractUserFourDigitPin(data.user) || findMatchingLocalDriverPin(code);
+    const pinVerifiedByBackend = data.pinVerified === true || data.passwordVerified === true;
+
+    if (!pinVerifiedByBackend) {
+      if (expectedPin && pin4 !== expectedPin) {
+        setLoginError('4 位數字密碼錯誤，請重新輸入');
+        return;
+      }
+      if (!expectedPin && (data.requirePin === true || data.requirePassword === true || data.passwordRequired === true) && !pin4) {
+        setLoginError('請輸入 4 位數字密碼');
+        return;
+      }
+    }
+
     currentUser = data.user;
     syncAvailableDriversFromData(data);
     sessionStorage.setItem('taxi_pwa_user', JSON.stringify(currentUser));
+    const pwInput = document.getElementById('login-password');
+    if (pwInput) pwInput.value = '';
     isFirstOrderLoad = true;
     knownOrderIds = new Set();
     enterDashboard();
   } catch (e) {
-    alert('連線後端失敗，請檢查 Netlify Function 部署狀態');
+    setLoginError('連線後端失敗，請檢查 Netlify Function 部署狀態');
+  } finally {
+    isLoggingIn = false;
+    if (submitBtn) submitBtn.disabled = false;
   }
 }
 
 function handleManualLogin() {
-  const input = document.getElementById('login-phone').value.trim();
-  if (!input) {
-    alert('請輸入登入編號或電話');
+  const phoneInput = document.getElementById('login-phone');
+  const pwInput = document.getElementById('login-password');
+  const code = phoneInput ? phoneInput.value.trim() : '';
+  const pin4 = pwInput ? String(pwInput.value || '').replace(/\D/g, '').slice(0, 4) : '';
+
+  setLoginError('');
+  if (!code) {
+    setLoginError('請輸入登入編號或電話');
+    if (phoneInput) phoneInput.focus();
     return;
   }
-  loginByCode(input);
+  if (!/^\d{4}$/.test(pin4)) {
+    setLoginError('請輸入 4 位數字密碼（0-9）');
+    if (pwInput) pwInput.focus();
+    return;
+  }
+  loginByCode(code, pin4);
 }
 
 function logout() {
@@ -1811,6 +1925,9 @@ function logout() {
   activeDispatchBookingId = '';
   closeDispatchModal();
   closeDriverAdminPinModal();
+  setLoginError('');
+  const pwInput = document.getElementById('login-password');
+  if (pwInput) pwInput.value = '';
   isFirstOrderLoad = true;
   knownOrderIds = new Set();
   sessionStorage.removeItem('taxi_pwa_user');
