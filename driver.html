@@ -176,7 +176,6 @@
     background: rgba(0,0,0,0.12);
   }
 
-  /* 頂部導航欄與系統設定面板統一以「較大」(126%) 尺寸顯示，避免特大時徽章被切或擠壓 */
   html .topbar,
   html .topbar *,
   html .settings-drawer,
@@ -863,7 +862,7 @@
 </head>
 <body>
 
-  <!-- 頂部欄（保留標題、身份徽章、司機管理、設定、登出） -->
+  <!-- 頂部欄 -->
   <header class="topbar">
     <div class="topbar-left">
       <div class="topbar-title">
@@ -887,7 +886,7 @@
 
   <main class="container">
 
-    <!-- 功能設定抽屜：提示音開關 + 深淺主題 + 字體大小 + 經典鈴聲1/2/3 -->
+    <!-- 功能設定抽屜 -->
     <section id="settings-drawer" class="settings-drawer hidden">
       <div class="settings-drawer-header">
         <span><i class="fa-solid fa-sliders"></i> 系統設定</span>
@@ -942,15 +941,17 @@
     <!-- 1. 登入畫面 -->
     <section id="login-section" class="login-card">
       <h2><i class="fa-solid fa-id-card-clip"></i> 司機 / 管理員登入</h2>
-      <p>登入後即可接收即時訂單；管理員可檢視全部訂單詳情及接單司機狀態。</p>
+      <p>輸入登記編號或電話即可接收即時訂單；管理員可檢視全部訂單詳情及派單調度。</p>
 
       <div class="form-group">
-        <label>登入編號 / 電話</label>
-        <input type="text" id="login-phone" class="form-input" placeholder="例如：91112222 或 admin">
-      </div>
-      <div class="form-group">
-        <label>密碼 / 驗證碼</label>
-        <input type="password" id="login-pass" class="form-input" placeholder="輸入密碼">
+        <label for="login-phone">登入編號 / 電話</label>
+        <input
+          type="text"
+          id="login-phone"
+          class="form-input"
+          placeholder="例如：91112222 或 driver1"
+          onkeydown="if(event.key==='Enter'){ handleManualLogin(); }"
+        >
       </div>
       <button type="button" class="btn-primary" onclick="handleManualLogin()">登入系統</button>
 
@@ -1052,7 +1053,7 @@
     </div>
   </div>
 
-  <!-- 管理員派單彈出選單（支援放大鏡搜尋師傅電話最後 4 位數字） -->
+  <!-- 管理員派單彈出選單 -->
   <div id="dispatch-modal-backdrop" class="dispatch-modal-backdrop hidden" onclick="handleDispatchBackdropClick(event)">
     <div class="dispatch-modal" onclick="event.stopPropagation()">
       <div class="dispatch-modal-header">
@@ -1083,6 +1084,7 @@
 const DISPATCH_API_URL = '/.netlify/functions/dispatch';
 const DRIVER_ADMIN_URL = 'database.html';
 const DRIVER_ADMIN_UNLOCK_KEY = 'taxi_driver_admin_unlocked_v1';
+const DRIVER_ADMIN_PIN_SESSION_KEY = 'taxi_driver_admin_pin_v1';
 const DEFAULT_DRIVER_ADMIN_PIN = '852852';
 const DRIVERS_STORAGE_KEY = 'taxi_dispatch_drivers_v1';
 const RINGTONE_CHOICE_KEY = 'taxi_driver_ringtone_choice';
@@ -1090,16 +1092,18 @@ const SOUND_ENABLED_KEY = 'taxi_driver_sound_enabled';
 const FONT_SCALE_KEY = 'taxi_driver_font_scale';
 const VALID_FONT_SCALES = ['100%', '112%', '126%', '140%'];
 
+// 若啟用背景 Web Push，請填入對應嘅 VAPID Public Key（Base64 URL-safe）
+const VAPID_PUBLIC_KEY = '';
+
 const CLASSIC_RINGTONE_FILES = {
   classic_1: 'MSN.mp3',
   classic_2: encodeURI('msn震動.mp3'),
   classic_3: 'icq.mp3'
 };
 
-// 預設師傅名單（若後端有回傳 drivers / dispatchers 或 localStorage 有儲存，會自動合併顯示）
 const DEFAULT_DISPATCH_DRIVERS = [
-  { id: 'driver1', loginCode: 'driver1', name: '張師傅', plate: 'AB 1234', phone: '91111234', carType: '混能' },
-  { id: 'driver2', loginCode: 'driver2', name: '黃師傅', plate: 'CD 5678', phone: '92225678', carType: '六座' }
+  { id: 'driver1', loginCode: 'driver1', name: '張師傅', plate: 'AB 1234', phone: '91111234', carType: '混能', isActive: true, isApproved: true },
+  { id: 'driver2', loginCode: 'driver2', name: '黃師傅', plate: 'CD 5678', phone: '92225678', carType: '六座', isActive: true, isApproved: true }
 ];
 
 let currentUser = null;
@@ -1109,6 +1113,7 @@ let availableDrivers = [...DEFAULT_DISPATCH_DRIVERS];
 let activeDispatchBookingId = '';
 let pollTimer = null;
 let isVerifyingDriverAdminPin = false;
+let swRegistration = null;
 
 // 新訂單提示音與彈窗狀態
 let knownOrderIds = new Set();
@@ -1116,6 +1121,63 @@ let isFirstOrderLoad = true;
 let soundEnabled = true;
 let audioCtx = null;
 let activeRingtoneAudio = null;
+
+function urlBase64ToUint8Array(base64String) {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = window.atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
+async function registerAppServiceWorker() {
+  if (!('serviceWorker' in navigator)) return null;
+  try {
+    const reg = await navigator.serviceWorker.register('/sw.js');
+    swRegistration = reg;
+    return reg;
+  } catch (e) {
+    return null;
+  }
+}
+
+async function syncPushSubscriptionForCurrentUser() {
+  if (!currentUser || !currentUser.id) return;
+  if (!('Notification' in window) || !('serviceWorker' in navigator)) return;
+
+  try {
+    if (Notification.permission === 'default') {
+      await Notification.requestPermission();
+    }
+    if (Notification.permission !== 'granted') return;
+
+    const reg = swRegistration || (await navigator.serviceWorker.ready);
+    if (!reg || !reg.pushManager || !VAPID_PUBLIC_KEY) return;
+
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY)
+      });
+    }
+
+    if (sub) {
+      await fetch(DISPATCH_API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'save_push_subscription',
+          userId: currentUser.id,
+          subscription: sub.toJSON()
+        })
+      }).catch(() => {});
+    }
+  } catch (e) {}
+}
 
 function isDriverAdminUnlockedInSession() {
   try {
@@ -1125,9 +1187,12 @@ function isDriverAdminUnlockedInSession() {
   }
 }
 
-function markDriverAdminUnlockedInSession() {
+function markDriverAdminUnlockedInSession(pinValue) {
   try {
     sessionStorage.setItem(DRIVER_ADMIN_UNLOCK_KEY, '1');
+    if (pinValue) {
+      sessionStorage.setItem(DRIVER_ADMIN_PIN_SESSION_KEY, String(pinValue).trim());
+    }
   } catch (e) {}
 }
 
@@ -1222,7 +1287,7 @@ async function submitDriverAdminPin() {
   if (submitBtn) submitBtn.disabled = false;
 
   if (ok) {
-    markDriverAdminUnlockedInSession();
+    markDriverAdminUnlockedInSession(pinValue);
     closeDriverAdminPinModal();
     navigateToDriverAdmin();
   } else {
@@ -1260,6 +1325,9 @@ function syncAvailableDriversFromData(data) {
   function upsertDriverItem(item) {
     if (!item || typeof item !== 'object') return;
     if (item.role === 'admin') return;
+    if (item.isActive === false || item.is_active === false) return;
+    if (item.isApproved === false || item.is_approved === false) return;
+
     const code = String(item.loginCode || item.login_code || item.id || '').trim();
     const name = String(item.name || item.display_name || item.driverName || item.driver_name || '').trim();
     if (!code && !name) return;
@@ -1703,12 +1771,22 @@ function showNewOrderPopup(order) {
   }
 
   if ('Notification' in window && Notification.permission === 'granted') {
-    try {
-      new Notification(`新即時單 #${id}`, {
-        body: `${pickup} → ${dropoff}${fare}`,
-        icon: 'icon.jpeg'
-      });
-    } catch (e) {}
+    const notifyTitle = `新即時單 #${id}`;
+    const notifyOpts = {
+      body: `${pickup} → ${dropoff}${fare}`,
+      icon: 'icon192.jpeg',
+      badge: 'icon.jpeg',
+      tag: `order-${id}`,
+      renotify: true,
+      data: { url: '/driver.html' }
+    };
+    if (swRegistration && typeof swRegistration.showNotification === 'function') {
+      swRegistration.showNotification(notifyTitle, notifyOpts).catch(() => {});
+    } else {
+      try {
+        new Notification(notifyTitle, notifyOpts);
+      } catch (e) {}
+    }
   }
 }
 
@@ -1853,6 +1931,7 @@ function enterDashboard() {
   document.getElementById('current-user-name').innerText = currentUser.name;
   document.getElementById('current-user-plate').innerText = currentUser.plate ? `(${currentUser.plate})` : '';
 
+  syncPushSubscriptionForCurrentUser();
   refreshOrders();
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = setInterval(refreshOrders, 5000);
@@ -2643,6 +2722,7 @@ window.addEventListener('storage', function(event) {
   }
 });
 
+registerAppServiceWorker();
 loadState();
 if (currentUser) {
   enterDashboard();
