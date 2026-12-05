@@ -173,6 +173,54 @@ async function patchInstantOrderInSupabase(data, bookingId, discordMessageId, te
   }
 }
 
+async function notifyNewInstantOrderDispatch(event, bookingData, bookingId, insertedRow) {
+  try {
+    const proto =
+      (event && event.headers && (event.headers['x-forwarded-proto'] || event.headers['X-Forwarded-Proto'])) ||
+      'https';
+    const host =
+      (event && event.headers && (event.headers['x-forwarded-host'] || event.headers['host'] || event.headers['Host'])) ||
+      '';
+    if (!host) {
+      console.warn('[Dispatch Notify] 缺少 host header，跳過呼叫 dispatch');
+      return;
+    }
+
+    const dispatchUrl = `${proto}://${host}/.netlify/functions/dispatch`;
+    const orderPayload = insertedRow || {
+      booking_id: String(bookingId),
+      status: 'open',
+      pickup: String(bookingData.pickup || '').trim(),
+      dropoff: String(bookingData.dropoff || '').trim(),
+      car_type: String(bookingData.carType || bookingData.selectedCarName || '的士').trim(),
+      estimated_fare: Number(bookingData.totalFare) || 0,
+      passengers: String(bookingData.passengers || '1 人').trim(),
+      luggages: String(bookingData.luggages || '0 件').trim(),
+      remarks: String(bookingData.remarks || '').trim(),
+      customer_message: String(bookingData.customerMessage || '').trim()
+    };
+
+    const res = await fetch(dispatchUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'notify_new_order',
+        bookingId: String(bookingId),
+        order: orderPayload
+      })
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      console.warn(`[Dispatch Notify] 呼叫 dispatch 失敗 (${res.status}):`, errText);
+    } else {
+      console.log('✅ 已觸發 dispatch notify_new_order，bookingId:', bookingId);
+    }
+  } catch (e) {
+    console.warn('[Dispatch Notify] 觸發推播時出錯（不阻斷落單）：', e.message || e);
+  }
+}
+
 async function cancelConvertedInstantOrder(instantBookingId, newBookingId) {
   if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY || !instantBookingId) return;
   const cleanId = String(instantBookingId).trim().replace(/^#/, '');
@@ -433,14 +481,18 @@ exports.handler = async (event) => {
         console.log('[Test Mode] 已跳過發送即時單 Discord 及 Telegram 通知');
       }
 
+      let insertedInstantRow = null;
       try {
         if (!isEdit) {
-          await syncInstantOrderToSupabase(
+          insertedInstantRow = await syncInstantOrderToSupabase(
             bookingData,
             instantBookingId,
             discordMsgId || null,
             (tgResult && tgResult.messageId) || null
           );
+          if (!SKIP_EXTERNAL_NOTIFY) {
+            await notifyNewInstantOrderDispatch(event, bookingData, instantBookingId, insertedInstantRow);
+          }
         } else {
           await patchInstantOrderInSupabase(
             bookingData,
