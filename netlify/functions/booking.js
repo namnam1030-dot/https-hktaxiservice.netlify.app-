@@ -490,9 +490,8 @@ exports.handler = async (event) => {
             discordMsgId || null,
             (tgResult && tgResult.messageId) || null
           );
-          if (!SKIP_EXTERNAL_NOTIFY) {
-            await notifyNewInstantOrderDispatch(event, bookingData, instantBookingId, insertedInstantRow);
-          }
+          // 即使 SKIP_EXTERNAL_NOTIFY 為 true，亦照樣觸發 dispatch 推播
+          await notifyNewInstantOrderDispatch(event, bookingData, instantBookingId, insertedInstantRow);
         } else {
           await patchInstantOrderInSupabase(
             bookingData,
