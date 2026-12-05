@@ -111,7 +111,7 @@
     transition: background-color 0.2s ease, color 0.2s ease;
   }
 
-  /* 頂部導航欄 */
+  /* 頂部導航欄（固定水平排位，避免擠壓直排） */
   .topbar {
     position: sticky;
     top: 0;
@@ -129,22 +129,24 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     min-width: 0;
+    overflow: hidden;
   }
   .topbar-title {
     font-weight: 900;
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    gap: 7px;
+    gap: 6px;
     color: #000000;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
   .topbar-actions {
     display: flex;
     align-items: center;
     gap: 6px;
-    flex-wrap: wrap;
-    justify-content: flex-end;
+    flex-wrap: nowrap;
     flex-shrink: 0;
   }
   .role-badge {
@@ -153,6 +155,8 @@
     border-radius: 999px;
     background: #000000;
     color: var(--brand-yellow);
+    white-space: nowrap;
+    flex-shrink: 0;
   }
   .btn-top-action {
     background: var(--brand-yellow);
@@ -208,6 +212,29 @@
     color: var(--text-secondary);
     margin-bottom: 8px;
   }
+  .quick-toggle-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 8px;
+  }
+  .setting-toggle-btn {
+    background: var(--sub-bg);
+    color: var(--text-main);
+    border: 1.5px solid var(--border-color);
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-weight: 800;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+  }
+  .setting-toggle-btn.is-on {
+    background: var(--brand-yellow);
+    color: #000000;
+    border-color: #000000;
+  }
   .font-size-grid {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
@@ -244,10 +271,19 @@
     padding: 8px 10px;
     font-weight: 700;
   }
-  .settings-hint {
-    margin-top: 6px;
-    color: var(--text-muted);
-    line-height: 1.4;
+  .custom-audio-box {
+    margin-top: 8px;
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+  .custom-audio-input {
+    flex: 1;
+    background: var(--sub-bg);
+    color: var(--text-main);
+    border: 1.5px solid var(--border-color);
+    border-radius: 10px;
+    padding: 8px 10px;
   }
 
   /* 用戶歡迎列 */
@@ -649,7 +685,7 @@
 </head>
 <body>
 
-  <!-- 頂部欄（右上角整合 3 個功能按鍵 + 設定按鍵） -->
+  <!-- 頂部欄（只保留標題、身份徽章、設定、登出，避免擠壓） -->
   <header class="topbar">
     <div class="topbar-left">
       <div class="topbar-title">
@@ -659,15 +695,7 @@
       <span id="header-role-badge" class="role-badge hidden">司機</span>
     </div>
     <div class="topbar-actions">
-      <button type="button" id="enable-sound-btn" class="btn-top-action" onclick="unlockOrderAlertAudio(); playNewOrderChime();" title="啟用及測試新單提示音">
-        <i class="fa-solid fa-volume-high"></i>
-        <span id="sound-label">已開聲</span>
-      </button>
-      <button type="button" id="theme-toggle-btn" class="btn-top-action" onclick="toggleDriverTheme()" title="切換深淺主題色">
-        <i class="fa-solid fa-circle-half-stroke"></i>
-        <span id="theme-label">深色</span>
-      </button>
-      <button type="button" id="settings-toggle-btn" class="btn-top-action" onclick="toggleSettingsDrawer()" title="調校字體大小及新單鈴聲">
+      <button type="button" id="settings-toggle-btn" class="btn-top-action" onclick="toggleSettingsDrawer()" title="系統設定">
         <i class="fa-solid fa-sliders"></i>
         <span>設定</span>
       </button>
@@ -677,11 +705,24 @@
 
   <main class="container">
 
-    <!-- 功能設定抽屜：字體大小 + 電話系統／內置新單鈴聲 -->
+    <!-- 功能設定抽屜：提示音開關 + 深淺主題 + 字體大小 + 多款新單音效 -->
     <section id="settings-drawer" class="settings-drawer hidden">
       <div class="settings-drawer-header">
-        <span><i class="fa-solid fa-sliders"></i> 顯示與新單鈴聲設定</span>
+        <span><i class="fa-solid fa-sliders"></i> 系統設定</span>
         <button type="button" class="btn-secondary" onclick="toggleSettingsDrawer()" style="padding:4px 10px;">完成</button>
+      </div>
+
+      <div class="settings-block">
+        <div class="quick-toggle-grid">
+          <button type="button" id="enable-sound-btn" class="setting-toggle-btn is-on" onclick="toggleOrderAlertSound()">
+            <i class="fa-solid fa-volume-high"></i>
+            <span id="sound-label">已開聲</span>
+          </button>
+          <button type="button" id="theme-toggle-btn" class="setting-toggle-btn" onclick="toggleDriverTheme()">
+            <i class="fa-solid fa-circle-half-stroke"></i>
+            <span id="theme-label">深色</span>
+          </button>
+        </div>
       </div>
 
       <div class="settings-block">
@@ -695,20 +736,24 @@
       </div>
 
       <div class="settings-block">
-        <label class="settings-label"><i class="fa-solid fa-bell"></i> 新單鈴聲（電話系統／內置提示）</label>
+        <label class="settings-label"><i class="fa-solid fa-bell"></i> 新單鈴聲</label>
         <div class="ringtone-row">
           <select id="ringtone-select" class="sound-select" onchange="onRingtoneSelectChange()">
-            <option value="system_chime">🔔 系統提示音：清脆雙響</option>
-            <option value="system_urgent">🚨 系統提示音：急促三連響</option>
-            <option value="system_bell">🛎️ 系統提示音：經典門鈴</option>
-            <option value="system_voice">🗣️ 電話語音播報：有新即時訂單</option>
+            <option value="system_chime">🔔 清脆雙響</option>
+            <option value="system_urgent">🚨 急促三連響</option>
+            <option value="system_bell">🛎️ 經典叮噹門鈴</option>
+            <option value="system_taxi">🚕 的士咪錶落旗聲</option>
+            <option value="system_melody">🎵 柔和三連音</option>
+            <option value="system_phone">☎️ 傳統電話鈴聲</option>
+            <option value="system_voice">🗣️ 粵語語音播報</option>
+            <option value="custom_file">🎧 自訂音訊檔 (ringtone.mp3)</option>
           </select>
-          <button type="button" class="btn-secondary" onclick="unlockOrderAlertAudio(); playNewOrderChime();" style="padding:8px 12px;">
+          <button type="button" class="btn-secondary" onclick="unlockOrderAlertAudio(); playNewOrderChime(true);" style="padding:8px 12px;">
             試聽
           </button>
         </div>
-        <div class="settings-hint">
-          💡 網頁版受瀏覽器安全限制無法直接讀取手機內置鈴聲檔案清單，請於上方選用系統提示音／語音播報，或喺手機系統「設定 → 通知」開啟瀏覽器通知音效。
+        <div id="custom-audio-box" class="custom-audio-box hidden">
+          <input type="text" id="custom-audio-url" class="custom-audio-input" value="ringtone.mp3" placeholder="輸入音訊檔名或網址，例如 ringtone.mp3" onchange="saveCustomAudioUrl()">
         </div>
       </div>
     </section>
@@ -802,6 +847,8 @@
 <script>
 const DISPATCH_API_URL = '/.netlify/functions/dispatch';
 const RINGTONE_CHOICE_KEY = 'taxi_driver_ringtone_choice';
+const CUSTOM_AUDIO_URL_KEY = 'taxi_driver_custom_audio_url';
+const SOUND_ENABLED_KEY = 'taxi_driver_sound_enabled';
 const FONT_SCALE_KEY = 'taxi_driver_font_scale';
 const VALID_FONT_SCALES = ['100%', '112%', '126%', '140%'];
 
@@ -848,34 +895,94 @@ function setDriverFontScale(scale) {
 
 function initRingtoneSettings() {
   const selectEl = document.getElementById('ringtone-select');
+  const customBox = document.getElementById('custom-audio-box');
+  const customUrlInput = document.getElementById('custom-audio-url');
+
   let savedChoice = 'system_chime';
+  let savedCustomUrl = 'ringtone.mp3';
   try {
     const raw = localStorage.getItem(RINGTONE_CHOICE_KEY);
-    if (raw === 'urgent' || raw === 'system_urgent') savedChoice = 'system_urgent';
-    else if (raw === 'bell' || raw === 'system_bell') savedChoice = 'system_bell';
-    else if (raw === 'voice' || raw === 'system_voice') savedChoice = 'system_voice';
-    else if (raw) savedChoice = 'system_chime';
+    const validChoices = [
+      'system_chime',
+      'system_urgent',
+      'system_bell',
+      'system_taxi',
+      'system_melody',
+      'system_phone',
+      'system_voice',
+      'custom_file'
+    ];
+    if (raw && validChoices.includes(raw)) {
+      savedChoice = raw;
+    } else if (raw === 'urgent') {
+      savedChoice = 'system_urgent';
+    } else if (raw === 'bell') {
+      savedChoice = 'system_bell';
+    } else if (raw === 'voice') {
+      savedChoice = 'system_voice';
+    }
+
+    const storedUrl = localStorage.getItem(CUSTOM_AUDIO_URL_KEY);
+    if (storedUrl) savedCustomUrl = storedUrl;
   } catch (e) {}
 
-  if (selectEl) {
-    selectEl.value = savedChoice;
-  }
+  if (customUrlInput) customUrlInput.value = savedCustomUrl;
+  if (selectEl) selectEl.value = savedChoice;
+  if (customBox) customBox.classList.toggle('hidden', savedChoice !== 'custom_file');
+}
+
+function saveCustomAudioUrl() {
+  const customUrlInput = document.getElementById('custom-audio-url');
+  if (!customUrlInput) return;
+  const val = customUrlInput.value.trim() || 'ringtone.mp3';
+  customUrlInput.value = val;
+  try {
+    localStorage.setItem(CUSTOM_AUDIO_URL_KEY, val);
+  } catch (e) {}
 }
 
 function onRingtoneSelectChange() {
   const selectEl = document.getElementById('ringtone-select');
+  const customBox = document.getElementById('custom-audio-box');
   if (!selectEl) return;
+
+  const choice = selectEl.value;
   try {
-    localStorage.setItem(RINGTONE_CHOICE_KEY, selectEl.value);
+    localStorage.setItem(RINGTONE_CHOICE_KEY, choice);
   } catch (e) {}
+
+  if (customBox) {
+    customBox.classList.toggle('hidden', choice !== 'custom_file');
+  }
+
   unlockOrderAlertAudio();
-  playNewOrderChime();
+  playNewOrderChime(true);
 }
 
 function updateSoundButtonState() {
+  const btn = document.getElementById('enable-sound-btn');
   const label = document.getElementById('sound-label');
+  if (btn) {
+    btn.classList.toggle('is-on', soundEnabled);
+    const icon = btn.querySelector('i');
+    if (icon) {
+      icon.className = soundEnabled ? 'fa-solid fa-volume-high' : 'fa-solid fa-volume-xmark';
+    }
+  }
   if (label) {
-    label.textContent = soundEnabled ? '已開聲' : '提示音';
+    label.textContent = soundEnabled ? '已開聲' : '已靜音';
+  }
+}
+
+function toggleOrderAlertSound() {
+  soundEnabled = !soundEnabled;
+  try {
+    localStorage.setItem(SOUND_ENABLED_KEY, soundEnabled ? '1' : '0');
+  } catch (e) {}
+  updateSoundButtonState();
+  if (soundEnabled) {
+    unlockOrderAlertAudio();
+    playNewOrderChime(true);
   }
 }
 
@@ -888,8 +995,6 @@ function unlockOrderAlertAudio() {
     if (audioCtx && audioCtx.state === 'suspended') {
       audioCtx.resume();
     }
-    soundEnabled = true;
-    updateSoundButtonState();
     if ('Notification' in window && Notification.permission === 'default') {
       Notification.requestPermission().catch(() => {});
     }
@@ -922,10 +1027,28 @@ function playSynthNotes(notes, waveType = 'triangle') {
   });
 }
 
-function playNewOrderChime() {
-  if (!soundEnabled) return;
+function playNewOrderChime(forcePreview = false) {
+  if (!soundEnabled && !forcePreview) return;
   const selectEl = document.getElementById('ringtone-select');
   const choice = selectEl ? selectEl.value : 'system_chime';
+
+  if (choice === 'custom_file') {
+    const customUrlInput = document.getElementById('custom-audio-url');
+    const audioUrl = (customUrlInput && customUrlInput.value.trim()) || 'ringtone.mp3';
+    try {
+      const audio = new Audio(audioUrl);
+      const p = audio.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => {
+          playSynthNotes([
+            { freq: 880, start: 0, dur: 0.14 },
+            { freq: 1174.66, start: 0.16, dur: 0.16 }
+          ], 'triangle');
+        });
+      }
+      return;
+    } catch (e) {}
+  }
 
   if (choice === 'system_voice' && 'speechSynthesis' in window) {
     try {
@@ -951,6 +1074,29 @@ function playNewOrderChime() {
         { freq: 1318.5, start: 0, dur: 0.28 },
         { freq: 987.77, start: 0.28, dur: 0.45 }
       ], 'sine');
+    } else if (choice === 'system_taxi') {
+      playSynthNotes([
+        { freq: 1975.53, start: 0, dur: 0.08 },
+        { freq: 2637.02, start: 0.09, dur: 0.12 },
+        { freq: 1975.53, start: 0.25, dur: 0.08 },
+        { freq: 2637.02, start: 0.34, dur: 0.16 }
+      ], 'square');
+    } else if (choice === 'system_melody') {
+      playSynthNotes([
+        { freq: 523.25, start: 0, dur: 0.14 },
+        { freq: 659.25, start: 0.15, dur: 0.14 },
+        { freq: 783.99, start: 0.30, dur: 0.16 },
+        { freq: 1046.5, start: 0.48, dur: 0.28 }
+      ], 'sine');
+    } else if (choice === 'system_phone') {
+      playSynthNotes([
+        { freq: 932.33, start: 0, dur: 0.09 },
+        { freq: 1174.66, start: 0.09, dur: 0.09 },
+        { freq: 932.33, start: 0.18, dur: 0.09 },
+        { freq: 1174.66, start: 0.27, dur: 0.09 },
+        { freq: 932.33, start: 0.50, dur: 0.09 },
+        { freq: 1174.66, start: 0.59, dur: 0.09 }
+      ], 'triangle');
     } else {
       playSynthNotes([
         { freq: 880, start: 0, dur: 0.14 },
@@ -1028,7 +1174,7 @@ function handleNewOrderAlerts(allOrders) {
   knownOrderIds = currentIds;
 
   if (newlyArrived.length > 0) {
-    playNewOrderChime();
+    playNewOrderChime(false);
     showNewOrderPopup(newlyArrived[0]);
   }
 }
@@ -1043,7 +1189,7 @@ function applyThemeState(isLight) {
 
   const label = document.getElementById('theme-label');
   if (label) {
-    label.textContent = isLight ? '深色' : '淺色';
+    label.textContent = isLight ? '淺色模式' : '深色模式';
   }
 }
 
@@ -1063,8 +1209,14 @@ function loadState() {
     ? document.documentElement.style.fontSize
     : '112%';
   updateFontScaleButtons(activeScale);
+
+  try {
+    const savedSound = localStorage.getItem(SOUND_ENABLED_KEY);
+    if (savedSound === '0') soundEnabled = false;
+  } catch (e) {}
   updateSoundButtonState();
   initRingtoneSettings();
+
   const savedUser = sessionStorage.getItem('taxi_pwa_user');
   if (savedUser) {
     try { currentUser = JSON.parse(savedUser); } catch (e) {}
