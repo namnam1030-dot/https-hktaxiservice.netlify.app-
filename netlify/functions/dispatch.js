@@ -81,6 +81,24 @@ exports.handler = async function (event) {
     return data;
   }
 
+  async function patchOrderSafe(filterQuery, fullPatch, fallbackPatch) {
+    try {
+      return await sbRequest(`instant_orders?${filterQuery}`, {
+        method: 'PATCH',
+        body: JSON.stringify(fullPatch)
+      });
+    } catch (err) {
+      const msg = String(err?.message || '');
+      if (fallbackPatch && /column|does not exist|schema cache/i.test(msg)) {
+        return await sbRequest(`instant_orders?${filterQuery}`, {
+          method: 'PATCH',
+          body: JSON.stringify(fallbackPatch)
+        });
+      }
+      throw err;
+    }
+  }
+
   function isUuid(val) {
     return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
       String(val || '').trim()
@@ -166,21 +184,7 @@ exports.handler = async function (event) {
     const p256dh = String(sub.keys?.p256dh || '').trim();
     const auth = String(sub.keys?.auth || '').trim();
 
-    console.log('[PUSH SUB] 收到 save_push_subscription 請求', {
-      userId,
-      hasEndpoint: Boolean(endpoint),
-      endpointPreview: endpoint ? `${endpoint.slice(0, 45)}...` : '',
-      hasP256dh: Boolean(p256dh),
-      hasAuth: Boolean(auth)
-    });
-
     if (!userId || !endpoint || !p256dh || !auth) {
-      console.warn('[PUSH SUB] 缺少必要欄位，拒絕寫入', {
-        userId: Boolean(userId),
-        endpoint: Boolean(endpoint),
-        p256dh: Boolean(p256dh),
-        auth: Boolean(auth)
-      });
       return {
         statusCode: 400,
         headers,
@@ -188,64 +192,39 @@ exports.handler = async function (event) {
       };
     }
 
-    try {
-      const savedRows = await sbRequest('push_subscriptions?on_conflict=endpoint', {
-        method: 'POST',
-        headers: {
-          Prefer: 'resolution=merge-duplicates,return=representation'
-        },
-        body: JSON.stringify([
-          {
-            user_id: userId,
-            endpoint,
-            p256dh,
-            auth,
-            updated_at: new Date().toISOString()
-          }
-        ])
-      });
+    const savedRows = await sbRequest('push_subscriptions?on_conflict=endpoint', {
+      method: 'POST',
+      headers: {
+        Prefer: 'resolution=merge-duplicates,return=representation'
+      },
+      body: JSON.stringify([
+        {
+          user_id: userId,
+          endpoint,
+          p256dh,
+          auth,
+          updated_at: new Date().toISOString()
+        }
+      ])
+    });
 
-      console.log('[PUSH SUB] 成功寫入／更新 push_subscriptions', {
-        userId,
-        rowCount: Array.isArray(savedRows) ? savedRows.length : 0,
-        savedId: Array.isArray(savedRows) && savedRows[0] ? savedRows[0].id : null
-      });
-
-      return {
-        statusCode: 200,
-        headers,
-        body: JSON.stringify({ success: true })
-      };
-    } catch (err) {
-      console.error('[PUSH SUB ERROR] 寫入 push_subscriptions 失敗', {
-        userId,
-        message: err.message,
-        code: err.code || '',
-        status: err.status || ''
-      });
-      throw err;
-    }
+    return {
+      statusCode: 200,
+      headers,
+      body: JSON.stringify({ success: true, count: Array.isArray(savedRows) ? savedRows.length : 0 })
+    };
   }
 
   async function broadcastNewOrderPush(order) {
     if (!process.env.VAPID_PUBLIC_KEY || !process.env.VAPID_PRIVATE_KEY || !order) {
-      console.warn('[PUSH BROADCAST] 略過推播：缺少 VAPID 金鑰或 order 資料', {
-        hasPublicKey: Boolean(process.env.VAPID_PUBLIC_KEY),
-        hasPrivateKey: Boolean(process.env.VAPID_PRIVATE_KEY),
-        hasOrder: Boolean(order)
-      });
       return { sentCount: 0, failedCount: 0, skipped: 'missing_config' };
     }
 
     const bookingId = order.bookingId || order.booking_id || '新訂單';
-    console.log('[PUSH BROADCAST] 開始準備發送新單推播', { bookingId });
 
     const activeProfiles = await sbRequest(
       'profiles?select=id,role,is_active,is_approved&limit=200'
-    ).catch((err) => {
-      console.error('[PUSH BROADCAST] 讀取 profiles 失敗', err.message);
-      return [];
-    });
+    ).catch(() => []);
 
     const eligibleUserIds = new Set(
       (Array.isArray(activeProfiles) ? activeProfiles : [])
@@ -253,26 +232,18 @@ exports.handler = async function (event) {
         .map((p) => String(p.id))
     );
 
-    console.log('[PUSH BROADCAST] 合資格接收用戶數', { count: eligibleUserIds.size });
     if (eligibleUserIds.size === 0) {
       return { sentCount: 0, failedCount: 0, skipped: 'no_eligible_users' };
     }
 
     const subs = await sbRequest(
       'push_subscriptions?select=id,user_id,endpoint,p256dh,auth&limit=500'
-    ).catch((err) => {
-      console.error('[PUSH BROADCAST] 讀取 push_subscriptions 失敗', err.message);
-      return [];
-    });
+    ).catch(() => []);
 
     const targetSubs = (Array.isArray(subs) ? subs : []).filter((s) =>
       eligibleUserIds.has(String(s.user_id))
     );
 
-    console.log('[PUSH BROADCAST] 命中訂閱數', {
-      totalSubs: Array.isArray(subs) ? subs.length : 0,
-      targetSubs: targetSubs.length
-    });
     if (targetSubs.length === 0) {
       return { sentCount: 0, failedCount: 0, skipped: 'no_subscriptions' };
     }
@@ -310,22 +281,8 @@ exports.handler = async function (event) {
             { TTL: 180 }
           );
           sentCount += 1;
-          console.log('[PUSH SEND OK]', {
-            bookingId,
-            subId: row.id,
-            userId: row.user_id,
-            endpointPreview: `${String(row.endpoint).slice(0, 40)}...`
-          });
         } catch (err) {
           failedCount += 1;
-          console.error('[PUSH SEND FAIL]', {
-            bookingId,
-            subId: row.id,
-            userId: row.user_id,
-            statusCode: err?.statusCode || '',
-            message: err?.message || String(err),
-            body: err?.body || ''
-          });
           if (err && (err.statusCode === 404 || err.statusCode === 410)) {
             expiredEndpoints.push(row.endpoint);
           }
@@ -333,22 +290,13 @@ exports.handler = async function (event) {
       })
     );
 
-    console.log('[PUSH BROADCAST DONE]', {
-      bookingId,
-      sentCount,
-      failedCount,
-      expiredCount: expiredEndpoints.length
-    });
-
     if (expiredEndpoints.length > 0) {
       const uniqueExpired = [...new Set(expiredEndpoints)];
       await Promise.all(
         uniqueExpired.map((ep) =>
           sbRequest(`push_subscriptions?endpoint=eq.${encodeURIComponent(ep)}`, {
             method: 'DELETE'
-          }).catch((err) => {
-            console.error('[PUSH CLEANUP FAIL] 刪除失效訂閱失敗', err.message);
-          })
+          }).catch(() => {})
         )
       );
     }
@@ -359,8 +307,10 @@ exports.handler = async function (event) {
   function formatTimeHK(isoStr) {
     if (!isoStr) return null;
     try {
-      return new Date(isoStr).toLocaleTimeString('zh-HK', {
+      return new Date(isoStr).toLocaleString('zh-HK', {
         timeZone: 'Asia/Hong_Kong',
+        month: '2-digit',
+        day: '2-digit',
         hour: '2-digit',
         minute: '2-digit',
         hour12: false
@@ -438,9 +388,9 @@ exports.handler = async function (event) {
         }
       : null;
 
-    const timeLabel = claimedBy
-      ? (formatTimeHK(row.claimed_at) || '') + (row.assigned_by_admin ? ' (管理員指派)' : '')
-      : null;
+    const claimedAtDisplay = row.claimed_at ? formatTimeHK(row.claimed_at) : null;
+    const completedAtDisplay = row.completed_at ? formatTimeHK(row.completed_at) : null;
+    const cancelledAtDisplay = row.cancelled_at ? formatTimeHK(row.cancelled_at) : null;
 
     const fareMode = resolveFareModeFromRow(row);
     const customerMessage =
@@ -456,6 +406,7 @@ exports.handler = async function (event) {
       bookingId: row.booking_id,
       status: row.status,
       createdAt: formatTimeHK(row.created_at) || '剛剛',
+      createdAtIso: row.created_at || null,
       pickup: row.pickup,
       dropoff: row.dropoff,
       stopovers: row.stopovers || [],
@@ -472,12 +423,20 @@ exports.handler = async function (event) {
       customerName: row.customer_name || '客人',
       customerPhone: isAdmin || row.status !== 'open' ? row.customer_phone : null,
       claimedBy,
-      claimedAt: timeLabel
+      claimedAt: claimedAtDisplay,
+      claimedAtIso: row.claimed_at || null,
+      assignedByAdmin: Boolean(row.assigned_by_admin),
+      completedAt: completedAtDisplay,
+      completedAtIso: row.completed_at || null,
+      completedBy: row.status === 'completed' ? (claimedBy?.name || '系統／管理員') : null,
+      cancelledAt: cancelledAtDisplay,
+      cancelledAtIso: row.cancelled_at || null,
+      cancelledBy: row.status === 'cancelled' ? (row.cancelled_by || '客人／管理員') : null
     };
   }
 
   try {
-    // 1. 讀取訂單列表及帳號名單（GET）
+    // 1. 讀取訂單列表及帳號名單（GET，僅保留 7 日內數據）
     if (event.httpMethod === 'GET') {
       const params = event.queryStringParameters || {};
       const userId = String(params.userId || '').trim();
@@ -500,10 +459,20 @@ exports.handler = async function (event) {
         };
       }
 
+      const sevenDaysAgoIso = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+
+      // 背景自動清理超過 7 日嘅舊訂單
+      sbRequest(`instant_orders?created_at=lt.${encodeURIComponent(sevenDaysAgoIso)}`, {
+        method: 'DELETE'
+      }).catch(() => {});
+
       const [rows, drivers] = await Promise.all([
-        sbRequest('instant_orders?order=created_at.desc&limit=100'),
+        sbRequest(
+          `instant_orders?created_at=gte.${encodeURIComponent(sevenDaysAgoIso)}&order=created_at.desc&limit=300`
+        ).catch(() => sbRequest('instant_orders?order=created_at.desc&limit=200')),
         fetchDriversList().catch(() => [])
       ]);
+
       const list = Array.isArray(rows) ? rows : [];
 
       let filteredRows = list;
@@ -530,14 +499,10 @@ exports.handler = async function (event) {
       const body = JSON.parse(event.body || '{}');
       const action = body.action;
 
-      console.log('[POST ACTION]', { action, userId: body.userId || body.driverId || body.adminId || null });
-
-      // 儲存背景推送訂閱
       if (action === 'save_push_subscription') {
         return await handleSavePushSubscription(body);
       }
 
-      // 外部落單後觸發新即時單推播廣播
       if (action === 'notify_new_order') {
         const cleanBookingId = String(
           body.order?.bookingId || body.order?.booking_id || body.bookingId || ''
@@ -552,12 +517,6 @@ exports.handler = async function (event) {
           ).catch(() => []);
           orderObj = Array.isArray(foundRows) && foundRows[0] ? foundRows[0] : null;
         }
-
-        console.log('[NOTIFY NEW ORDER] 收到觸發請求', {
-          hasOrder: Boolean(orderObj),
-          bookingId: cleanBookingId,
-          topLevelKeys: Object.keys(body || {})
-        });
 
         if (!orderObj) {
           return {
@@ -575,7 +534,6 @@ exports.handler = async function (event) {
         };
       }
 
-      // 司機管理密碼驗證
       if (action === 'verifyDriverAdminPin') {
         const inputPin = String(body.pin || '').trim();
         const valid = Boolean(inputPin) && inputPin === driverAdminPin;
@@ -590,7 +548,6 @@ exports.handler = async function (event) {
         };
       }
 
-      // 登入驗證（每位司機／管理員獨立 4 位數字密碼）
       if (action === 'login') {
         const loginInput = String(body.loginCode || '').trim();
         const inputPin = normalizeDigits(body.pin ?? body.password ?? '').slice(0, 4);
@@ -625,9 +582,7 @@ exports.handler = async function (event) {
           .map((c) => `login_code.ilike.${encodeURIComponent(c)},phone.eq.${encodeURIComponent(c)}`)
           .join(',');
 
-        const matches = await sbRequest(
-          `profiles?or=(${orFilter})&limit=1`
-        );
+        const matches = await sbRequest(`profiles?or=(${orFilter})&limit=1`);
         const user = Array.isArray(matches) ? matches[0] : null;
 
         if (!user) {
@@ -691,7 +646,6 @@ exports.handler = async function (event) {
         };
       }
 
-      // 指派或撤銷管理員身份（set_role）
       if (action === 'set_role') {
         const auth = await authorizeAdminAction(body);
         if (!auth.ok) {
@@ -743,7 +697,6 @@ exports.handler = async function (event) {
         };
       }
 
-      // 收放帳號權限（set_permission：啟用/停用、批準/收回接單權限）
       if (action === 'set_permission') {
         const auth = await authorizeAdminAction(body);
         if (!auth.ok) {
@@ -805,7 +758,6 @@ exports.handler = async function (event) {
         };
       }
 
-      // 司機資料管理（新增 / 更新 / 刪除）
       if (action === 'create_driver' || action === 'update_driver' || action === 'delete_driver') {
         const auth = await authorizeAdminAction(body);
         if (!auth.ok) {
@@ -844,9 +796,7 @@ exports.handler = async function (event) {
             };
           }
 
-          await sbRequest(`profiles?${filterQuery}`, {
-            method: 'DELETE'
-          });
+          await sbRequest(`profiles?${filterQuery}`, { method: 'DELETE' });
           const drivers = await fetchDriversList().catch(() => []);
           return {
             statusCode: 200,
@@ -1054,15 +1004,11 @@ exports.handler = async function (event) {
           };
         }
 
-        const updated = await sbRequest(
-          `instant_orders?booking_id=eq.${encodeURIComponent(bookingId)}`,
-          {
-            method: 'PATCH',
-            body: JSON.stringify({
-              status: 'completed',
-              completed_at: new Date().toISOString()
-            })
-          }
+        const nowIso = new Date().toISOString();
+        const updated = await patchOrderSafe(
+          `booking_id=eq.${encodeURIComponent(bookingId)}`,
+          { status: 'completed', completed_at: nowIso },
+          { status: 'completed' }
         );
 
         return {
@@ -1075,7 +1021,7 @@ exports.handler = async function (event) {
         };
       }
 
-      // 管理員指派、釋放
+      // 管理員指派、改派、釋放、取消
       const { adminId, bookingId, targetDriverLoginCode } = body;
       if (!adminId || !bookingId) {
         return {
@@ -1094,7 +1040,7 @@ exports.handler = async function (event) {
         };
       }
 
-      if (action === 'assign') {
+      if (action === 'assign' || action === 'reassign') {
         if (!targetDriverLoginCode) {
           return {
             statusCode: 400,
@@ -1122,8 +1068,9 @@ exports.handler = async function (event) {
           };
         }
 
+        const statusFilter = action === 'reassign' ? 'status=eq.claimed' : 'status=eq.open';
         const updated = await sbRequest(
-          `instant_orders?booking_id=eq.${encodeURIComponent(bookingId)}&status=eq.open`,
+          `instant_orders?booking_id=eq.${encodeURIComponent(bookingId)}&${statusFilter}`,
           {
             method: 'PATCH',
             body: JSON.stringify({
@@ -1142,7 +1089,12 @@ exports.handler = async function (event) {
           return {
             statusCode: 409,
             headers,
-            body: JSON.stringify({ success: false, error: '訂單已被接走、已完成或已取消，未能指派' })
+            body: JSON.stringify({
+              success: false,
+              error: action === 'reassign'
+                ? '只可改派進行中（已接單）嘅訂單'
+                : '訂單已被接走、已完成或已取消，未能指派'
+            })
           };
         }
 
@@ -1184,6 +1136,38 @@ exports.handler = async function (event) {
           body: JSON.stringify({
             success: true,
             order: formatOrderForRole(releasedOrder || null, 'admin')
+          })
+        };
+      }
+
+      if (action === 'cancel') {
+        const nowIso = new Date().toISOString();
+        const updated = await patchOrderSafe(
+          `booking_id=eq.${encodeURIComponent(bookingId)}`,
+          {
+            status: 'cancelled',
+            cancelled_at: nowIso,
+            cancelled_by: adminAuth.adminUser?.display_name || '管理員'
+          },
+          {
+            status: 'cancelled'
+          }
+        );
+
+        if (!Array.isArray(updated) || updated.length === 0) {
+          return {
+            statusCode: 404,
+            headers,
+            body: JSON.stringify({ success: false, error: '搵唔到該訂單' })
+          };
+        }
+
+        return {
+          statusCode: 200,
+          headers,
+          body: JSON.stringify({
+            success: true,
+            order: formatOrderForRole(updated[0], 'admin')
           })
         };
       }
