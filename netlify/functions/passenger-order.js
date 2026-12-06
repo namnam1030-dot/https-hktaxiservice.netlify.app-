@@ -55,6 +55,24 @@ exports.handler = async function (event) {
     return data;
   }
 
+  async function patchOrderSafe(path, fullPatch, fallbackPatch) {
+    try {
+      return await sbRequest(path, {
+        method: 'PATCH',
+        body: JSON.stringify(fullPatch)
+      });
+    } catch (err) {
+      const msg = String(err?.message || '');
+      if (fallbackPatch && /column|does not exist|schema cache/i.test(msg)) {
+        return await sbRequest(path, {
+          method: 'PATCH',
+          body: JSON.stringify(fallbackPatch)
+        });
+      }
+      throw err;
+    }
+  }
+
   function normalizeDigits(phone) {
     const digits = String(phone || '').replace(/\D/g, '');
     if (digits.length > 8 && digits.startsWith('852')) {
@@ -103,6 +121,7 @@ exports.handler = async function (event) {
     const rawDriverPhone = isClaimed && row.claimed_by_phone
       ? normalizeDigits(row.claimed_by_phone)
       : '';
+    const isCancelled = row.status === 'cancelled';
 
     return {
       bookingId: row.booking_id,
@@ -121,7 +140,9 @@ exports.handler = async function (event) {
       canEdit: row.status === 'open',
       driverPhone: rawDriverPhone,
       driverName: isClaimed ? (row.claimed_by_name || '') : '',
-      driverPlate: isClaimed ? (row.claimed_by_plate || '') : ''
+      driverPlate: isClaimed ? (row.claimed_by_plate || '') : '',
+      cancelledAt: row.cancelled_at || null,
+      cancelledBy: isCancelled ? (row.cancelled_by || '客人自行取消') : null
     };
   }
 
@@ -142,7 +163,7 @@ exports.handler = async function (event) {
     // 0. 自動同步查詢訂單狀態（供成功頁 3 秒輪詢，不需輸入電話）
     if (action === 'status') {
       const statusRows = await sbRequest(
-        `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&select=booking_id,status,claimed_by_name,claimed_by_plate,claimed_by_phone,customer_message&limit=1`
+        `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&limit=1`
       );
       const statusOrder = Array.isArray(statusRows) ? statusRows[0] : null;
 
@@ -283,7 +304,7 @@ exports.handler = async function (event) {
       };
     }
 
-    // 3. 取消訂單（僅限 open 狀態）
+    // 3. 客人自行取消訂單（僅限 open 狀態）
     if (action === 'cancel') {
       if (order.status !== 'open') {
         return {
@@ -297,11 +318,16 @@ exports.handler = async function (event) {
         };
       }
 
-      const cancelled = await sbRequest(
+      const nowIso = new Date().toISOString();
+      const cancelled = await patchOrderSafe(
         `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&status=eq.open`,
         {
-          method: 'PATCH',
-          body: JSON.stringify({ status: 'cancelled' })
+          status: 'cancelled',
+          cancelled_at: nowIso,
+          cancelled_by: '客人自行取消'
+        },
+        {
+          status: 'cancelled'
         }
       );
 
