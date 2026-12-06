@@ -431,7 +431,7 @@ exports.handler = async function (event) {
       completedBy: row.status === 'completed' ? (claimedBy?.name || '系統／管理員') : null,
       cancelledAt: cancelledAtDisplay,
       cancelledAtIso: row.cancelled_at || null,
-      cancelledBy: row.status === 'cancelled' ? (row.cancelled_by || '客人／管理員') : null
+      cancelledBy: row.status === 'cancelled' ? (row.cancelled_by || '管理員') : null
     };
   }
 
