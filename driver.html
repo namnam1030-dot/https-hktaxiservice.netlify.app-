@@ -745,6 +745,7 @@
     display: flex;
     gap: 6px;
     flex-wrap: wrap;
+    margin-top: 10px;
   }
   .weekly-filter-btn {
     flex: 1;
@@ -1121,6 +1122,23 @@
           已完成 <strong id="wk-fare-completed" style="color:var(--fare-color);">HK$ 0</strong>
           <span style="display:block; margin-top:2px;">（系統自動保留最近一週數據，逾期自動清除）</span>
         </div>
+
+        <!-- 一週數據放大鏡搜尋 -->
+        <div class="dispatch-search-wrap">
+          <i class="fa-solid fa-magnifying-glass dispatch-search-icon"></i>
+          <input
+            type="text"
+            id="weekly-search-input"
+            class="dispatch-search-input"
+            placeholder="搜尋司機／乘客姓名、電話或號碼、單號、車牌..."
+            oninput="renderOrders()"
+            autocomplete="off"
+          >
+          <button type="button" id="weekly-search-clear" class="dispatch-search-clear hidden" onclick="clearWeeklySearch()" title="清除搜尋">
+            <i class="fa-solid fa-circle-xmark"></i>
+          </button>
+        </div>
+
         <div class="weekly-filter-row">
           <button type="button" class="weekly-filter-btn active" data-wk="all" onclick="setWeeklyFilter('all')">全部</button>
           <button type="button" class="weekly-filter-btn" data-wk="claimed" onclick="setWeeklyFilter('claimed')">進行中</button>
@@ -1738,6 +1756,77 @@ function isWithinDays(order, days) {
   const ms = getOrderReferenceMs(order);
   const diffDays = (Date.now() - ms) / (1000 * 60 * 60 * 24);
   return diffDays <= days;
+}
+
+/* ===== 一週數據搜尋輔助 ===== */
+function updateWeeklyClearSearchBtn() {
+  const inputEl = document.getElementById('weekly-search-input');
+  const clearBtn = document.getElementById('weekly-search-clear');
+  if (!inputEl || !clearBtn) return;
+  clearBtn.classList.toggle('hidden', !inputEl.value.trim());
+}
+
+function clearWeeklySearch() {
+  const inputEl = document.getElementById('weekly-search-input');
+  if (inputEl) {
+    inputEl.value = '';
+    inputEl.focus();
+  }
+  updateWeeklyClearSearchBtn();
+  renderOrders();
+}
+
+function matchesWeeklyOrderQuery(order, rawQuery) {
+  const query = String(rawQuery || '').trim();
+  if (!query) return true;
+
+  const qLower = query.toLowerCase();
+  const qDigits = query.replace(/\D/g, '');
+
+  const driverName = String(order?.claimedBy?.name || '').trim();
+  const driverLoginCode = String(order?.claimedBy?.loginCode || '').trim();
+  const driverPlate = String(order?.claimedBy?.plate || '').trim();
+  const driverPhoneDigits = cleanHkPhoneDigits(order?.claimedBy?.phone);
+
+  const customerName = String(
+    extractCustomerDisplayName(order) || order?.customerName || order?.customer_name || ''
+  ).trim();
+  const customerPhoneDigits = cleanHkPhoneDigits(order?.customerPhone || order?.customer_phone);
+
+  const auditEntries = getOrderAuditEntries(order);
+  const auditActors = auditEntries.map(e => e.actor).join(' ');
+
+  if (qDigits) {
+    const bookingDigits = String(order?.bookingId || order?.booking_id || '').replace(/\D/g, '');
+    if (
+      (driverPhoneDigits && driverPhoneDigits.includes(qDigits)) ||
+      (customerPhoneDigits && customerPhoneDigits.includes(qDigits)) ||
+      (bookingDigits && bookingDigits.includes(qDigits))
+    ) {
+      return true;
+    }
+  }
+
+  const hay = [
+    order?.bookingId,
+    order?.booking_id,
+    order?.pickup,
+    order?.dropoff,
+    order?.carType,
+    driverName,
+    driverLoginCode,
+    driverPlate,
+    order?.claimedBy?.phone,
+    customerName,
+    order?.customerPhone,
+    order?.customer_phone,
+    auditActors
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+
+  return hay.includes(qLower);
 }
 
 /* ===== 管理員「管理」彈窗 ===== */
@@ -2857,6 +2946,7 @@ function buildExtraDetailsSection(order) {
 /* ===== 渲染訂單與一週數據 ===== */
 function renderOrders() {
   const isAdmin = currentUser && currentUser.role === 'admin';
+  updateWeeklyClearSearchBtn();
 
   const openOrders = orders.filter(o => o.status === 'open' && !isOrderCancelled(o));
 
@@ -2886,6 +2976,9 @@ function renderOrders() {
   document.getElementById('count-active').innerText = activeOrders.length;
   document.getElementById('count-completed').innerText = completedRecentOrders.length;
   document.getElementById('count-claimed').innerText = completedRecentOrders.length;
+
+  const weeklySearchInput = document.getElementById('weekly-search-input');
+  const weeklyQuery = currentTab === 'weekly' && weeklySearchInput ? weeklySearchInput.value : '';
 
   if (isAdmin) {
     const wkClaimed = weeklyAllOrders.filter(o => !isOrderCancelled(o) && o.status === 'claimed');
@@ -2919,14 +3012,21 @@ function renderOrders() {
     } else {
       listToRender = weeklyAllOrders;
     }
+
+    if (String(weeklyQuery || '').trim()) {
+      listToRender = listToRender.filter(o => matchesWeeklyOrderQuery(o, weeklyQuery));
+    }
   }
 
   const container = document.getElementById('orders-list');
 
   if (listToRender.length === 0) {
+    const emptyMsg = currentTab === 'weekly' && String(weeklyQuery || '').trim()
+      ? `找不到符合「${escapeDriverHtml(weeklyQuery.trim())}」嘅一週紀錄`
+      : '暫時未有相關訂單';
     container.innerHTML = `<div class="empty-state">
       <i class="fa-solid fa-inbox" style="margin-bottom:10px; display:block;"></i>
-      暫時未有相關訂單
+      ${emptyMsg}
     </div>`;
     return;
   }
