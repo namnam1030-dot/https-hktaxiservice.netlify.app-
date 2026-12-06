@@ -467,7 +467,7 @@
     border: 1px solid var(--red);
   }
 
-  /* 狀態歷程（時間及經手人） */
+  /* 狀態歷程（僅顯示改派、取消等關鍵歷程，不重覆已接單司機與時間） */
   .status-audit-box {
     background: var(--sub-bg);
     border: 1px dashed var(--border-color);
@@ -1596,22 +1596,27 @@ function recordLocalOrderAudit(bookingId, statusKey, actorName, detailNote) {
   saveAuditLogs(map);
 }
 
+function resolveCancelActor(order, localCancel) {
+  const rawActor = String(
+    order.cancelledBy ||
+    order.cancelled_by ||
+    localCancel?.actor ||
+    ''
+  ).trim();
+
+  if (rawActor && !/客人\s*[\/／]\s*管理員|管理員\s*[\/／]\s*客人/.test(rawActor)) {
+    return rawActor;
+  }
+  if (order.cancelledByCustomer) {
+    return '客人自行取消';
+  }
+  return '管理員';
+}
+
 function getOrderAuditEntries(order) {
   const oid = String(order?.bookingId || order?.booking_id || '');
   const localMap = readAuditLogs()[oid] || {};
   const entries = [];
-
-  const claimedTime = formatAnyTimestamp(order.claimedAt || order.claimed_at || localMap.claimed?.time);
-  const claimedActor = order.claimedBy?.name || order.claimed_by_name || localMap.claimed?.actor || '';
-  if (order.status !== 'open' || claimedTime || claimedActor) {
-    if (claimedTime || claimedActor) {
-      entries.push({
-        label: '已接單',
-        actor: claimedActor || '司機',
-        time: claimedTime
-      });
-    }
-  }
 
   const reassignedTime = formatAnyTimestamp(order.reassignedAt || order.reassigned_at || localMap.reassigned?.time);
   const reassignedActor = order.reassignedBy || order.reassigned_by || localMap.reassigned?.actor || '';
@@ -1624,25 +1629,13 @@ function getOrderAuditEntries(order) {
     });
   }
 
-  const completedTime = formatAnyTimestamp(order.completedAt || order.completed_at || localMap.completed?.time);
-  const completedActor = order.completedBy || order.completed_by || localMap.completed?.actor || '';
-  if (order.status === 'completed' || completedTime || completedActor) {
-    if (completedTime || completedActor) {
-      entries.push({
-        label: '已完成',
-        actor: completedActor || order.claimedBy?.name || '經手人',
-        time: completedTime
-      });
-    }
-  }
-
   const isCancelled = isOrderCancelled(order);
   const cancelledTime = formatAnyTimestamp(order.cancelledAt || order.cancelled_at || localMap.cancelled?.time);
-  const cancelledActor = order.cancelledBy || order.cancelled_by || (order.cancelledByCustomer ? '客人自行取消' : '') || localMap.cancelled?.actor || '';
-  if (isCancelled || cancelledTime || cancelledActor) {
+  const cancelledActor = resolveCancelActor(order, localMap.cancelled);
+  if (isCancelled || cancelledTime || localMap.cancelled?.actor) {
     entries.push({
       label: '已取消',
-      actor: cancelledActor || (order.cancelledByCustomer ? '客人' : '管理員'),
+      actor: cancelledActor,
       time: cancelledTime || formatOrderPlacedTime(order)
     });
   }
@@ -2179,7 +2172,7 @@ function loadState() {
   updateSoundButtonState();
   initRingtoneSettings();
   syncAvailableDriversFromData({});
-  readAuditLogs(); // 順手清理超過 7 日嘅本機操作紀錄
+  readAuditLogs();
 
   try {
     const savedUser = localStorage.getItem('taxi_pwa_user') || sessionStorage.getItem('taxi_pwa_user');
@@ -2803,10 +2796,10 @@ function renderOrders() {
 
   const openOrders = orders.filter(o => o.status === 'open' && !isOrderCancelled(o));
 
-  // 「已完成訂單」：只顯示已完成且 3 日內，最多最近 3 單
+  // 「已完成訂單」：只顯示自己接／跟進且已完成、3 日內，最多最近 3 單（管理員亦只睇自己）
   const completedRecentOrders = orders
     .filter(o => o.status === 'completed' && !isOrderCancelled(o) && isWithinDays(o, 3))
-    .filter(o => isAdmin || (o.claimedBy && o.claimedBy.id === currentUser.id))
+    .filter(o => o.claimedBy && currentUser && String(o.claimedBy.id) === String(currentUser.id))
     .sort((a, b) => getOrderReferenceMs(b) - getOrderReferenceMs(a))
     .slice(0, 3);
 
@@ -2874,7 +2867,7 @@ function renderOrders() {
 function buildOrderCardHtml(order, isAdmin) {
   const isCancelled = isOrderCancelled(order);
   const visualStatus = isCancelled ? 'cancelled' : (order.status || 'open');
-  const isMine = order.claimedBy && currentUser && order.claimedBy.id === currentUser.id;
+  const isMine = order.claimedBy && currentUser && String(order.claimedBy.id) === String(currentUser.id);
   const cleanCustomerPhone = cleanHkPhoneDigits(order.customerPhone);
   const canViewCustomerInfo = isAdmin || (isMine && visualStatus !== 'open');
   const orderPlacedTime = formatOrderPlacedTime(order);
@@ -3175,7 +3168,7 @@ async function cancelOrder(bookingId) {
       alert(data.error || '取消訂單失敗');
       return;
     }
-    recordLocalOrderAudit(bookingId, 'cancelled', currentUser.name);
+    recordLocalOrderAudit(bookingId, 'cancelled', currentUser.name || '管理員');
     await refreshOrders();
   } catch (e) {
     alert('取消訂單請求失敗');
