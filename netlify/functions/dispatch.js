@@ -20,6 +20,109 @@ if (hasVapidPublic && hasVapidPrivate) {
   });
 }
 
+function normalizeCarTypeText(val) {
+  return String(val || '').trim().toLowerCase();
+}
+
+function isHybridCar(carTypeStr) {
+  const s = normalizeCarTypeText(carTypeStr);
+  if (!s) return false;
+  return /混能|hybrid|豐田混能|prius|comfort\s*hybrid/i.test(s);
+}
+
+function getOrderVehicleRequirementRule(order) {
+  if (!order || typeof order !== 'object') {
+    return { mode: 'all', specificCar: '' };
+  }
+
+  const combinedText = [
+    order.car_type,
+    order.carType,
+    order.vehicle_requirement,
+    order.vehicleRequirement,
+    order.customer_message,
+    order.customerMessage,
+    order.summary_text,
+    order.summaryText,
+    order.order_summary,
+    order.orderSummary,
+    order.remarks,
+    order.remark,
+    order.note
+  ]
+    .filter((v) => v !== undefined && v !== null && String(v).trim() !== '')
+    .map((v) => String(v))
+    .join('\n');
+
+  // 2. 接受混能以上任何車款：所有車可接
+  if (/接受\s*混能\s*以上\s*任何\s*車款|混能\s*以上.*任何\s*車/i.test(combinedText)) {
+    return { mode: 'all', specificCar: '' };
+  }
+
+  // 3. 接受任何五/六人車款：除混能外，所有車可接
+  if (/接受\s*任何\s*五\s*\/\s*六\s*人\s*車款|任何\s*五\s*\/\s*六\s*人\s*車|五\s*\/\s*六\s*人\s*車款/i.test(combinedText)) {
+    return { mode: 'exclude_hybrid', specificCar: '' };
+  }
+
+  // 1. 指明只接受某個車款：只限指明的該款車款接
+  const rawCarType = String(order.car_type || order.carType || '').trim();
+  const specificMatch = combinedText.match(
+    /(?:只接受|指明只接受|只限|指定車款[：:]?|預約車款[：:]?)\s*([^\n，,。；;]+)/i
+  );
+  const targetCar = (specificMatch && specificMatch[1] ? specificMatch[1] : rawCarType).trim();
+
+  if (targetCar && !/^(?:任何|不限|全部|all)$/i.test(targetCar)) {
+    return { mode: 'exact', specificCar: targetCar };
+  }
+
+  return { mode: 'all', specificCar: '' };
+}
+
+function canDriverClaimOrder(driver, order) {
+  if (!driver || !order) {
+    return { ok: false, reason: '缺少司機或訂單資料' };
+  }
+  if (String(driver.role || '').toLowerCase() === 'admin') {
+    return { ok: true, reason: '' };
+  }
+
+  const driverCar = String(driver.car_type || driver.carType || driver.car || '').trim();
+  const rule = getOrderVehicleRequirementRule(order);
+
+  if (rule.mode === 'all') {
+    return { ok: true, reason: '' };
+  }
+
+  if (rule.mode === 'exclude_hybrid') {
+    if (isHybridCar(driverCar)) {
+      return {
+        ok: false,
+        reason: '此訂單接受任何五/六人車款（混能車款不可接單）'
+      };
+    }
+    return { ok: true, reason: '' };
+  }
+
+  if (rule.mode === 'exact') {
+    const reqCar = normalizeCarTypeText(rule.specificCar);
+    const drvCar = normalizeCarTypeText(driverCar);
+    const matched = Boolean(
+      drvCar &&
+      reqCar &&
+      (drvCar === reqCar || drvCar.includes(reqCar) || reqCar.includes(drvCar))
+    );
+    if (!matched) {
+      return {
+        ok: false,
+        reason: `此訂單指明只接受「${rule.specificCar}」接單`
+      };
+    }
+    return { ok: true, reason: '' };
+  }
+
+  return { ok: true, reason: '' };
+}
+
 exports.handler = async function (event) {
   const headers = {
     'Content-Type': 'application/json; charset=utf-8',
@@ -950,7 +1053,7 @@ exports.handler = async function (event) {
         }
       }
 
-      // 司機搶單（原子條件更新防撞單）
+      // 司機搶單（車型限制校驗 + 原子條件更新防撞單）
       if (action === 'claim') {
         const { bookingId, driverId } = body;
         if (!bookingId || !driverId || !isUuid(driverId)) {
@@ -968,6 +1071,27 @@ exports.handler = async function (event) {
             statusCode: 403,
             headers,
             body: JSON.stringify({ success: false, error: '司機帳號未獲批準接單' })
+          };
+        }
+
+        const orderRows = await sbRequest(
+          `instant_orders?booking_id=eq.${encodeURIComponent(bookingId)}&limit=1`
+        );
+        const targetOrder = Array.isArray(orderRows) ? orderRows[0] : null;
+        if (!targetOrder) {
+          return {
+            statusCode: 404,
+            headers,
+            body: JSON.stringify({ success: false, error: '搵唔到該訂單' })
+          };
+        }
+
+        const carCheck = canDriverClaimOrder(driver, targetOrder);
+        if (!carCheck.ok) {
+          return {
+            statusCode: 403,
+            headers,
+            body: JSON.stringify({ success: false, error: carCheck.reason })
           };
         }
 
