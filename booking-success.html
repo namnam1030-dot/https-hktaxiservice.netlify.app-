@@ -565,6 +565,24 @@ if (!customerMessage) {
     }
 }
 
+function resolveCarRequirementFromSnapshot(snapshot, rawText) {
+    const direct = String(
+        snapshot?.carDisplayText ||
+        snapshot?.selectedCarName ||
+        snapshot?.carType ||
+        snapshot?.car_type ||
+        snapshot?.vehicleRequirement ||
+        snapshot?.vehicle_requirement ||
+        ''
+    ).trim();
+    if (direct) return direct;
+
+    const text = String(rawText || '');
+    if (/接受\s*混能\s*以上\s*任何\s*車款/i.test(text)) return '接受混能以上任何車款';
+    if (/接受\s*任何\s*五\s*\/\s*六\s*人\s*車款/i.test(text)) return '接受任何五/六人車款';
+    return '';
+}
+
 function buildCompleteSummary(rawText) {
     const text = String(rawText || '').trim();
     const isEn = (currentLang === 'en');
@@ -597,7 +615,7 @@ function buildCompleteSummary(rawText) {
     const hasWheelchair = text.includes('♿') || !!snapshot?.hasWheelchair;
     const contact = (text.match(/(?:👤\s*(?:聯絡人|Contact)[：:])\s*(.+)/)?.[1] || ((snapshot?.contactSurname || '') + ' ' + (snapshot?.contactTitle || '')).trim());
     const phone = (text.match(/(?:📞\s*(?:電話|Phone)[：:])\s*(.+)/)?.[1] || snapshot?.phone || '').trim();
-    const carDisplayText = (text.match(/(?:🚘\s*(?:預約車款|Vehicle)[：:])\s*(.+)/)?.[1] || snapshot?.carDisplayText || snapshot?.selectedCarName || '').trim();
+    const carDisplayText = (text.match(/(?:🚘\s*(?:預約車款|Vehicle)[：:])\s*(.+)/)?.[1] || resolveCarRequirementFromSnapshot(snapshot, text)).trim();
     const payments = (text.match(/(?:💳\s*(?:付款方式|Payment)[：:])\s*(.+)/)?.[1] || snapshot?.payments || '').trim();
     const fareModeLine = text.split('\n').find(l => l.trim().startsWith('💎') || l.includes('最低消費') || l.includes('Minimum charge')) || '';
     const fareTotalLine = text.split('\n').find(l => l.includes('預計車費總額') || l.includes('Estimated Total') || l.includes('最低消費') || l.includes('Minimum charge')) || '';
@@ -834,9 +852,7 @@ async function refreshInstantOrderStatus() {
             }
             syncInstantButtonsAndStatus();
         }
-    } catch (e) {
-        // 網絡暫時不穩時靜默略過，等下次 3 秒輪詢
-    }
+    } catch (e) {}
 }
 
 function startInstantStatusPolling() {

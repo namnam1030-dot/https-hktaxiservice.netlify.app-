@@ -112,7 +112,6 @@
     transition: background-color 0.2s ease, color 0.2s ease;
   }
 
-  /* 頂部導航欄 */
   .topbar {
     position: sticky;
     top: 0;
@@ -196,7 +195,6 @@
     padding: 16px;
   }
 
-  /* 功能設定抽屜面板 */
   .settings-drawer {
     background: var(--card-bg);
     border: 1.5px solid var(--border-color);
@@ -286,7 +284,6 @@
     font-weight: 700;
   }
 
-  /* 用戶歡迎列 */
   .welcome-bar {
     display: flex;
     justify-content: space-between;
@@ -318,7 +315,6 @@
     border-color: #000000;
   }
 
-  /* 登入畫面 */
   .login-card {
     background: var(--card-bg);
     border: 1px solid var(--border-color);
@@ -373,7 +369,6 @@
     margin-top: 6px;
   }
 
-  /* 分頁 Tab */
   .tabs {
     display: flex;
     gap: 8px;
@@ -398,7 +393,6 @@
     border-color: #000000;
   }
 
-  /* 訂單卡片 */
   .order-card {
     background: var(--card-bg);
     border: 1px solid var(--border-color);
@@ -490,7 +484,6 @@
     border: 1px solid var(--red);
   }
 
-  /* 狀態歷程（顯示改派、取消等關鍵歷程） */
   .status-audit-box {
     background: var(--sub-bg);
     border: 1px dashed var(--border-color);
@@ -626,7 +619,6 @@
     word-break: break-word;
   }
 
-  /* 客人資料區 */
   .customer-box {
     background: var(--sub-bg);
     border: 1px solid var(--border-color);
@@ -640,7 +632,6 @@
     font-weight: 900;
   }
 
-  /* 接單司機追蹤框 */
   .driver-track-box {
     background: var(--track-bg);
     border: 1.5px solid var(--track-border);
@@ -651,7 +642,6 @@
     line-height: 1.35;
   }
 
-  /* 操作按鈕列 */
   .action-row {
     display: flex;
     gap: 10px;
@@ -711,7 +701,6 @@
     cursor: pointer;
   }
 
-  /* 管理員一週數據收集面板 */
   .weekly-panel {
     background: var(--card-bg);
     border: 1.5px solid var(--border-color);
@@ -764,7 +753,6 @@
     border-color: var(--blue);
   }
 
-  /* 派單彈出選單與放大鏡搜尋 */
   .dispatch-modal-backdrop {
     position: fixed;
     inset: 0;
@@ -868,7 +856,6 @@
     white-space: nowrap;
   }
 
-  /* 管理員「管理」操作選單彈窗 */
   .manage-action-list {
     display: flex;
     flex-direction: column;
@@ -908,7 +895,6 @@
     border-color: var(--red);
   }
 
-  /* 司機管理密碼保護彈窗 */
   .pin-modal-backdrop {
     position: fixed;
     inset: 0;
@@ -960,7 +946,6 @@
 </head>
 <body>
 
-  <!-- 頂部欄 -->
   <header class="topbar">
     <div class="topbar-left">
       <div class="topbar-title">
@@ -984,7 +969,6 @@
 
   <main class="container">
 
-    <!-- 功能設定抽屜 -->
     <section id="settings-drawer" class="settings-drawer hidden">
       <div class="settings-drawer-header">
         <span><i class="fa-solid fa-sliders"></i> 系統設定</span>
@@ -1036,7 +1020,6 @@
       </div>
     </section>
 
-    <!-- 1. 登入畫面 -->
     <section id="login-section" class="login-card">
       <h2><i class="fa-solid fa-id-card-clip"></i> 司機 / 管理員登入</h2>
       <p>輸入登入編號，以及你嘅 4 位數字密碼即可登入。</p>
@@ -1071,10 +1054,8 @@
       <button type="button" id="login-submit-btn" class="btn-primary" onclick="handleManualLogin()">登入系統</button>
     </section>
 
-    <!-- 2. 主工作台（登入後顯示） -->
     <section id="dashboard-section" class="hidden">
 
-      <!-- 用戶歡迎列 -->
       <div class="welcome-bar">
         <div class="welcome-greeting">
           你好，<strong id="current-user-name" style="color:var(--fare-color);">-</strong>
@@ -1085,7 +1066,6 @@
         </button>
       </div>
 
-      <!-- 分頁切換 -->
       <div class="tabs">
         <button type="button" class="tab-btn active" id="tab-open" onclick="switchTab('open')">
           即時單 (<span id="count-open">0</span>)
@@ -1098,10 +1078,8 @@
         </button>
       </div>
 
-      <!-- 隱藏相容計數元素，避免外部腳本查詢報錯 -->
       <span id="count-claimed" class="hidden">0</span>
 
-      <!-- 管理員：進行中 / 已完成 / 已取消 數據收集與統計頁面 -->
       <section id="weekly-stats-section" class="weekly-panel hidden">
         <div class="weekly-summary-grid">
           <div class="weekly-sum-card">
@@ -1123,7 +1101,6 @@
           <span style="display:block; margin-top:2px;">（系統自動保留最近一週數據，逾期自動清除）</span>
         </div>
 
-        <!-- 一週數據放大鏡搜尋 -->
         <div class="dispatch-search-wrap">
           <i class="fa-solid fa-magnifying-glass dispatch-search-icon"></i>
           <input
@@ -1147,14 +1124,12 @@
         </div>
       </section>
 
-      <!-- 訂單列表容器 -->
       <div id="orders-list"></div>
 
     </section>
 
   </main>
 
-  <!-- 管理員「管理」操作彈窗 -->
   <div id="manage-modal-backdrop" class="dispatch-modal-backdrop hidden" onclick="handleManageBackdropClick(event)">
     <div class="dispatch-modal" onclick="event.stopPropagation()">
       <div class="dispatch-modal-header">
@@ -1182,7 +1157,6 @@
     </div>
   </div>
 
-  <!-- 司機管理密碼保護彈窗 -->
   <div id="driver-admin-pin-backdrop" class="pin-modal-backdrop hidden" onclick="handlePinBackdropClick(event)">
     <div class="pin-modal-card" onclick="event.stopPropagation()">
       <div class="pin-modal-header">
@@ -1209,7 +1183,6 @@
     </div>
   </div>
 
-  <!-- 管理員派單／改派彈出選單 -->
   <div id="dispatch-modal-backdrop" class="dispatch-modal-backdrop hidden" onclick="handleDispatchBackdropClick(event)">
     <div class="dispatch-modal" onclick="event.stopPropagation()">
       <div class="dispatch-modal-header">
@@ -1276,6 +1249,103 @@ let isFirstOrderLoad = true;
 let soundEnabled = true;
 let audioCtx = null;
 let activeRingtoneAudio = null;
+
+/* ===== 乘客車款要求與司機接單限制規則 ===== */
+function normalizeCarTypeText(val) {
+  return String(val || '').trim().toLowerCase();
+}
+
+function isHybridCar(carTypeStr) {
+  const s = normalizeCarTypeText(carTypeStr);
+  if (!s) return false;
+  return /混能|hybrid|豐田混能|prius|comfort\s*hybrid/i.test(s);
+}
+
+function getOrderVehicleRequirementRule(order) {
+  if (!order || typeof order !== 'object') {
+    return { mode: 'all', specificCar: '' };
+  }
+
+  const combinedText = [
+    order.carType,
+    order.car_type,
+    order.vehicleRequirement,
+    order.vehicle_requirement,
+    order.customerMessage,
+    order.customer_message,
+    order.summaryText,
+    order.summary_text,
+    order.orderSummary,
+    order.order_summary,
+    order.remarks,
+    order.remark,
+    order.note
+  ]
+    .filter(v => v !== undefined && v !== null && String(v).trim() !== '')
+    .map(v => String(v))
+    .join('\n');
+
+  // 2. 接受混能以上任何車款：所有車可接
+  if (/接受\s*混能\s*以上\s*任何\s*車款|混能\s*以上.*任何\s*車/i.test(combinedText)) {
+    return { mode: 'all', specificCar: '' };
+  }
+
+  // 3. 接受任何五/六人車款：除混能外，所有車可接
+  if (/接受\s*任何\s*五\s*\/\s*六\s*人\s*車款|任何\s*五\s*\/\s*六\s*人\s*車|五\s*\/\s*六\s*人\s*車款/i.test(combinedText)) {
+    return { mode: 'exclude_hybrid', specificCar: '' };
+  }
+
+  // 1. 指明只接受某個車款：只限指明的該款車款接
+  const rawCarType = String(order.carType || order.car_type || '').trim();
+  const specificMatch = combinedText.match(/(?:只接受|指明只接受|只限|指定車款[：:]?|預約車款[：:]?)\s*([^\n，,。；;]+)/i);
+  const targetCar = (specificMatch && specificMatch[1] ? specificMatch[1] : rawCarType).trim();
+
+  if (targetCar && !/^(?:任何|不限|全部|all)$/i.test(targetCar)) {
+    return { mode: 'exact', specificCar: targetCar };
+  }
+
+  return { mode: 'all', specificCar: '' };
+}
+
+function evaluateDriverCarEligibility(user, order) {
+  if (!user || !order) return { allowed: false, reason: '未能確認帳號資料' };
+  if (String(user.role || '').toLowerCase() === 'admin') {
+    return { allowed: true, reason: '' };
+  }
+
+  const driverCar = String(user.car || user.carType || user.car_type || user.plate || '').trim();
+  const driverVehicleType = String(user.carType || user.car_type || user.car || '').trim();
+  const rule = getOrderVehicleRequirementRule(order);
+
+  if (rule.mode === 'all') {
+    return { allowed: true, reason: '' };
+  }
+
+  if (rule.mode === 'exclude_hybrid') {
+    if (isHybridCar(driverVehicleType)) {
+      return {
+        allowed: false,
+        reason: '此單接受任何五/六人車款（混能車款不可接單）'
+      };
+    }
+    return { allowed: true, reason: '' };
+  }
+
+  if (rule.mode === 'exact') {
+    const reqCar = normalizeCarTypeText(rule.specificCar);
+    const drvCar = normalizeCarTypeText(driverVehicleType || driverCar);
+    const matched = Boolean(drvCar && reqCar && (drvCar === reqCar || drvCar.includes(reqCar) || reqCar.includes(drvCar)));
+    if (!matched) {
+      return {
+        allowed: false,
+        reason: `此單指明只接受「${rule.specificCar}」接單`
+      };
+    }
+    return { allowed: true, reason: '' };
+  }
+
+  return { allowed: true, reason: '' };
+}
 
 function sanitizeFourDigitInput(inputEl) {
   if (!inputEl) return;
@@ -1728,7 +1798,6 @@ function getOrderAuditEntries(order) {
   return entries;
 }
 
-/* ===== 狀態與時間篩選輔助 ===== */
 function isOrderCancelled(order) {
   const st = String(order?.status || '').toLowerCase();
   return st === 'cancelled' || st === 'canceled' || st === 'cancelled_by_customer' || order?.isCancelled === true || order?.is_cancelled === true;
@@ -2954,14 +3023,12 @@ function renderOrders() {
     ? orders.filter(o => !isOrderCancelled(o) && o.status === 'claimed')
     : orders.filter(o => !isOrderCancelled(o) && o.status === 'claimed' && o.claimedBy && String(o.claimedBy.id) === String(currentUser.id));
 
-  // 「已完成」：只顯示自己接／跟進且已完成、3 日內，最多最近 3 單（管理員亦只睇自己）
   const completedRecentOrders = orders
     .filter(o => o.status === 'completed' && !isOrderCancelled(o) && isWithinDays(o, 3))
     .filter(o => o.claimedBy && currentUser && String(o.claimedBy.id) === String(currentUser.id))
     .sort((a, b) => getOrderReferenceMs(b) - getOrderReferenceMs(a))
     .slice(0, 3);
 
-  // 管理員「一週數據」：一週內 進行中(claimed)、已完成(completed)、已取消(cancelled)
   const weeklyAllOrders = isAdmin
     ? orders
         .filter(o => isWithinDays(o, 7))
@@ -3138,13 +3205,24 @@ function buildOrderCardHtml(order, isAdmin) {
 
   let actionsHtml = '';
   if (!isCancelled && order.status === 'open') {
-    actionsHtml = `
-      <div class="action-row">
-        <button type="button" class="btn-accept" onclick="claimOrder('${escapeDriverHtml(order.bookingId)}')">
-          <i class="fa-solid fa-bolt"></i> 立即接單
-        </button>
-      </div>
-    `;
+    const carEligibility = evaluateDriverCarEligibility(currentUser, order);
+    if (carEligibility.allowed) {
+      actionsHtml = `
+        <div class="action-row">
+          <button type="button" class="btn-accept" onclick="claimOrder('${escapeDriverHtml(order.bookingId)}')">
+            <i class="fa-solid fa-bolt"></i> 立即接單
+          </button>
+        </div>
+      `;
+    } else {
+      actionsHtml = `
+        <div class="action-row" style="flex-direction:column; align-items:stretch; gap:6px;">
+          <button type="button" class="btn-secondary" disabled style="opacity:0.65; cursor:not-allowed; text-align:center;">
+            <i class="fa-solid fa-ban"></i> ${escapeDriverHtml(carEligibility.reason)}
+          </button>
+        </div>
+      `;
+    }
   } else if (!isCancelled && order.status === 'claimed') {
     if (canViewCustomerInfo && cleanCustomerPhone) {
       actionsHtml = `
@@ -3210,6 +3288,15 @@ function buildOrderCardHtml(order, isAdmin) {
 /* ===== 訂單操作 API ===== */
 async function claimOrder(bookingId) {
   if (!currentUser) return;
+  const targetOrder = orders.find(o => String(o.bookingId || o.booking_id) === String(bookingId));
+  if (targetOrder) {
+    const carEligibility = evaluateDriverCarEligibility(currentUser, targetOrder);
+    if (!carEligibility.allowed) {
+      alert(carEligibility.reason);
+      return;
+    }
+  }
+
   try {
     const res = await fetch(DISPATCH_API_URL, {
       method: 'POST',
