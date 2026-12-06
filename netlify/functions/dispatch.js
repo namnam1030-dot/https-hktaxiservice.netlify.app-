@@ -376,6 +376,47 @@ exports.handler = async function (event) {
     return '';
   }
 
+  function resolveCancelledByFromRow(row) {
+    if (!row || typeof row !== 'object') return '未記錄取消人';
+    const isCancelledStatus =
+      row.status === 'cancelled' ||
+      row.status === 'canceled' ||
+      row.status === 'cancelled_by_customer';
+    if (!isCancelledStatus) return null;
+
+    if (
+      row.status === 'cancelled_by_customer' ||
+      row.cancelled_by_customer === true ||
+      String(row.cancel_source || '').trim().toLowerCase() === 'customer'
+    ) {
+      return '客人自行取消';
+    }
+
+    const rawActor = String(
+      row.cancelled_by ||
+      row.canceled_by ||
+      row.cancel_operator ||
+      row.updated_by ||
+      ''
+    ).trim();
+
+    if (rawActor) {
+      const lower = rawActor.toLowerCase();
+      if (lower === 'customer' || lower === 'passenger' || rawActor === '客人') {
+        return '客人自行取消';
+      }
+      return rawActor;
+    }
+
+    const remarksText = String(row.remarks || '');
+    const remarkMatch = remarksText.match(/\[取消人[：:]\s*([^\]]+)\]/);
+    if (remarkMatch && remarkMatch[1]) {
+      return remarkMatch[1].trim();
+    }
+
+    return '未記錄取消人';
+  }
+
   function formatOrderForRole(row, role) {
     if (!row) return null;
     const isAdmin = role === 'admin';
@@ -391,6 +432,7 @@ exports.handler = async function (event) {
     const claimedAtDisplay = row.claimed_at ? formatTimeHK(row.claimed_at) : null;
     const completedAtDisplay = row.completed_at ? formatTimeHK(row.completed_at) : null;
     const cancelledAtDisplay = row.cancelled_at ? formatTimeHK(row.cancelled_at) : null;
+    const cancelledByLabel = resolveCancelledByFromRow(row);
 
     const fareMode = resolveFareModeFromRow(row);
     const customerMessage =
@@ -431,7 +473,8 @@ exports.handler = async function (event) {
       completedBy: row.status === 'completed' ? (claimedBy?.name || '系統／管理員') : null,
       cancelledAt: cancelledAtDisplay,
       cancelledAtIso: row.cancelled_at || null,
-      cancelledBy: row.status === 'cancelled' ? (row.cancelled_by || '管理員') : null
+      cancelledBy: cancelledByLabel,
+      cancelledByCustomer: cancelledByLabel === '客人自行取消'
     };
   }
 
@@ -1021,6 +1064,55 @@ exports.handler = async function (event) {
         };
       }
 
+      // 客人自行取消訂單
+      if (action === 'customer_cancel') {
+        const cleanBookingId = String(body.bookingId || '').trim();
+        if (!cleanBookingId) {
+          return {
+            statusCode: 400,
+            headers,
+            body: JSON.stringify({ success: false, error: '缺少訂單編號' })
+          };
+        }
+
+        const nowIso = new Date().toISOString();
+        const updated = await patchOrderSafe(
+          `booking_id=eq.${encodeURIComponent(cleanBookingId)}`,
+          {
+            status: 'cancelled',
+            cancelled_at: nowIso,
+            cancelled_by: '客人自行取消'
+          },
+          {
+            status: 'cancelled'
+          }
+        );
+
+        if (!Array.isArray(updated) || updated.length === 0) {
+          return {
+            statusCode: 404,
+            headers,
+            body: JSON.stringify({ success: false, error: '搵唔到該訂單' })
+          };
+        }
+
+        const resultRow = {
+          ...updated[0],
+          status: 'cancelled',
+          cancelled_at: updated[0].cancelled_at || nowIso,
+          cancelled_by: updated[0].cancelled_by || '客人自行取消'
+        };
+
+        return {
+          statusCode: 200,
+          headers,
+          body: JSON.stringify({
+            success: true,
+            order: formatOrderForRole(resultRow, 'admin')
+          })
+        };
+      }
+
       // 管理員指派、改派、釋放、取消
       const { adminId, bookingId, targetDriverLoginCode } = body;
       if (!adminId || !bookingId) {
@@ -1142,12 +1234,17 @@ exports.handler = async function (event) {
 
       if (action === 'cancel') {
         const nowIso = new Date().toISOString();
+        const cancelActorName =
+          adminAuth.adminUser?.display_name ||
+          String(body.cancelledBy || body.cancelOperator || '').trim() ||
+          '管理員';
+
         const updated = await patchOrderSafe(
           `booking_id=eq.${encodeURIComponent(bookingId)}`,
           {
             status: 'cancelled',
             cancelled_at: nowIso,
-            cancelled_by: adminAuth.adminUser?.display_name || '管理員'
+            cancelled_by: cancelActorName
           },
           {
             status: 'cancelled'
@@ -1162,12 +1259,19 @@ exports.handler = async function (event) {
           };
         }
 
+        const resultRow = {
+          ...updated[0],
+          status: 'cancelled',
+          cancelled_at: updated[0].cancelled_at || nowIso,
+          cancelled_by: updated[0].cancelled_by || cancelActorName
+        };
+
         return {
           statusCode: 200,
           headers,
           body: JSON.stringify({
             success: true,
-            order: formatOrderForRole(updated[0], 'admin')
+            order: formatOrderForRole(resultRow, 'admin')
           })
         };
       }
