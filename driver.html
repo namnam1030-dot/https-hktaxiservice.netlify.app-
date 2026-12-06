@@ -8,8 +8,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="theme-color" content="#FFF200">
 <link rel="apple-touch-icon" href="icon.jpeg">
-<link rel="manifest" href="/driver-manifest.json">
-<title>接單系統 | 24小時網約的士</title>
+<title>接單系統</title>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
 
 <!-- 搶先套用主題色與字體大小，避免閃屏 -->
@@ -436,6 +435,11 @@
     font-weight: 900;
     color: var(--fare-color);
   }
+  .order-time-meta {
+    color: var(--text-muted);
+    font-weight: 700;
+    white-space: nowrap;
+  }
   .btn-header-mini {
     padding: 4px 9px;
     border-radius: 8px;
@@ -835,7 +839,7 @@
     <div class="topbar-left">
       <div class="topbar-title">
         <i class="fa-solid fa-taxi"></i>
-        <span>接單系統</span>
+        <span>即時接單中心</span>
       </div>
       <span id="header-role-badge" class="role-badge hidden">司機</span>
     </div>
@@ -904,12 +908,6 @@
           </button>
         </div>
       </div>
-
-      <div class="settings-block">
-        <button type="button" class="btn-secondary" onclick="resetAndroidPushSubscription()" style="width:100%;">
-          <i class="fa-solid fa-bell"></i> 重設手機背景推送通知
-        </button>
-      </div>
     </section>
 
     <!-- 1. 登入畫面 -->
@@ -938,7 +936,7 @@
           inputmode="numeric"
           pattern="[0-9]{4}"
           maxlength="4"
-          autocomplete="off"
+          autocomplete="current-password"
           oninput="sanitizeFourDigitInput(this)"
           onkeydown="if(event.key==='Enter'){ handleManualLogin(); }"
         >
@@ -1116,27 +1114,20 @@ async function registerAppServiceWorker() {
   }
 }
 
-async function syncPushSubscriptionForCurrentUser(forceResubscribe = false) {
-  if (!currentUser || !currentUser.id) return false;
-  if (!('Notification' in window) || !('serviceWorker' in navigator)) return false;
+async function syncPushSubscriptionForCurrentUser() {
+  if (!currentUser || !currentUser.id) return;
+  if (!('Notification' in window) || !('serviceWorker' in navigator)) return;
 
   try {
     if (Notification.permission === 'default') {
       await Notification.requestPermission();
     }
-    if (Notification.permission !== 'granted') return false;
+    if (Notification.permission !== 'granted') return;
 
     const reg = swRegistration || (await navigator.serviceWorker.ready);
-    if (!reg || !reg.pushManager || !VAPID_PUBLIC_KEY) return false;
-
-    await reg.update().catch(() => {});
+    if (!reg || !reg.pushManager || !VAPID_PUBLIC_KEY) return;
 
     let sub = await reg.pushManager.getSubscription();
-    if (sub && forceResubscribe) {
-      await sub.unsubscribe().catch(() => {});
-      sub = null;
-    }
-
     if (!sub) {
       sub = await reg.pushManager.subscribe({
         userVisibleOnly: true,
@@ -1145,7 +1136,7 @@ async function syncPushSubscriptionForCurrentUser(forceResubscribe = false) {
     }
 
     if (sub) {
-      const res = await fetch(DISPATCH_API_URL, {
+      await fetch(DISPATCH_API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1154,26 +1145,8 @@ async function syncPushSubscriptionForCurrentUser(forceResubscribe = false) {
           subscription: sub.toJSON()
         })
       });
-      return res.ok;
     }
-    return false;
-  } catch (e) {
-    console.error('同步推送訂閱失敗', e);
-    return false;
-  }
-}
-
-async function resetAndroidPushSubscription() {
-  if (!currentUser) {
-    alert('請先登入再重設通知');
-    return;
-  }
-  const ok = await syncPushSubscriptionForCurrentUser(true);
-  if (ok) {
-    alert('已重新註冊背景推送通知！請鎖屏或切去背景發測試單試試。');
-  } else {
-    alert('重設未完成，請確認瀏覽器通知權限已設為「允許」。');
-  }
+  } catch (e) {}
 }
 
 function isDriverAdminUnlockedInSession() {
@@ -1851,10 +1824,15 @@ function loadState() {
   initRingtoneSettings();
   syncAvailableDriversFromData({});
 
-  const savedUser = sessionStorage.getItem('taxi_pwa_user');
-  if (savedUser) {
-    try { currentUser = JSON.parse(savedUser); } catch (e) {}
-  }
+  try {
+    const savedUser = localStorage.getItem('taxi_pwa_user') || sessionStorage.getItem('taxi_pwa_user');
+    if (savedUser) {
+      currentUser = JSON.parse(savedUser);
+      if (currentUser && !localStorage.getItem('taxi_pwa_user')) {
+        localStorage.setItem('taxi_pwa_user', JSON.stringify(currentUser));
+      }
+    }
+  } catch (e) {}
 }
 
 function setLoginError(msg) {
@@ -1918,7 +1896,10 @@ async function loginByCode(code, pin4) {
 
     currentUser = data.user;
     syncAvailableDriversFromData(data);
-    sessionStorage.setItem('taxi_pwa_user', JSON.stringify(currentUser));
+    try {
+      localStorage.setItem('taxi_pwa_user', JSON.stringify(currentUser));
+      sessionStorage.setItem('taxi_pwa_user', JSON.stringify(currentUser));
+    } catch (e) {}
     const pwInput = document.getElementById('login-password');
     if (pwInput) pwInput.value = '';
     isFirstOrderLoad = true;
@@ -1962,7 +1943,10 @@ function logout() {
   if (pwInput) pwInput.value = '';
   isFirstOrderLoad = true;
   knownOrderIds = new Set();
-  sessionStorage.removeItem('taxi_pwa_user');
+  try {
+    localStorage.removeItem('taxi_pwa_user');
+    sessionStorage.removeItem('taxi_pwa_user');
+  } catch (e) {}
   if (pollTimer) clearInterval(pollTimer);
   document.getElementById('login-section').classList.remove('hidden');
   document.getElementById('dashboard-section').classList.add('hidden');
@@ -1995,7 +1979,7 @@ function enterDashboard() {
   document.getElementById('current-user-name').innerText = currentUser.name;
   document.getElementById('current-user-plate').innerText = currentUser.plate ? `(${currentUser.plate})` : '';
 
-  syncPushSubscriptionForCurrentUser(false);
+  syncPushSubscriptionForCurrentUser();
   refreshOrders();
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = setInterval(refreshOrders, 5000);
@@ -2024,6 +2008,35 @@ async function refreshOrders() {
   } catch (e) {
     console.error('讀取訂單失敗', e);
   }
+}
+
+function formatOrderPlacedTime(order) {
+  if (!order || typeof order !== 'object') return '';
+  const direct = String(order.createdAt || order.created_at || '').trim();
+  if (direct && direct !== '剛剛') {
+    const isoMatch = direct.match(/^(\d{4})-(\d{2})-(\d{2})[T\s](\d{2}):(\d{2})/);
+    if (isoMatch) {
+      return `${isoMatch[2]}/${isoMatch[3]} ${isoMatch[4]}:${isoMatch[5]}`;
+    }
+    return direct;
+  }
+
+  const rawTs = order.createdAtIso || order.created_at_iso || order.timestamp || '';
+  if (rawTs) {
+    const d = new Date(rawTs);
+    if (!Number.isNaN(d.getTime())) {
+      return d.toLocaleString('zh-HK', {
+        timeZone: 'Asia/Hong_Kong',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false
+      });
+    }
+  }
+
+  return direct;
 }
 
 function getOrderRawMessage(order) {
@@ -2512,6 +2525,7 @@ function buildOrderCardHtml(order, isAdmin) {
   const isMine = order.claimedBy && currentUser && order.claimedBy.id === currentUser.id;
   const cleanCustomerPhone = cleanHkPhoneDigits(order.customerPhone);
   const canViewCustomerInfo = isAdmin || (isMine && order.status !== 'open');
+  const orderPlacedTime = formatOrderPlacedTime(order);
   const stops = extractStops(order);
   const dropoffDisplay = formatDropoffDisplay(order);
   const fareMode = extractFareMode(order);
@@ -2527,6 +2541,10 @@ function buildOrderCardHtml(order, isAdmin) {
   } else {
     statusHtml = `<span class="status-pill status-completed">已完成</span>`;
   }
+
+  const orderTimeHtml = orderPlacedTime
+    ? `<span class="order-time-meta">· 落單 ${escapeDriverHtml(orderPlacedTime)}</span>`
+    : '';
 
   const headerActionsHtml = [];
   if (order.status === 'open' && isAdmin) {
@@ -2617,6 +2635,7 @@ function buildOrderCardHtml(order, isAdmin) {
       <div class="order-header">
         <div class="order-header-left">
           <span class="order-id">#${escapeDriverHtml(order.bookingId)}</span>
+          ${orderTimeHtml}
           ${headerActionsHtml.join('')}
         </div>
         <div class="order-header-right">
@@ -2777,6 +2796,7 @@ document.addEventListener('keydown', function(event) {
 document.addEventListener('visibilitychange', function() {
   if (document.visibilityState === 'visible' && currentUser) {
     refreshOrders();
+    syncPushSubscriptionForCurrentUser();
   }
 });
 
