@@ -943,7 +943,7 @@
         <i class="fa-solid fa-taxi"></i>
         <span>接單系統</span>
       </div>
-      <span id="header-role-badge" class="role-badge hidden">司機</span>
+      <span id="header-role-badge" class="role-badge hidden"></span>
     </div>
     <div class="topbar-actions">
       <button type="button" id="driver-admin-link-btn" class="btn-top-action" onclick="openDriverAdminWithGuard()" title="司機管理">
@@ -1071,29 +1071,29 @@
         </button>
       </div>
 
-      <!-- 管理員：進行中 / 已完成 / 已取消 1 星期數據收集與統計頁面 -->
+      <!-- 管理員：進行中 / 已完成 / 已取消 數據收集與統計頁面 -->
       <section id="weekly-stats-section" class="weekly-panel hidden">
         <div class="weekly-summary-grid">
           <div class="weekly-sum-card">
             <div class="weekly-sum-num" id="wk-count-claimed" style="color:var(--green);">0</div>
-            <div class="weekly-sum-sub">進行中（7日）</div>
+            <div class="weekly-sum-sub">進行中</div>
           </div>
           <div class="weekly-sum-card">
             <div class="weekly-sum-num" id="wk-count-completed">0</div>
-            <div class="weekly-sum-sub">已完成（7日）</div>
+            <div class="weekly-sum-sub">已完成</div>
           </div>
           <div class="weekly-sum-card">
             <div class="weekly-sum-num" id="wk-count-cancelled" style="color:var(--red);">0</div>
-            <div class="weekly-sum-sub">已取消（7日）</div>
+            <div class="weekly-sum-sub">已取消</div>
           </div>
         </div>
         <div style="color:var(--text-muted); margin-bottom:10px; font-weight:700;">
-          7日累計車費：進行中 <strong id="wk-fare-claimed" style="color:var(--green);">HK$ 0</strong> ·
+          累計車費：進行中 <strong id="wk-fare-claimed" style="color:var(--green);">HK$ 0</strong> ·
           已完成 <strong id="wk-fare-completed" style="color:var(--fare-color);">HK$ 0</strong>
-          <span style="display:block; margin-top:2px;">（系統自動保留最近 7 日數據，逾期自動清除）</span>
+          <span style="display:block; margin-top:2px;">（系統自動保留最近一週數據，逾期自動清除）</span>
         </div>
         <div class="weekly-filter-row">
-          <button type="button" class="weekly-filter-btn active" data-wk="all" onclick="setWeeklyFilter('all')">全部 (7日)</button>
+          <button type="button" class="weekly-filter-btn active" data-wk="all" onclick="setWeeklyFilter('all')">全部</button>
           <button type="button" class="weekly-filter-btn" data-wk="claimed" onclick="setWeeklyFilter('claimed')">進行中</button>
           <button type="button" class="weekly-filter-btn" data-wk="completed" onclick="setWeeklyFilter('completed')">已完成</button>
           <button type="button" class="weekly-filter-btn" data-wk="cancelled" onclick="setWeeklyFilter('cancelled')">已取消</button>
@@ -1517,7 +1517,7 @@ function syncAvailableDriversFromData(data) {
   }
 }
 
-/* ===== 狀態時間與經手人紀錄（自動只保留 7 日內） ===== */
+/* ===== 狀態時間與經手人紀錄（自動只保留一週內） ===== */
 function readAuditLogs() {
   try {
     const raw = localStorage.getItem(AUDIT_LOG_STORAGE_KEY);
@@ -2313,16 +2313,10 @@ function enterDashboard() {
   document.getElementById('logout-btn').classList.remove('hidden');
 
   const badge = document.getElementById('header-role-badge');
-  badge.classList.remove('hidden');
+  badge.classList.add('hidden');
   if (currentUser.role === 'admin') {
-    badge.innerText = '👑 管理員';
-    badge.style.background = '#0284C7';
-    badge.style.color = '#FFFFFF';
     document.getElementById('tab-weekly').classList.remove('hidden');
   } else {
-    badge.innerText = '🚕 司機';
-    badge.style.background = '#000000';
-    badge.style.color = '#FFF200';
     document.getElementById('tab-weekly').classList.add('hidden');
     if (currentTab === 'weekly') currentTab = 'open';
   }
@@ -2803,7 +2797,7 @@ function renderOrders() {
     .sort((a, b) => getOrderReferenceMs(b) - getOrderReferenceMs(a))
     .slice(0, 3);
 
-  // 管理員「一週數據」：7 日內 進行中(claimed)、已完成(completed)、已取消(cancelled)
+  // 管理員「一週數據」：一週內 進行中(claimed)、已完成(completed)、已取消(cancelled)
   const weeklyAllOrders = isAdmin
     ? orders
         .filter(o => isWithinDays(o, 7))
