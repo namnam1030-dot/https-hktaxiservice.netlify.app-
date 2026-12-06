@@ -299,6 +299,8 @@
     text-overflow: ellipsis;
   }
   .weekly-pill-btn {
+    position: relative;
+    overflow: visible;
     background: var(--card-bg);
     color: var(--text-main);
     border: 1.5px solid var(--border-color);
@@ -376,6 +378,8 @@
     flex-wrap: nowrap;
   }
   .tab-btn {
+    position: relative;
+    overflow: visible;
     flex: 1;
     min-width: 0;
     background: var(--card-bg);
@@ -391,6 +395,25 @@
     background: var(--brand-yellow);
     color: #000000;
     border-color: #000000;
+  }
+
+  .admin-new-badge {
+    position: absolute;
+    top: -7px;
+    right: -4px;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: #EF4444;
+    color: #FFFFFF;
+    font-size: 11px !important;
+    font-weight: 800 !important;
+    line-height: 18px;
+    text-align: center;
+    box-shadow: 0 2px 6px rgba(239, 68, 68, 0.45);
+    pointer-events: none;
+    z-index: 15;
   }
 
   .order-card {
@@ -737,6 +760,8 @@
     margin-top: 10px;
   }
   .weekly-filter-btn {
+    position: relative;
+    overflow: visible;
     flex: 1;
     min-width: 72px;
     background: var(--sub-bg);
@@ -1063,6 +1088,7 @@
         </div>
         <button type="button" id="weekly-top-btn" class="weekly-pill-btn hidden" onclick="switchTab('weekly')">
           一週數據 (<span id="count-weekly">0</span>)
+          <span class="admin-new-badge hidden" id="badge-weekly-data"></span>
         </button>
       </div>
 
@@ -1072,9 +1098,11 @@
         </button>
         <button type="button" class="tab-btn" id="tab-claimed" onclick="switchTab('claimed')">
           進行中 (<span id="count-active">0</span>)
+          <span class="admin-new-badge hidden" id="badge-claimed"></span>
         </button>
         <button type="button" class="tab-btn" id="tab-completed" onclick="switchTab('completed')">
           已完成 (<span id="count-completed">0</span>)
+          <span class="admin-new-badge hidden" id="badge-completed"></span>
         </button>
       </div>
 
@@ -1120,7 +1148,10 @@
           <button type="button" class="weekly-filter-btn active" data-wk="all" onclick="setWeeklyFilter('all')">全部</button>
           <button type="button" class="weekly-filter-btn" data-wk="claimed" onclick="setWeeklyFilter('claimed')">進行中</button>
           <button type="button" class="weekly-filter-btn" data-wk="completed" onclick="setWeeklyFilter('completed')">已完成</button>
-          <button type="button" class="weekly-filter-btn" data-wk="cancelled" onclick="setWeeklyFilter('cancelled')">已取消</button>
+          <button type="button" class="weekly-filter-btn" data-wk="cancelled" onclick="setWeeklyFilter('cancelled')">
+            已取消
+            <span class="admin-new-badge hidden" id="badge-cancelled"></span>
+          </button>
         </div>
       </section>
 
@@ -1217,6 +1248,7 @@ const DRIVER_ADMIN_PIN_SESSION_KEY = 'taxi_driver_admin_pin_v1';
 const DEFAULT_DRIVER_ADMIN_PIN = '852852';
 const DRIVERS_STORAGE_KEY = 'taxi_dispatch_drivers_v1';
 const AUDIT_LOG_STORAGE_KEY = 'taxi_dispatch_audit_logs_v1';
+const ADMIN_BADGE_SEEN_PREFIX = 'taxi_admin_status_badge_seen_v1_';
 const RINGTONE_CHOICE_KEY = 'taxi_driver_ringtone_choice';
 const SOUND_ENABLED_KEY = 'taxi_driver_sound_enabled';
 const FONT_SCALE_KEY = 'taxi_driver_font_scale';
@@ -1243,12 +1275,165 @@ let pollTimer = null;
 let isVerifyingDriverAdminPin = false;
 let isLoggingIn = false;
 let swRegistration = null;
+let latestBadgeTimestamps = {
+  claimed: '',
+  completed: '',
+  cancelled: '',
+  weekly_data: ''
+};
 
 let knownOrderIds = new Set();
 let isFirstOrderLoad = true;
 let soundEnabled = true;
 let audioCtx = null;
 let activeRingtoneAudio = null;
+
+/* ===== 管理員狀態按鍵新訊息標記（進行中 / 已完成 / 一週數據 -> 已取消） ===== */
+function getAdminBadgeStorageKey() {
+  return ADMIN_BADGE_SEEN_PREFIX + String(currentUser?.id || 'admin');
+}
+
+function loadAdminBadgeSeenMap() {
+  try {
+    const raw = localStorage.getItem(getAdminBadgeStorageKey());
+    const parsed = raw ? JSON.parse(raw) : {};
+    return {
+      claimed: parsed.claimed || '',
+      completed: parsed.completed || '',
+      cancelled: parsed.cancelled || '',
+      weekly_data: parsed.weekly_data || ''
+    };
+  } catch (e) {
+    return { claimed: '', completed: '', cancelled: '', weekly_data: '' };
+  }
+}
+
+function saveAdminBadgeSeenMap(seenMap) {
+  try {
+    localStorage.setItem(getAdminBadgeStorageKey(), JSON.stringify({
+      claimed: seenMap.claimed || '',
+      completed: seenMap.completed || '',
+      cancelled: seenMap.cancelled || '',
+      weekly_data: seenMap.weekly_data || ''
+    }));
+  } catch (e) {}
+}
+
+function getOrderStatusEventIso(order, bucketKey) {
+  if (!order || typeof order !== 'object') return '';
+  if (bucketKey === 'cancelled') {
+    return order.cancelledAtIso || order.cancelled_at || order.canceledAt || order.canceled_at || order.updatedAt || order.updated_at || order.createdAtIso || order.created_at || '';
+  }
+  if (bucketKey === 'completed') {
+    return order.completedAtIso || order.completed_at || order.updatedAt || order.updated_at || order.createdAtIso || order.created_at || '';
+  }
+  if (bucketKey === 'claimed') {
+    return order.claimedAtIso || order.claimed_at || order.updatedAt || order.updated_at || order.createdAtIso || order.created_at || '';
+  }
+  return order.updatedAt || order.updated_at || order.createdAtIso || order.created_at || '';
+}
+
+function setBadgeElementState(elId, hasNew, count) {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  if (hasNew) {
+    el.textContent = count > 99 ? '99+' : (count > 0 ? String(count) : '新');
+    el.classList.remove('hidden');
+  } else {
+    el.textContent = '';
+    el.classList.add('hidden');
+  }
+}
+
+function updateAdminStatusBadges() {
+  const isAdmin = Boolean(currentUser && currentUser.role === 'admin');
+  if (!isAdmin) {
+    setBadgeElementState('badge-claimed', false, 0);
+    setBadgeElementState('badge-completed', false, 0);
+    setBadgeElementState('badge-cancelled', false, 0);
+    setBadgeElementState('badge-weekly-data', false, 0);
+    return;
+  }
+
+  const seenMap = loadAdminBadgeSeenMap();
+  const fallbackCutoffMs = Date.now() - 24 * 60 * 60 * 1000;
+
+  function evalBucket(bucketKey, predicateFn) {
+    const seenMs = seenMap[bucketKey] ? Date.parse(seenMap[bucketKey]) : 0;
+    const cutoffMs = !Number.isNaN(seenMs) && seenMs > 0 ? seenMs : fallbackCutoffMs;
+
+    let count = 0;
+    let latestMs = 0;
+    let latestIso = '';
+
+    (Array.isArray(orders) ? orders : []).forEach(o => {
+      if (!predicateFn(o)) return;
+      const iso = String(getOrderStatusEventIso(o, bucketKey) || '').trim();
+      const ms = iso ? Date.parse(iso) : Date.now();
+      const validMs = Number.isNaN(ms) ? Date.now() : ms;
+      if (validMs > latestMs) {
+        latestMs = validMs;
+        latestIso = iso || new Date(validMs).toISOString();
+      }
+      if (validMs > cutoffMs) {
+        count += 1;
+      }
+    });
+
+    return {
+      hasNew: count > 0,
+      count,
+      latestIso
+    };
+  }
+
+  const claimedInfo = evalBucket(
+    'claimed',
+    o => !isOrderCancelled(o) && String(o.status || '').toLowerCase() === 'claimed'
+  );
+
+  const completedInfo = evalBucket(
+    'completed',
+    o => !isOrderCancelled(o) && String(o.status || '').toLowerCase() === 'completed'
+  );
+
+  const cancelledInfo = evalBucket(
+    'cancelled',
+    o => isOrderCancelled(o)
+  );
+
+  // 「一週數據」只喺「已取消」有標記，且管理員未撳入「一週數據」睇過時先加標記
+  const weeklySeenMs = seenMap.weekly_data ? Date.parse(seenMap.weekly_data) : 0;
+  const cancelledLatestMs = cancelledInfo.latestIso ? Date.parse(cancelledInfo.latestIso) : 0;
+  const weeklyHasNew =
+    cancelledInfo.hasNew &&
+    (!weeklySeenMs ||
+      Number.isNaN(weeklySeenMs) ||
+      !cancelledLatestMs ||
+      cancelledLatestMs > weeklySeenMs);
+
+  latestBadgeTimestamps = {
+    claimed: claimedInfo.latestIso,
+    completed: completedInfo.latestIso,
+    cancelled: cancelledInfo.latestIso,
+    weekly_data: cancelledInfo.latestIso
+  };
+
+  setBadgeElementState('badge-claimed', claimedInfo.hasNew, claimedInfo.count);
+  setBadgeElementState('badge-completed', completedInfo.hasNew, completedInfo.count);
+  setBadgeElementState('badge-cancelled', cancelledInfo.hasNew, cancelledInfo.count);
+  setBadgeElementState('badge-weekly-data', weeklyHasNew, weeklyHasNew ? cancelledInfo.count : 0);
+}
+
+function markAdminBadgeSeen(bucketKey) {
+  if (!currentUser || currentUser.role !== 'admin' || !bucketKey) return;
+  const seenMap = loadAdminBadgeSeenMap();
+  const latestIso = latestBadgeTimestamps[bucketKey] || '';
+  const nowIso = new Date().toISOString();
+  seenMap[bucketKey] = latestIso && Date.parse(latestIso) > Date.parse(nowIso) ? latestIso : nowIso;
+  saveAdminBadgeSeenMap(seenMap);
+  updateAdminStatusBadges();
+}
 
 /* ===== 乘客車款要求與司機接單限制規則 ===== */
 function normalizeCarTypeText(val) {
@@ -1285,17 +1470,14 @@ function getOrderVehicleRequirementRule(order) {
     .map(v => String(v))
     .join('\n');
 
-  // 2. 接受混能以上任何車款：所有車可接
   if (/接受\s*混能\s*以上\s*任何\s*車款|混能\s*以上.*任何\s*車/i.test(combinedText)) {
     return { mode: 'all', specificCar: '' };
   }
 
-  // 3. 接受任何五/六人車款：除混能外，所有車可接
   if (/接受\s*任何\s*五\s*\/\s*六\s*人\s*車款|任何\s*五\s*\/\s*六\s*人\s*車|五\s*\/\s*六\s*人\s*車款/i.test(combinedText)) {
     return { mode: 'exclude_hybrid', specificCar: '' };
   }
 
-  // 1. 指明只接受某個車款：只限指明的該款車款接
   const rawCarType = String(order.carType || order.car_type || '').trim();
   const specificMatch = combinedText.match(/(?:只接受|指明只接受|只限|指定車款[：:]?|預約車款[：:]?)\s*([^\n，,。；;]+)/i);
   const targetCar = (specificMatch && specificMatch[1] ? specificMatch[1] : rawCarType).trim();
@@ -2520,6 +2702,7 @@ function logout() {
   if (pwInput) pwInput.value = '';
   isFirstOrderLoad = true;
   knownOrderIds = new Set();
+  updateAdminStatusBadges();
   try {
     localStorage.removeItem('taxi_pwa_user');
     sessionStorage.removeItem('taxi_pwa_user');
@@ -2552,6 +2735,7 @@ function enterDashboard() {
   document.getElementById('current-user-plate').innerText = currentUser.plate ? `(${currentUser.plate})` : '';
 
   switchTab(currentTab);
+  updateAdminStatusBadges();
   syncPushSubscriptionForCurrentUser();
   refreshOrders();
   if (pollTimer) clearInterval(pollTimer);
@@ -2568,6 +2752,18 @@ function switchTab(tab) {
   document.getElementById('tab-completed').classList.toggle('active', tab === 'completed');
   document.getElementById('weekly-top-btn').classList.toggle('active', tab === 'weekly');
   document.getElementById('weekly-stats-section').classList.toggle('hidden', tab !== 'weekly');
+
+  if (currentUser && currentUser.role === 'admin') {
+    if (tab === 'claimed') {
+      markAdminBadgeSeen('claimed');
+    } else if (tab === 'completed') {
+      markAdminBadgeSeen('completed');
+    } else if (tab === 'weekly') {
+      // 撳入「一週數據」時先清除「一週數據」標記，保留「已取消」標記等入面再撳「已取消」先清
+      markAdminBadgeSeen('weekly_data');
+    }
+  }
+
   renderOrders();
 }
 
@@ -2576,6 +2772,9 @@ function setWeeklyFilter(filterKey) {
   document.querySelectorAll('.weekly-filter-btn').forEach(btn => {
     btn.classList.toggle('active', btn.getAttribute('data-wk') === filterKey);
   });
+  if (filterKey === 'cancelled' && currentUser && currentUser.role === 'admin') {
+    markAdminBadgeSeen('cancelled');
+  }
   renderOrders();
 }
 
@@ -3061,6 +3260,8 @@ function renderOrders() {
     document.getElementById('wk-fare-claimed').innerText = `HK$ ${sumFare(wkClaimed)}`;
     document.getElementById('wk-fare-completed').innerText = `HK$ ${sumFare(wkCompleted)}`;
   }
+
+  updateAdminStatusBadges();
 
   let listToRender = [];
   if (currentTab === 'open') {
