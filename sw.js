@@ -5,7 +5,6 @@ const CACHE_NAME = 'taxi-service-__BUILD_VERSION__';
 const urlsToCache = [
   '/',
   '/index.html',
-  '/badge.png',
   '/logo.jpeg',
   '/icon.jpeg',
   '/icon192.jpeg',
@@ -181,7 +180,7 @@ self.addEventListener('push', event => {
     const options = {
       body: String(payload.body || '有新即時訂單待接，請盡快查看'),
       icon: payload.icon || '/icon192.jpeg',
-      badge: payload.badge || '/badge.png',
+      badge: payload.badge || '/icon.jpeg',
       tag: payload.tag || 'new-instant-order',
       renotify: true,
       data: {
