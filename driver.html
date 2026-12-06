@@ -1627,14 +1627,33 @@ function recordLocalOrderAudit(bookingId, statusKey, actorName, detailNote) {
 
 function extractActorNameFromValue(val) {
   if (!val) return '';
-  if (typeof val === 'string') return val.trim();
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    const lower = trimmed.toLowerCase();
+    if (lower === 'customer' || lower === 'passenger' || trimmed === '客人') {
+      return '客人自行取消';
+    }
+    return trimmed;
+  }
   if (typeof val === 'object') {
+    const roleLower = String(val.role || val.type || '').trim().toLowerCase();
+    if (roleLower === 'customer' || roleLower === 'passenger') {
+      return '客人自行取消';
+    }
     return String(val.name || val.displayName || val.display_name || val.username || val.id || '').trim();
   }
   return '';
 }
 
 function resolveCancelActor(order, localCancel) {
+  if (
+    order.cancelledByCustomer === true ||
+    order.cancelled_by_customer === true ||
+    String(order.cancelSource || order.cancel_source || order.source || '').trim().toLowerCase() === 'customer'
+  ) {
+    return '客人自行取消';
+  }
+
   const candidateFields = [
     order.cancelledBy, order.cancelled_by,
     order.canceledBy, order.canceled_by,
@@ -1656,10 +1675,7 @@ function resolveCancelActor(order, localCancel) {
     return localActor;
   }
 
-  if (order.cancelledByCustomer || order.cancelled_by_customer) {
-    return '客人自行取消';
-  }
-  return '管理員';
+  return '未記錄取消人';
 }
 
 function getOrderAuditEntries(order) {
@@ -1697,7 +1713,7 @@ function getOrderAuditEntries(order) {
 /* ===== 狀態與時間篩選輔助 ===== */
 function isOrderCancelled(order) {
   const st = String(order?.status || '').toLowerCase();
-  return st === 'cancelled' || st === 'canceled' || order?.isCancelled === true || order?.is_cancelled === true;
+  return st === 'cancelled' || st === 'canceled' || st === 'cancelled_by_customer' || order?.isCancelled === true || order?.is_cancelled === true;
 }
 
 function getOrderReferenceMs(order) {
@@ -3214,6 +3230,7 @@ async function cancelOrder(bookingId) {
         action: 'cancel',
         adminId: currentUser.id,
         cancelledBy: currentUser.name,
+        cancelOperator: currentUser.name,
         bookingId
       })
     });
@@ -3222,7 +3239,7 @@ async function cancelOrder(bookingId) {
       alert(data.error || '取消訂單失敗');
       return;
     }
-    recordLocalOrderAudit(bookingId, 'cancelled', currentUser.name || '管理員');
+    recordLocalOrderAudit(bookingId, 'cancelled', currentUser.name);
     await refreshOrders();
   } catch (e) {
     alert('取消訂單請求失敗');
