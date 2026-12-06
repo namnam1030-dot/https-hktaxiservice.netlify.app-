@@ -293,7 +293,29 @@
     align-items: center;
     gap: 8px;
     margin-bottom: 12px;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+  }
+  .welcome-greeting {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .weekly-pill-btn {
+    background: var(--card-bg);
+    color: var(--text-main);
+    border: 1.5px solid var(--border-color);
+    border-radius: 10px;
+    padding: 6px 11px;
+    font-weight: 900;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .weekly-pill-btn.active {
+    background: var(--brand-yellow);
+    color: #000000;
+    border-color: #000000;
   }
 
   /* 登入畫面 */
@@ -356,18 +378,19 @@
     display: flex;
     gap: 8px;
     margin-bottom: 16px;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
   }
   .tab-btn {
     flex: 1;
-    min-width: 105px;
+    min-width: 0;
     background: var(--card-bg);
     border: 1.5px solid var(--border-color);
     color: var(--text-muted);
-    padding: 11px 8px;
+    padding: 10px 6px;
     border-radius: 12px;
     font-weight: 900;
     cursor: pointer;
+    white-space: nowrap;
   }
   .tab-btn.active {
     background: var(--brand-yellow);
@@ -467,7 +490,7 @@
     border: 1px solid var(--red);
   }
 
-  /* 狀態歷程（僅顯示改派、取消等關鍵歷程，不重覆已接單司機與時間） */
+  /* 狀態歷程（顯示改派、取消等關鍵歷程） */
   .status-audit-box {
     background: var(--sub-bg);
     border: 1px dashed var(--border-color);
@@ -1052,24 +1075,30 @@
 
       <!-- 用戶歡迎列 -->
       <div class="welcome-bar">
-        <div>
+        <div class="welcome-greeting">
           你好，<strong id="current-user-name" style="color:var(--fare-color);">-</strong>
           <span id="current-user-plate" style="color:var(--text-muted);"></span>
         </div>
+        <button type="button" id="weekly-top-btn" class="weekly-pill-btn hidden" onclick="switchTab('weekly')">
+          一週數據 (<span id="count-weekly">0</span>)
+        </button>
       </div>
 
       <!-- 分頁切換 -->
       <div class="tabs">
         <button type="button" class="tab-btn active" id="tab-open" onclick="switchTab('open')">
-          待接即時單 (<span id="count-open">0</span>)
+          即時單 (<span id="count-open">0</span>)
         </button>
         <button type="button" class="tab-btn" id="tab-claimed" onclick="switchTab('claimed')">
-          已完成訂單 (<span id="count-claimed">0</span>)
+          進行中 (<span id="count-active">0</span>)
         </button>
-        <button type="button" class="tab-btn hidden" id="tab-weekly" onclick="switchTab('weekly')">
-          一週數據 (<span id="count-weekly">0</span>)
+        <button type="button" class="tab-btn" id="tab-completed" onclick="switchTab('completed')">
+          已完成 (<span id="count-completed">0</span>)
         </button>
       </div>
+
+      <!-- 隱藏相容計數元素，避免外部腳本查詢報錯 -->
+      <span id="count-claimed" class="hidden">0</span>
 
       <!-- 管理員：進行中 / 已完成 / 已取消 數據收集與統計頁面 -->
       <section id="weekly-stats-section" class="weekly-panel hidden">
@@ -1596,18 +1625,38 @@ function recordLocalOrderAudit(bookingId, statusKey, actorName, detailNote) {
   saveAuditLogs(map);
 }
 
-function resolveCancelActor(order, localCancel) {
-  const rawActor = String(
-    order.cancelledBy ||
-    order.cancelled_by ||
-    localCancel?.actor ||
-    ''
-  ).trim();
-
-  if (rawActor && !/客人\s*[\/／]\s*管理員|管理員\s*[\/／]\s*客人/.test(rawActor)) {
-    return rawActor;
+function extractActorNameFromValue(val) {
+  if (!val) return '';
+  if (typeof val === 'string') return val.trim();
+  if (typeof val === 'object') {
+    return String(val.name || val.displayName || val.display_name || val.username || val.id || '').trim();
   }
-  if (order.cancelledByCustomer) {
+  return '';
+}
+
+function resolveCancelActor(order, localCancel) {
+  const candidateFields = [
+    order.cancelledBy, order.cancelled_by,
+    order.canceledBy, order.canceled_by,
+    order.cancelOperator, order.cancel_operator,
+    order.cancelledByAdmin, order.cancelled_by_admin,
+    order.updatedBy, order.updated_by,
+    order.operatorName, order.operator_name
+  ];
+
+  for (const field of candidateFields) {
+    const extracted = extractActorNameFromValue(field);
+    if (extracted && !/^(?:客人\s*[\/／]\s*管理員|管理員\s*[\/／]\s*客人|admin|system|null|undefined)$/i.test(extracted)) {
+      return extracted;
+    }
+  }
+
+  const localActor = String(localCancel?.actor || '').trim();
+  if (localActor && !/^(?:客人\s*[\/／]\s*管理員|管理員\s*[\/／]\s*客人)$/i.test(localActor)) {
+    return localActor;
+  }
+
+  if (order.cancelledByCustomer || order.cancelled_by_customer) {
     return '客人自行取消';
   }
   return '管理員';
@@ -1630,7 +1679,9 @@ function getOrderAuditEntries(order) {
   }
 
   const isCancelled = isOrderCancelled(order);
-  const cancelledTime = formatAnyTimestamp(order.cancelledAt || order.cancelled_at || localMap.cancelled?.time);
+  const cancelledTime = formatAnyTimestamp(
+    order.cancelledAt || order.cancelled_at || order.canceledAt || order.canceled_at || localMap.cancelled?.time
+  );
   const cancelledActor = resolveCancelActor(order, localMap.cancelled);
   if (isCancelled || cancelledTime || localMap.cancelled?.actor) {
     entries.push({
@@ -2314,10 +2365,12 @@ function enterDashboard() {
 
   const badge = document.getElementById('header-role-badge');
   badge.classList.add('hidden');
+
+  const weeklyTopBtn = document.getElementById('weekly-top-btn');
   if (currentUser.role === 'admin') {
-    document.getElementById('tab-weekly').classList.remove('hidden');
+    weeklyTopBtn.classList.remove('hidden');
   } else {
-    document.getElementById('tab-weekly').classList.add('hidden');
+    weeklyTopBtn.classList.add('hidden');
     if (currentTab === 'weekly') currentTab = 'open';
   }
 
@@ -2338,7 +2391,8 @@ function switchTab(tab) {
   currentTab = tab;
   document.getElementById('tab-open').classList.toggle('active', tab === 'open');
   document.getElementById('tab-claimed').classList.toggle('active', tab === 'claimed');
-  document.getElementById('tab-weekly').classList.toggle('active', tab === 'weekly');
+  document.getElementById('tab-completed').classList.toggle('active', tab === 'completed');
+  document.getElementById('weekly-top-btn').classList.toggle('active', tab === 'weekly');
   document.getElementById('weekly-stats-section').classList.toggle('hidden', tab !== 'weekly');
   renderOrders();
 }
@@ -2790,7 +2844,11 @@ function renderOrders() {
 
   const openOrders = orders.filter(o => o.status === 'open' && !isOrderCancelled(o));
 
-  // 「已完成訂單」：只顯示自己接／跟進且已完成、3 日內，最多最近 3 單（管理員亦只睇自己）
+  const activeOrders = isAdmin
+    ? orders.filter(o => !isOrderCancelled(o) && o.status === 'claimed')
+    : orders.filter(o => !isOrderCancelled(o) && o.status === 'claimed' && o.claimedBy && String(o.claimedBy.id) === String(currentUser.id));
+
+  // 「已完成」：只顯示自己接／跟進且已完成、3 日內，最多最近 3 單（管理員亦只睇自己）
   const completedRecentOrders = orders
     .filter(o => o.status === 'completed' && !isOrderCancelled(o) && isWithinDays(o, 3))
     .filter(o => o.claimedBy && currentUser && String(o.claimedBy.id) === String(currentUser.id))
@@ -2809,6 +2867,8 @@ function renderOrders() {
     : [];
 
   document.getElementById('count-open').innerText = openOrders.length;
+  document.getElementById('count-active').innerText = activeOrders.length;
+  document.getElementById('count-completed').innerText = completedRecentOrders.length;
   document.getElementById('count-claimed').innerText = completedRecentOrders.length;
 
   if (isAdmin) {
@@ -2828,10 +2888,10 @@ function renderOrders() {
 
   let listToRender = [];
   if (currentTab === 'open') {
-    listToRender = isAdmin
-      ? orders.filter(o => !isOrderCancelled(o) && (o.status === 'open' || o.status === 'claimed'))
-      : openOrders;
+    listToRender = openOrders;
   } else if (currentTab === 'claimed') {
+    listToRender = activeOrders;
+  } else if (currentTab === 'completed') {
     listToRender = completedRecentOrders;
   } else if (currentTab === 'weekly' && isAdmin) {
     if (weeklyFilter === 'claimed') {
@@ -2878,7 +2938,7 @@ function buildOrderCardHtml(order, isAdmin) {
   } else if (order.status === 'open') {
     statusHtml = `<span class="status-pill status-open">待接單</span>`;
   } else if (order.status === 'claimed') {
-    statusHtml = `<span class="status-pill status-claimed">已接單</span>`;
+    statusHtml = `<span class="status-pill status-claimed">進行中</span>`;
   } else {
     statusHtml = `<span class="status-pill status-completed">已完成</span>`;
   }
@@ -3051,8 +3111,7 @@ async function claimOrder(bookingId) {
       return;
     }
     recordLocalOrderAudit(bookingId, 'claimed', currentUser.name);
-    const unlockedPhone = data.order?.customerPhone || '';
-    alert(unlockedPhone ? `接單成功！已解鎖乘客電話：${unlockedPhone}` : '接單成功！');
+    switchTab('claimed');
     await refreshOrders();
   } catch (e) {
     alert('接單請求失敗，請稍後再試');
@@ -3154,6 +3213,7 @@ async function cancelOrder(bookingId) {
       body: JSON.stringify({
         action: 'cancel',
         adminId: currentUser.id,
+        cancelledBy: currentUser.name,
         bookingId
       })
     });
