@@ -360,7 +360,7 @@
   }
   .tab-btn {
     flex: 1;
-    min-width: 110px;
+    min-width: 105px;
     background: var(--card-bg);
     border: 1.5px solid var(--border-color);
     color: var(--text-muted);
@@ -386,8 +386,8 @@
   }
   .order-card.open { border-left: 6px solid #EAB308; }
   .order-card.claimed { border-left: 6px solid var(--green); }
-  .order-card.completed { border-left: 6px solid #9CA3AF; opacity: 0.85; }
-  .order-card.cancelled { border-left: 6px solid var(--red); opacity: 0.85; }
+  .order-card.completed { border-left: 6px solid #9CA3AF; opacity: 0.88; }
+  .order-card.cancelled { border-left: 6px solid var(--red); opacity: 0.88; }
 
   .order-header {
     display: flex;
@@ -552,7 +552,6 @@
     font-weight: 900;
   }
 
-  /* 其餘訂單資料：左右按內容長度自動調節寬度，避免短字折行 */
   .extra-details-box {
     background: var(--sub-bg);
     border: 1px solid var(--border-color);
@@ -604,7 +603,7 @@
     word-break: break-word;
   }
 
-  /* 客人資料區（私隱控制：僅管理員或接單後可見） */
+  /* 客人資料區 */
   .customer-box {
     background: var(--sub-bg);
     border: 1px solid var(--border-color);
@@ -688,16 +687,6 @@
     line-height: 1.35;
     cursor: pointer;
   }
-  .btn-danger {
-    background: rgba(220, 38, 38, 0.12);
-    color: var(--red);
-    border: 1.5px solid var(--red);
-    padding: 9px 12px;
-    border-radius: 10px;
-    font-weight: 800;
-    line-height: 1.35;
-    cursor: pointer;
-  }
 
   /* 管理員一週數據收集面板 */
   .weekly-panel {
@@ -733,7 +722,6 @@
     display: flex;
     gap: 6px;
     flex-wrap: wrap;
-    margin-bottom: 12px;
   }
   .weekly-filter-btn {
     flex: 1;
@@ -1062,7 +1050,7 @@
     <!-- 2. 主工作台（登入後顯示） -->
     <section id="dashboard-section" class="hidden">
 
-      <!-- 用戶歡迎列（已移除無效刷新掣） -->
+      <!-- 用戶歡迎列 -->
       <div class="welcome-bar">
         <div>
           你好，<strong id="current-user-name" style="color:var(--fare-color);">-</strong>
@@ -1102,6 +1090,7 @@
         <div style="color:var(--text-muted); margin-bottom:10px; font-weight:700;">
           7日累計車費：進行中 <strong id="wk-fare-claimed" style="color:var(--green);">HK$ 0</strong> ·
           已完成 <strong id="wk-fare-completed" style="color:var(--fare-color);">HK$ 0</strong>
+          <span style="display:block; margin-top:2px;">（系統自動保留最近 7 日數據，逾期自動清除）</span>
         </div>
         <div class="weekly-filter-row">
           <button type="button" class="weekly-filter-btn active" data-wk="all" onclick="setWeeklyFilter('all')">全部 (7日)</button>
@@ -1212,6 +1201,7 @@ const RINGTONE_CHOICE_KEY = 'taxi_driver_ringtone_choice';
 const SOUND_ENABLED_KEY = 'taxi_driver_sound_enabled';
 const FONT_SCALE_KEY = 'taxi_driver_font_scale';
 const VALID_FONT_SCALES = ['100%', '112%', '126%', '140%'];
+const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
 const VAPID_PUBLIC_KEY = 'BNCkGM0fP0YorW6nyZRtmdU6u1G5hZZbWUq-yMbsWfjRFVrlGpj16TFjA-J9uEE4zCLmD6k6mHjpSpKONyZNuzM';
 
@@ -1227,7 +1217,7 @@ let weeklyFilter = 'all';
 let orders = [];
 let availableDrivers = [];
 let activeDispatchBookingId = '';
-let activeDispatchMode = 'assign'; // 'assign' | 'reassign'
+let activeDispatchMode = 'assign';
 let activeManageBookingId = '';
 let pollTimer = null;
 let isVerifyingDriverAdminPin = false;
@@ -1378,12 +1368,8 @@ async function verifyDriverAdminPin(pinValue) {
     });
     if (res.ok) {
       const data = await res.json();
-      if (typeof data.valid === 'boolean') {
-        return data.valid;
-      }
-      if (typeof data.success === 'boolean' && !data.error) {
-        return data.success;
-      }
+      if (typeof data.valid === 'boolean') return data.valid;
+      if (typeof data.success === 'boolean' && !data.error) return data.success;
     }
   } catch (e) {}
 
@@ -1531,13 +1517,29 @@ function syncAvailableDriversFromData(data) {
   }
 }
 
-/* ===== 狀態時間與經手人紀錄 ===== */
+/* ===== 狀態時間與經手人紀錄（自動只保留 7 日內） ===== */
 function readAuditLogs() {
   try {
     const raw = localStorage.getItem(AUDIT_LOG_STORAGE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
+    if (!parsed || typeof parsed !== 'object') return {};
+
+    const cutoff = Date.now() - SEVEN_DAYS_MS;
+    let changed = false;
+    Object.keys(parsed).forEach(orderKey => {
+      const entry = parsed[orderKey];
+      const latestTs = Math.max(
+        0,
+        ...Object.values(entry || {}).map(v => Number(v?.ts) || 0)
+      );
+      if (latestTs > 0 && latestTs < cutoff) {
+        delete parsed[orderKey];
+        changed = true;
+      }
+    });
+    if (changed) saveAuditLogs(parsed);
+    return parsed;
   } catch (e) {
     return {};
   }
@@ -1657,9 +1659,9 @@ function isOrderCancelled(order) {
 function getOrderReferenceMs(order) {
   const candidates = [
     order?.updatedAt, order?.updated_at,
-    order?.completedAt, order?.completed_at,
-    order?.cancelledAt, order?.cancelled_at,
-    order?.claimedAt, order?.claimed_at,
+    order?.completedAtIso, order?.completed_at,
+    order?.cancelledAtIso, order?.cancelled_at,
+    order?.claimedAtIso, order?.claimed_at,
     order?.createdAtIso, order?.created_at_iso,
     order?.timestamp, order?.createdAt, order?.created_at
   ];
@@ -2177,6 +2179,7 @@ function loadState() {
   updateSoundButtonState();
   initRingtoneSettings();
   syncAvailableDriversFromData({});
+  readAuditLogs(); // 順手清理超過 7 日嘅本機操作紀錄
 
   try {
     const savedUser = localStorage.getItem('taxi_pwa_user') || sessionStorage.getItem('taxi_pwa_user');
@@ -2838,7 +2841,6 @@ function renderOrders() {
 
   let listToRender = [];
   if (currentTab === 'open') {
-    // 管理員在「待接即時單」分頁亦可同時見到進行中(claimed)以便管理；司機只見 open
     listToRender = isAdmin
       ? orders.filter(o => !isOrderCancelled(o) && (o.status === 'open' || o.status === 'claimed'))
       : openOrders;
