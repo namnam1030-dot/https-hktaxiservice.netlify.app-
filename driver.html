@@ -904,6 +904,12 @@
           </button>
         </div>
       </div>
+
+      <div class="settings-block">
+        <button type="button" class="btn-secondary" onclick="resetAndroidPushSubscription()" style="width:100%;">
+          <i class="fa-solid fa-bell"></i> 重設手機背景推送通知
+        </button>
+      </div>
     </section>
 
     <!-- 1. 登入畫面 -->
@@ -1110,20 +1116,27 @@ async function registerAppServiceWorker() {
   }
 }
 
-async function syncPushSubscriptionForCurrentUser() {
-  if (!currentUser || !currentUser.id) return;
-  if (!('Notification' in window) || !('serviceWorker' in navigator)) return;
+async function syncPushSubscriptionForCurrentUser(forceResubscribe = false) {
+  if (!currentUser || !currentUser.id) return false;
+  if (!('Notification' in window) || !('serviceWorker' in navigator)) return false;
 
   try {
     if (Notification.permission === 'default') {
       await Notification.requestPermission();
     }
-    if (Notification.permission !== 'granted') return;
+    if (Notification.permission !== 'granted') return false;
 
     const reg = swRegistration || (await navigator.serviceWorker.ready);
-    if (!reg || !reg.pushManager || !VAPID_PUBLIC_KEY) return;
+    if (!reg || !reg.pushManager || !VAPID_PUBLIC_KEY) return false;
+
+    await reg.update().catch(() => {});
 
     let sub = await reg.pushManager.getSubscription();
+    if (sub && forceResubscribe) {
+      await sub.unsubscribe().catch(() => {});
+      sub = null;
+    }
+
     if (!sub) {
       sub = await reg.pushManager.subscribe({
         userVisibleOnly: true,
@@ -1132,7 +1145,7 @@ async function syncPushSubscriptionForCurrentUser() {
     }
 
     if (sub) {
-      await fetch(DISPATCH_API_URL, {
+      const res = await fetch(DISPATCH_API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1141,8 +1154,26 @@ async function syncPushSubscriptionForCurrentUser() {
           subscription: sub.toJSON()
         })
       });
+      return res.ok;
     }
-  } catch (e) {}
+    return false;
+  } catch (e) {
+    console.error('同步推送訂閱失敗', e);
+    return false;
+  }
+}
+
+async function resetAndroidPushSubscription() {
+  if (!currentUser) {
+    alert('請先登入再重設通知');
+    return;
+  }
+  const ok = await syncPushSubscriptionForCurrentUser(true);
+  if (ok) {
+    alert('已重新註冊背景推送通知！請鎖屏或切去背景發測試單試試。');
+  } else {
+    alert('重設未完成，請確認瀏覽器通知權限已設為「允許」。');
+  }
 }
 
 function isDriverAdminUnlockedInSession() {
@@ -1964,7 +1995,7 @@ function enterDashboard() {
   document.getElementById('current-user-name').innerText = currentUser.name;
   document.getElementById('current-user-plate').innerText = currentUser.plate ? `(${currentUser.plate})` : '';
 
-  syncPushSubscriptionForCurrentUser();
+  syncPushSubscriptionForCurrentUser(false);
   refreshOrders();
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = setInterval(refreshOrders, 5000);
