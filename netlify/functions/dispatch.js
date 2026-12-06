@@ -520,6 +520,102 @@ exports.handler = async function (event) {
     return '未記錄取消人';
   }
 
+  function normalizeOrderStatusBucket(statusVal) {
+    const s = String(statusVal || '').trim().toLowerCase();
+    if (s === 'claimed' || s === 'in_progress' || s === 'ongoing' || s === 'active') {
+      return 'claimed';
+    }
+    if (s === 'completed' || s === 'done' || s === 'finished') {
+      return 'completed';
+    }
+    if (s === 'cancelled' || s === 'canceled' || s === 'cancelled_by_customer') {
+      return 'cancelled';
+    }
+    return 'open';
+  }
+
+  function getOrderEventTimeMs(row, bucket) {
+    if (bucket === 'cancelled') {
+      const ms = row.cancelled_at ? Date.parse(row.cancelled_at) : NaN;
+      if (!Number.isNaN(ms)) return ms;
+    }
+    if (bucket === 'completed') {
+      const ms = row.completed_at ? Date.parse(row.completed_at) : NaN;
+      if (!Number.isNaN(ms)) return ms;
+    }
+    if (bucket === 'claimed') {
+      const ms = row.claimed_at ? Date.parse(row.claimed_at) : NaN;
+      if (!Number.isNaN(ms)) return ms;
+    }
+    const fallbackRaw = row.updated_at || row.created_at;
+    const fallbackMs = fallbackRaw ? Date.parse(fallbackRaw) : NaN;
+    return Number.isNaN(fallbackMs) ? 0 : fallbackMs;
+  }
+
+  // 建立管理員各按鍵標記：
+  // - claimed: 「進行中」按鍵
+  // - completed: 「已完成」按鍵
+  // - cancelled: 「一週數據」內的「已取消」按鍵
+  // - weekly_data: 只有當「已取消」有標記時，才標記「一週數據」
+  function buildAdminBadges(allRows, lastSeenMap = {}) {
+    const fallbackCutoffMs = Date.now() - 15 * 60 * 1000;
+
+    function calcBucketBadge(bucketKey, seenIso) {
+      const seenMs = seenIso ? Date.parse(seenIso) : 0;
+      const thresholdMs = !Number.isNaN(seenMs) && seenMs > 0 ? seenMs : fallbackCutoffMs;
+
+      const items = (Array.isArray(allRows) ? allRows : []).filter(
+        (r) => normalizeOrderStatusBucket(r.status) === bucketKey
+      );
+
+      let latestMs = 0;
+      const unread = [];
+
+      for (const r of items) {
+        const ms = getOrderEventTimeMs(r, bucketKey);
+        if (ms > latestMs) latestMs = ms;
+        if (ms > thresholdMs) {
+          unread.push({ row: r, ms });
+        }
+      }
+
+      return {
+        key: bucketKey,
+        hasNewBadge: unread.length > 0,
+        newCount: unread.length,
+        badgeText: unread.length > 0 ? (unread.length > 99 ? '99+' : String(unread.length)) : '',
+        latestEventAtIso: latestMs > 0 ? new Date(latestMs).toISOString() : null
+      };
+    }
+
+    const claimedBadge = calcBucketBadge('claimed', lastSeenMap.claimed || '');
+    const completedBadge = calcBucketBadge('completed', lastSeenMap.completed || '');
+    const cancelledBadge = calcBucketBadge('cancelled', lastSeenMap.cancelled || '');
+
+    const weeklySeenMs = lastSeenMap.weekly_data ? Date.parse(lastSeenMap.weekly_data) : 0;
+    const weeklyHasNewBadge =
+      cancelledBadge.hasNewBadge &&
+      (!weeklySeenMs ||
+        Number.isNaN(weeklySeenMs) ||
+        !cancelledBadge.latestEventAtIso ||
+        Date.parse(cancelledBadge.latestEventAtIso) > weeklySeenMs);
+
+    const weeklyDataBadge = {
+      key: 'weekly_data',
+      hasNewBadge: weeklyHasNewBadge,
+      newCount: weeklyHasNewBadge ? cancelledBadge.newCount : 0,
+      badgeText: weeklyHasNewBadge ? cancelledBadge.badgeText : '',
+      latestEventAtIso: cancelledBadge.latestEventAtIso
+    };
+
+    return {
+      claimed: claimedBadge,
+      completed: completedBadge,
+      cancelled: cancelledBadge,
+      weekly_data: weeklyDataBadge
+    };
+  }
+
   function formatOrderForRole(row, role) {
     if (!row) return null;
     const isAdmin = role === 'admin';
@@ -536,6 +632,8 @@ exports.handler = async function (event) {
     const completedAtDisplay = row.completed_at ? formatTimeHK(row.completed_at) : null;
     const cancelledAtDisplay = row.cancelled_at ? formatTimeHK(row.cancelled_at) : null;
     const cancelledByLabel = resolveCancelledByFromRow(row);
+    const statusBucket = normalizeOrderStatusBucket(row.status);
+    const eventMs = getOrderEventTimeMs(row, statusBucket);
 
     const fareMode = resolveFareModeFromRow(row);
     const customerMessage =
@@ -550,6 +648,8 @@ exports.handler = async function (event) {
       id: row.id,
       bookingId: row.booking_id,
       status: row.status,
+      statusBucket,
+      eventAtIso: eventMs > 0 ? new Date(eventMs).toISOString() : null,
       createdAt: formatTimeHK(row.created_at) || '剛剛',
       createdAtIso: row.created_at || null,
       pickup: row.pickup,
@@ -629,12 +729,25 @@ exports.handler = async function (event) {
         });
       }
 
+      let lastSeenMap = {};
+      if (profile.role === 'admin' && params.lastSeen) {
+        try {
+          lastSeenMap = typeof params.lastSeen === 'string' ? JSON.parse(params.lastSeen) : params.lastSeen;
+        } catch {
+          lastSeenMap = {};
+        }
+      }
+
+      const adminBadges =
+        profile.role === 'admin' ? buildAdminBadges(list, lastSeenMap) : null;
+
       return {
         statusCode: 200,
         headers,
         body: JSON.stringify({
           success: true,
           drivers,
+          ...(adminBadges ? { adminBadges } : {}),
           orders: filteredRows.map((r) => formatOrderForRole(r, profile.role))
         })
       };
