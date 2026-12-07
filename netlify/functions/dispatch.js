@@ -203,8 +203,8 @@ function parseBookingStartMs(ev, priv = {}) {
 function formatCalendarBookingEvent(ev) {
   const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
   const startRaw = ev.start?.dateTime || ev.start?.date || '';
-  let dateStr = priv.date || '';
-  let timeStr = priv.time || '';
+  let dateStr = String(priv.date || '').trim();
+  let timeStr = String(priv.time || '').trim();
   let startDisplay = '';
 
   if (startRaw) {
@@ -284,43 +284,57 @@ function formatCalendarBookingEvent(ev) {
     ? ''
     : String(priv.assignedAt || (assignedDriverName ? (priv.updatedAt || ev.updated || createdAtIso || '') : '')).trim();
 
+  const fareMode = String(priv.feeMode || priv.fareMode || priv.selectedFareMode || '').trim();
+  const estimatedFare =
+    Number(priv.baseFare || 0) + Number(priv.tunnelFee || 0) + Number(priv.surcharge || 0) ||
+    priv.estimatedFare ||
+    '';
+
+  let stopovers = priv.stopovers || [];
+  if (typeof stopovers === 'string') {
+    stopovers = stopovers
+      .split(/[、,，;；]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+
   return {
     id: ev.id,
     bookingId,
     isBookingOrder: true,
     orderType: 'booking',
+    status: dispatchStatus,
     summary: summaryTitle,
     date: dateStr,
     time: timeStr,
     startDisplay: startDisplay || `${dateStr} ${timeStr}`.trim(),
     startIso: startRaw,
-    createdAtIso,
-    createdAt: createdAtIso ? formatTimeHK(createdAtIso) : '',
-    assignedAtIso,
-    assignedAt: assignedAtIso ? formatTimeHK(assignedAtIso) : '',
+    createdAt: createdAtIso ? formatTimeHK(createdAtIso) : '剛剛',
+    createdAtIso: createdAtIso || null,
     pickup,
     dropoff,
-    stopovers: priv.stopovers || '',
-    carType: priv.carDisplayText || priv.selectedCarName || '',
-    fareMode: priv.feeMode || priv.selectedFareMode || '',
-    estimatedFare: Number(priv.baseFare || 0) + Number(priv.tunnelFee || 0) + Number(priv.surcharge || 0) || '',
+    stopovers,
+    carType: priv.carDisplayText || priv.carType || priv.selectedCarName || '',
+    fareMode,
+    discountMode: fareMode,
+    selectedFareMode: fareMode,
+    customerMessage: priv.customerMessage || priv.summaryText || '',
+    estimatedFare,
+    tunnelNote: priv.tunnelNote || (Number(priv.tunnelFee || 0) > 0 ? `隧道費 $${Number(priv.tunnelFee)}` : '無'),
     passengers: priv.passengers || '-',
     luggages: priv.luggages || '-',
-    phone: priv.phone || '',
     remarks: priv.remarks || '',
-    description: ev.description || '',
-    dispatchStatus,
-    isAssignedToDriver: Boolean(!isReleasedPending && (assignedDriverName || assignedDriverId || assignedDriverLoginCode)),
+    customerName: priv.customerName || priv.contactName || '客人',
+    customerPhone: priv.phone || priv.customerPhone || '',
     claimedBy,
-    assignedDriverId,
-    assignedDriverLoginCode,
-    assignedDriverName,
-    assignedDriverPhone,
-    assignedDriverPlate,
+    claimedAt: assignedAtIso ? formatTimeHK(assignedAtIso) : null,
+    claimedAtIso: assignedAtIso || null,
+    assignedByAdmin: Boolean(priv.assignedByAdmin ?? assignedDriverName),
     contacted: Boolean(!isReleasedPending && (contactedAtIso || contactedByName || dispatchStatus === 'contacted' || dispatchStatus === 'completed')),
     contactedAt: contactedAtDisplay,
     contactedAtIso,
     contactedByName,
+    description: ev.description || '',
     htmlLink: ev.htmlLink || ''
   };
 }
