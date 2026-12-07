@@ -32,6 +32,12 @@ function normalizePhoneDigits(val) {
   return digits;
 }
 
+function extractLast4FromInput(rawInput) {
+  const digits = normalizePhoneDigits(rawInput);
+  if (!digits || digits.length < 4) return '';
+  return digits.slice(-4);
+}
+
 function normalizeBookingId(raw) {
   return String(raw ?? '')
     .trim()
@@ -285,6 +291,15 @@ async function syncInstantOrderGroupOnCancel(existingRow, sbRequest) {
   const dcMsgId = existingRow.discord_message_id || existingRow.dc_message_id || '';
   const bookingId = normalizeBookingId(existingRow.booking_id || '');
 
+  console.log('[Instant Cancel Sync] 準備刪除外部訊息：', {
+    bookingId,
+    tgMsgId: tgMsgId || '(無)',
+    dcMsgId: dcMsgId || '(無)',
+    hasTgToken: Boolean(TELEGRAM_BOT_TOKEN),
+    hasTgChat: Boolean(TELEGRAM_CHAT_ID_INSTANT),
+    hasDcWebhook: Boolean(DISCORD_WEBHOOK_INSTANT)
+  });
+
   const tasks = [];
   if (tgMsgId) tasks.push(deleteTelegramInstantMessage(tgMsgId));
   if (dcMsgId) tasks.push(deleteDiscordInstantMessage(dcMsgId));
@@ -476,17 +491,19 @@ exports.handler = async function (event) {
     return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
   }
 
-  function verifyPhoneLast4(row, last4Input) {
-    const cleanLast4 = String(last4Input ?? '').replace(/\D/g, '').trim();
-    if (!/^\d{4}$/.test(cleanLast4)) {
-      return { ok: false, error: '請輸入有效嘅電話最後 4 位數字' };
+  function verifyPhoneOrLast4(row, inputVal) {
+    const rawStr = String(inputVal ?? '').trim();
+    const extractedLast4 = extractLast4FromInput(rawStr);
+    if (!/^\d{4}$/.test(extractedLast4)) {
+      return { ok: false, error: '請輸入有效嘅電話或最後 4 位數字' };
     }
     const storedDigits = normalizePhoneDigits(row?.customer_phone);
     if (!storedDigits || storedDigits.length < 4) {
       return { ok: false, error: '此訂單未有登記完整電話號碼，未能驗證' };
     }
-    if (!storedDigits.endsWith(cleanLast4)) {
-      return { ok: false, error: '電話最後 4 位數字唔啱，請重新輸入' };
+    const storedLast4 = storedDigits.slice(-4);
+    if (storedLast4 !== extractedLast4) {
+      return { ok: false, error: '電話號碼或最後 4 位數字唔啱，請重新輸入' };
     }
     return { ok: true };
   }
@@ -495,7 +512,7 @@ exports.handler = async function (event) {
     if (event.httpMethod === 'GET') {
       const params = event.queryStringParameters || {};
       const bookingId = normalizeBookingId(params.bookingId || params.booking_id || '');
-      const last4 = String(params.phoneLast4 || params.last4 || '').trim();
+      const phoneInput = String(params.phoneLast4 || params.last4 || params.phone || '').trim();
 
       if (!bookingId) {
         return jsonResponse(400, { success: false, error: '缺少訂單編號' });
@@ -506,9 +523,9 @@ exports.handler = async function (event) {
         return jsonResponse(404, { success: false, error: '搵唔到該即時訂單' });
       }
 
-      const hasLast4 = /^\d{4}$/.test(last4.replace(/\D/g, ''));
-      if (hasLast4) {
-        const check = verifyPhoneLast4(row, last4);
+      const hasValidPhoneOrLast4 = /^\d{4}$/.test(extractLast4FromInput(phoneInput));
+      if (hasValidPhoneOrLast4) {
+        const check = verifyPhoneOrLast4(row, phoneInput);
         if (!check.ok) {
           return jsonResponse(403, { success: false, error: check.error });
         }
@@ -516,7 +533,7 @@ exports.handler = async function (event) {
 
       return jsonResponse(200, {
         success: true,
-        order: formatPassengerOrderResponse(row, { includeSensitive: hasLast4 })
+        order: formatPassengerOrderResponse(row, { includeSensitive: hasValidPhoneOrLast4 })
       });
     }
 
@@ -524,7 +541,7 @@ exports.handler = async function (event) {
       const body = JSON.parse(event.body || '{}');
       const action = String(body.action || '').trim().toLowerCase();
       const bookingId = normalizeBookingId(body.bookingId || body.booking_id || '');
-      const phoneLast4 = String(body.phoneLast4 ?? body.last4 ?? '').trim();
+      const phoneInput = String(body.phoneLast4 ?? body.last4 ?? body.phone ?? '').trim();
 
       if (!bookingId) {
         return jsonResponse(400, { success: false, error: '缺少訂單編號' });
@@ -536,26 +553,27 @@ exports.handler = async function (event) {
       }
 
       if (action === 'status' || action === 'get') {
-        const hasLast4 = /^\d{4}$/.test(phoneLast4.replace(/\D/g, ''));
-        if (hasLast4) {
-          const check = verifyPhoneLast4(existingRow, phoneLast4);
+        const hasValidPhoneOrLast4 = /^\d{4}$/.test(extractLast4FromInput(phoneInput));
+        if (hasValidPhoneOrLast4) {
+          const check = verifyPhoneOrLast4(existingRow, phoneInput);
           if (!check.ok) {
             return jsonResponse(403, { success: false, error: check.error });
           }
         }
         return jsonResponse(200, {
           success: true,
-          order: formatPassengerOrderResponse(existingRow, { includeSensitive: hasLast4 })
+          order: formatPassengerOrderResponse(existingRow, { includeSensitive: hasValidPhoneOrLast4 })
         });
       }
 
-      const phoneCheck = verifyPhoneLast4(existingRow, phoneLast4);
+      const phoneCheck = verifyPhoneOrLast4(existingRow, phoneInput);
       if (!phoneCheck.ok) {
         return jsonResponse(403, { success: false, error: phoneCheck.error });
       }
 
       if (action === 'cancel') {
         if (isOrderCancelledRow(existingRow)) {
+          await syncInstantOrderGroupOnCancel(existingRow, sbRequest);
           return jsonResponse(200, {
             success: true,
             alreadyCancelled: true,
