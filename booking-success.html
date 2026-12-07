@@ -338,7 +338,7 @@
 
                 <div id="booking-id-row" class="hidden bg-black/40 border border-gray-700 rounded-xl p-4 mb-4 text-center">
                     <div id="instant-status-bar" class="hidden instant-status-bar">
-                        <div id="instant-status-text" class="instant-status-text">⏳ 狀態：待接單（自動同步中）</div>
+                        <div id="instant-status-text" class="instant-status-text">⏳ 狀態：待安排同事跟進（自動同步中）</div>
                     </div>
 
                     <div id="booking-id-label" class="text-xl text-gray-300 mb-2" data-i18n="booking_id_label">你的預約編號</div>
@@ -449,12 +449,12 @@ const translations = {
         btn_edit_booking: "修改訂單",
         btn_cancel_order: "取消訂單",
         btn_cancelling_order: "正在取消...",
-        status_pending_sync: "⏳ 狀態：待接單（自動同步中）",
-        status_followed_by: "🚖 狀態：已由{name}跟進",
+        status_pending_sync: "⏳ 狀態：待安排同事跟進並安排司機（自動同步中）",
+        status_followed_by: "🚖 狀態：已由同事 {name} 跟進並安排司機",
         default_colleague_name: "跟進同事",
         status_completed: "✅ 狀態：已完成",
         status_cancelled: "❌ 狀態：已取消",
-        driver_contact_notice: "如需更改或取消訂單，請直接同跟進訂單嘅{name}聯絡：",
+        driver_contact_notice: "此訂單現由同事 {name} 跟進並安排司機；如需更改或取消訂單，請直接聯絡跟進同事：",
         btn_call_short: "致電",
         confirm_cancel_instant: "確定要取消呢張即時訂單嗎？取消後將無法復原。",
         cancel_success_toast: "訂單已成功取消",
@@ -485,12 +485,12 @@ const translations = {
         btn_edit_booking: "Edit Order",
         btn_cancel_order: "Cancel Order",
         btn_cancelling_order: "Cancelling...",
-        status_pending_sync: "⏳ Status: Pending (Auto-syncing)",
-        status_followed_by: "🚖 Status: Handled by {name}",
+        status_pending_sync: "⏳ Status: Awaiting colleague to follow up & assign driver (Auto-syncing)",
+        status_followed_by: "🚖 Status: Followed up & driver arranged by {name}",
         default_colleague_name: "Assigned Colleague",
         status_completed: "✅ Status: Completed",
         status_cancelled: "❌ Status: Cancelled",
-        driver_contact_notice: "To change or cancel your order, please contact {name} directly:",
+        driver_contact_notice: "This order is currently handled by {name} to arrange a driver. For changes or cancellation, please contact {name} directly:",
         btn_call_short: "Call",
         confirm_cancel_instant: "Are you sure you want to cancel this instant order? This cannot be undone.",
         cancel_success_toast: "Order cancelled",
@@ -681,6 +681,7 @@ function getColleagueDisplayName() {
 }
 
 function hasAssignedColleagueInfo(normStatus) {
+    if (normStatus === 'pending' || normStatus === 'cancelled') return false;
     const hasName = Boolean(String(assignedDriverName || '').trim());
     return hasName || normStatus === 'accepted' || normStatus === 'completed';
 }
@@ -717,7 +718,8 @@ function syncDriverContactBox(normStatus) {
 
     driverBox.classList.remove('hidden');
     if (noticeEl) {
-        noticeEl.textContent = t.driver_contact_notice.replace('{name}', colleagueName);
+        noticeEl.textContent = t.driver_contact_notice
+            .replace(/\{name\}/g, colleagueName);
     }
 
     if (callLink) {
@@ -744,7 +746,7 @@ function syncInstantButtonsAndStatus() {
         if (btnContainer) btnContainer.classList.add('hidden');
 
         if (statusBar) {
-            if (showColleagueStatus || norm === 'cancelled') {
+            if (showColleagueStatus || norm === 'cancelled' || norm === 'pending') {
                 statusBar.classList.remove('hidden');
             } else {
                 statusBar.classList.add('hidden');
@@ -862,22 +864,28 @@ async function refreshBookingAssignmentFromDispatch(bookingId) {
     const b = await fetchPublicBookingStatusOnce(bookingId);
     if (!b) return;
 
-    const nextDriver = b.assignedDriverName || b.claimedBy?.name || b.driverName || b.contactedByName || '';
-    const nextPhone = b.assignedDriverPhone || b.claimedBy?.phone || b.driverPhone || '';
-    if (String(nextDriver || '').trim()) {
-        assignedDriverName = String(nextDriver).trim();
-    }
-    if (String(nextPhone || '').trim()) {
-        assignedDriverPhone = String(nextPhone).trim();
-    }
-
     const ds = String(b.dispatchStatus || b.status || '').toLowerCase();
-    if (ds === 'assigned' || ds === 'accepted' || ds === 'claimed' || String(b.assignedDriverName || '').trim()) {
+    const isReleased = ds === 'pending' || ds === 'open' || ds === 'released';
+    const nextDriver = isReleased
+        ? ''
+        : (b.assignedDriverName || b.claimedBy?.name || b.driverName || b.contactedByName || '');
+    const nextPhone = isReleased
+        ? ''
+        : (b.assignedDriverPhone || b.claimedBy?.phone || b.driverPhone || '');
+
+    assignedDriverName = String(nextDriver || '').trim();
+    assignedDriverPhone = String(nextPhone || '').trim();
+
+    if (isReleased) {
+        currentOrderStatus = 'pending';
+    } else if (ds === 'assigned' || ds === 'accepted' || ds === 'claimed' || String(b.assignedDriverName || '').trim()) {
         currentOrderStatus = 'accepted';
     } else if (ds === 'contacted' || ds === 'completed' || b.contacted) {
         currentOrderStatus = assignedDriverName ? 'accepted' : 'completed';
     } else if (ds === 'cancelled' || ds === 'canceled') {
         currentOrderStatus = 'cancelled';
+    } else {
+        currentOrderStatus = 'pending';
     }
 
     syncInstantButtonsAndStatus();
@@ -927,11 +935,15 @@ async function refreshInstantOrderStatus() {
                 currentOrderStatus = normalizeOrderStatus(rawStatus);
             }
             const nextDriver = orderObj.driverName || orderObj.driver_name || orderObj.claimed_by_name || orderObj.driver || data.driverName || data.driver_name || '';
-            if (nextDriver !== undefined && nextDriver !== null) {
+            if (currentOrderStatus === 'pending') {
+                assignedDriverName = '';
+            } else if (nextDriver !== undefined && nextDriver !== null) {
                 assignedDriverName = String(nextDriver).trim();
             }
             const nextPhone = orderObj.driverPhone || orderObj.driver_phone || orderObj.claimed_by_phone || data.driverPhone || data.driver_phone || '';
-            if (nextPhone !== undefined && nextPhone !== null) {
+            if (currentOrderStatus === 'pending') {
+                assignedDriverPhone = '';
+            } else if (nextPhone !== undefined && nextPhone !== null) {
                 assignedDriverPhone = String(nextPhone).trim();
             }
             const nextMsg = orderObj.customerMessage || orderObj.customer_message || orderObj.fullMessage || data.customerMessage || '';
