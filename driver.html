@@ -543,6 +543,29 @@
     font-weight: 700;
   }
 
+  .booking-time-box {
+    background: var(--sub-bg);
+    border: 1.5px solid var(--blue);
+    border-radius: 12px;
+    padding: 10px 12px;
+    margin-bottom: 12px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    font-weight: 800;
+  }
+  .booking-time-label {
+    color: var(--blue);
+    font-weight: 900;
+    white-space: nowrap;
+  }
+  .booking-time-val {
+    color: var(--text-main);
+    font-weight: 900;
+    text-align: right;
+  }
+
   .route-box {
     background: var(--sub-bg);
     border: 1px solid var(--border-color);
@@ -1104,6 +1127,7 @@
         </button>
         <button type="button" class="tab-btn" id="tab-bookings" onclick="switchTab('bookings')">
           預約單 (<span id="count-bookings">0</span>)
+          <span class="admin-new-badge hidden" id="badge-bookings"></span>
         </button>
         <button type="button" class="tab-btn" id="tab-claimed" onclick="switchTab('claimed')">
           進行中 (<span id="count-active">0</span>)
