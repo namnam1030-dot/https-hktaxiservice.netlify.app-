@@ -429,6 +429,54 @@
   .order-card.completed { border-left: 6px solid #9CA3AF; opacity: 0.88; }
   .order-card.cancelled { border-left: 6px solid var(--red); opacity: 0.88; }
   .order-card.booking-card { border-left: 6px solid var(--blue); }
+  .order-card.booking-card.has-modified-unread {
+    border-color: var(--red);
+    border-left: 6px solid var(--red);
+  }
+
+  .booking-modified-badge {
+    background: rgba(239, 68, 68, 0.16);
+    color: var(--red);
+    border: 1.5px solid var(--red);
+    border-radius: 999px;
+    padding: 2px 9px;
+    font-weight: 900;
+    white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .booking-modified-box {
+    background: rgba(239, 68, 68, 0.1);
+    border: 1.5px solid var(--red);
+    border-radius: 12px;
+    padding: 10px 12px;
+    margin-bottom: 12px;
+    color: var(--text-main);
+    line-height: 1.45;
+  }
+  .booking-modified-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 6px;
+  }
+  .booking-modified-title {
+    color: var(--red);
+    font-weight: 900;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .booking-modified-list {
+    color: var(--text-secondary);
+    font-weight: 700;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
 
   .order-header {
     display: flex;
@@ -1274,6 +1322,10 @@
     </div>
   </div>
 
+  <script src="driver-config.js"></script>
+  <script src="driver-bookings.js"></script>
+  <script src="driver-orders.js"></script>
+  <script src="driver-modals.js"></script>
   <script src="driver.js"></script>
 </body>
 </html>
