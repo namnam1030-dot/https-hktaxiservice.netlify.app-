@@ -973,14 +973,14 @@ exports.handler = async function (event) {
     return Number.isNaN(fallbackMs) ? 0 : fallbackMs;
   }
 
-  function buildAdminBadges(allRows, lastSeenMap = {}) {
+  function buildOrderBadges(rowsForTabBadges, allOpenRows, lastSeenMap = {}) {
     const fallbackCutoffMs = Date.now() - 15 * 60 * 1000;
 
-    function calcBucketBadge(bucketKey, seenIso) {
+    function calcBucketBadge(bucketKey, sourceRows, seenIso) {
       const seenMs = seenIso ? Date.parse(seenIso) : 0;
       const thresholdMs = !Number.isNaN(seenMs) && seenMs > 0 ? seenMs : fallbackCutoffMs;
 
-      const items = (Array.isArray(allRows) ? allRows : []).filter(
+      const items = (Array.isArray(sourceRows) ? sourceRows : []).filter(
         (r) => normalizeOrderStatusBucket(r.status) === bucketKey
       );
 
@@ -1004,10 +1004,14 @@ exports.handler = async function (event) {
       };
     }
 
-    const openBadge = calcBucketBadge('open', lastSeenMap.open || lastSeenMap.instant_orders || '');
-    const claimedBadge = calcBucketBadge('claimed', lastSeenMap.claimed || '');
-    const completedBadge = calcBucketBadge('completed', lastSeenMap.completed || '');
-    const cancelledBadge = calcBucketBadge('cancelled', lastSeenMap.cancelled || '');
+    const openBadge = calcBucketBadge(
+      'open',
+      allOpenRows,
+      lastSeenMap.open || lastSeenMap.instant_orders || ''
+    );
+    const claimedBadge = calcBucketBadge('claimed', rowsForTabBadges, lastSeenMap.claimed || '');
+    const completedBadge = calcBucketBadge('completed', rowsForTabBadges, lastSeenMap.completed || '');
+    const cancelledBadge = calcBucketBadge('cancelled', rowsForTabBadges, lastSeenMap.cancelled || '');
 
     const weeklySeenMs = lastSeenMap.weekly_data ? Date.parse(lastSeenMap.weekly_data) : 0;
     const weeklyHasNewBadge =
@@ -1157,6 +1161,7 @@ exports.handler = async function (event) {
       ]);
 
       const list = Array.isArray(rows) ? rows : [];
+      const openRowsAll = list.filter((r) => normalizeOrderStatusBucket(r.status) === 'open');
 
       let filteredRows = list;
       if (profile.role !== 'admin') {
@@ -1167,7 +1172,7 @@ exports.handler = async function (event) {
       }
 
       let lastSeenMap = {};
-      if (profile.role === 'admin' && params.lastSeen) {
+      if (params.lastSeen) {
         try {
           lastSeenMap = typeof params.lastSeen === 'string' ? JSON.parse(params.lastSeen) : params.lastSeen;
         } catch {
@@ -1175,8 +1180,7 @@ exports.handler = async function (event) {
         }
       }
 
-      const adminBadges =
-        profile.role === 'admin' ? buildAdminBadges(list, lastSeenMap) : null;
+      const orderBadges = buildOrderBadges(filteredRows, openRowsAll, lastSeenMap);
 
       let bookings = [];
       let bookingsError = '';
@@ -1194,7 +1198,8 @@ exports.handler = async function (event) {
         body: JSON.stringify({
           success: true,
           drivers,
-          ...(adminBadges ? { adminBadges } : {}),
+          badges: orderBadges,
+          ...(profile.role === 'admin' ? { adminBadges: orderBadges } : {}),
           bookings,
           ...(bookingsError ? { bookingsError } : {}),
           orders: filteredRows.map((r) => formatOrderForRole(r, profile.role))
