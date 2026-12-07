@@ -419,6 +419,7 @@ let assignedDriverName = '';
 let assignedDriverPhone = '';
 let statusPollTimer = null;
 let statusEndpointUnsupported = false;
+let isConfirmedBookingOrder = !isInstantOrder;
 
 const STATUS_POLL_INTERVAL_MS = 3000;
 const FALLBACK_HOTLINE_HK = '68815441';
@@ -667,7 +668,7 @@ function normalizeOrderStatus(rawStatus) {
     const s = String(rawStatus || 'pending').trim().toLowerCase();
     if (s === 'cancelled' || s === 'canceled') return 'cancelled';
     if (s === 'completed' || s === 'finished' || s === 'done') return 'completed';
-    if (s === 'accepted' || s === 'assigned' || s === 'claimed' || s === 'in_progress' || s === 'driver_accepted') {
+    if (s === 'accepted' || s === 'assigned' || s === 'claimed' || s === 'in_progress' || s === 'driver_accepted' || s === 'contacted') {
         return 'accepted';
     }
     return 'pending';
@@ -677,6 +678,11 @@ function getColleagueDisplayName() {
     const t = translations[currentLang] || translations.zh;
     const cleaned = String(assignedDriverName || '').trim();
     return cleaned || t.default_colleague_name;
+}
+
+function hasAssignedColleagueInfo(normStatus) {
+    const hasName = Boolean(String(assignedDriverName || '').trim());
+    return hasName || normStatus === 'accepted' || normStatus === 'completed';
 }
 
 function getStatusDisplayText(statusVal) {
@@ -698,7 +704,7 @@ function syncDriverContactBox(normStatus) {
 
     if (!driverBox) return;
 
-    const showBox = isInstantOrder && (normStatus === 'accepted' || normStatus === 'completed');
+    const showBox = hasAssignedColleagueInfo(normStatus);
     if (!showBox) {
         driverBox.classList.add('hidden');
         return;
@@ -729,15 +735,29 @@ function syncInstantButtonsAndStatus() {
     const editBtn = document.getElementById('edit-booking-btn');
     const cancelBtn = document.getElementById('cancel-instant-order-btn');
 
+    const norm = normalizeOrderStatus(currentOrderStatus);
+    const showColleagueStatus = hasAssignedColleagueInfo(norm);
+
     if (!isInstantOrder) {
-        if (statusBar) statusBar.classList.add('hidden');
         if (cancelBtn) cancelBtn.classList.add('hidden');
+        if (editBtn) editBtn.classList.add('hidden');
         if (btnContainer) btnContainer.classList.add('hidden');
-        syncDriverContactBox('pending');
+
+        if (statusBar) {
+            if (showColleagueStatus || norm === 'cancelled') {
+                statusBar.classList.remove('hidden');
+            } else {
+                statusBar.classList.add('hidden');
+            }
+        }
+        if (statusTextEl) {
+            statusTextEl.textContent = getStatusDisplayText(norm);
+            statusTextEl.classList.toggle('is-accepted', norm === 'accepted' || norm === 'completed');
+            statusTextEl.classList.toggle('is-cancelled', norm === 'cancelled');
+        }
+        syncDriverContactBox(norm);
         return;
     }
-
-    const norm = normalizeOrderStatus(currentOrderStatus);
 
     if (statusBar) statusBar.classList.remove('hidden');
     if (statusTextEl) {
@@ -806,10 +826,71 @@ function getCurrentBookingId() {
     return String(urlParams.get('id') || sessionStorage.getItem('taxiLastBookingId') || '').trim().replace(/^#/, '');
 }
 
+async function fetchPublicBookingStatusOnce(bookingId) {
+    const cleanId = String(bookingId || '').trim().replace(/^#/, '');
+    if (!cleanId) return null;
+
+    try {
+        const postRes = await fetch('/.netlify/functions/dispatch', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                action: 'public_booking_status',
+                bookingId: cleanId
+            })
+        });
+        if (postRes.ok) {
+            const postData = await postRes.json().catch(function () { return {}; });
+            const bk = postData.booking || postData.order || null;
+            if (postData.success && bk) return bk;
+        }
+    } catch (e) {}
+
+    try {
+        const getRes = await fetch('/.netlify/functions/dispatch?bookingId=' + encodeURIComponent(cleanId));
+        if (getRes.ok) {
+            const getData = await getRes.json().catch(function () { return {}; });
+            const bk = getData.booking || getData.order || null;
+            if (getData.success && bk) return bk;
+        }
+    } catch (e) {}
+
+    return null;
+}
+
+async function refreshBookingAssignmentFromDispatch(bookingId) {
+    const b = await fetchPublicBookingStatusOnce(bookingId);
+    if (!b) return;
+
+    const nextDriver = b.assignedDriverName || b.claimedBy?.name || b.driverName || b.contactedByName || '';
+    const nextPhone = b.assignedDriverPhone || b.claimedBy?.phone || b.driverPhone || '';
+    if (String(nextDriver || '').trim()) {
+        assignedDriverName = String(nextDriver).trim();
+    }
+    if (String(nextPhone || '').trim()) {
+        assignedDriverPhone = String(nextPhone).trim();
+    }
+
+    const ds = String(b.dispatchStatus || b.status || '').toLowerCase();
+    if (ds === 'assigned' || ds === 'accepted' || ds === 'claimed' || String(b.assignedDriverName || '').trim()) {
+        currentOrderStatus = 'accepted';
+    } else if (ds === 'contacted' || ds === 'completed' || b.contacted) {
+        currentOrderStatus = assignedDriverName ? 'accepted' : 'completed';
+    } else if (ds === 'cancelled' || ds === 'canceled') {
+        currentOrderStatus = 'cancelled';
+    }
+
+    syncInstantButtonsAndStatus();
+}
+
 async function refreshInstantOrderStatus() {
-    if (!isInstantOrder) return;
     const bookingId = getCurrentBookingId();
     if (!bookingId) return;
+
+    if (!isInstantOrder && isConfirmedBookingOrder) {
+        await refreshBookingAssignmentFromDispatch(bookingId);
+        return;
+    }
 
     try {
         const res = await fetch('/.netlify/functions/passenger-order', {
@@ -823,7 +904,10 @@ async function refreshInstantOrderStatus() {
 
         if (res.status === 400 || res.status === 404 || res.status === 405) {
             statusEndpointUnsupported = true;
-            if (statusPollTimer) {
+            if (!isInstantOrder) {
+                isConfirmedBookingOrder = true;
+                await refreshBookingAssignmentFromDispatch(bookingId);
+            } else if (statusPollTimer) {
                 clearInterval(statusPollTimer);
                 statusPollTimer = null;
             }
@@ -833,6 +917,11 @@ async function refreshInstantOrderStatus() {
         const data = await res.json().catch(function () { return {}; });
         if (res.ok && data) {
             const orderObj = data.order || data.data || data;
+            if (orderObj && orderObj.notInstantOrder) {
+                isConfirmedBookingOrder = true;
+                await refreshBookingAssignmentFromDispatch(bookingId);
+                return;
+            }
             const rawStatus = orderObj.status || orderObj.order_status || data.status || data.order_status || '';
             if (rawStatus) {
                 currentOrderStatus = normalizeOrderStatus(rawStatus);
@@ -856,24 +945,24 @@ async function refreshInstantOrderStatus() {
 }
 
 function startInstantStatusPolling() {
-    if (!isInstantOrder || statusEndpointUnsupported) return;
+    if (statusEndpointUnsupported && isInstantOrder) return;
     if (statusPollTimer) clearInterval(statusPollTimer);
     refreshInstantOrderStatus();
     statusPollTimer = setInterval(function () {
-        if (document.visibilityState === 'visible' && !statusEndpointUnsupported) {
+        if (document.visibilityState === 'visible') {
             refreshInstantOrderStatus();
         }
     }, STATUS_POLL_INTERVAL_MS);
 }
 
 document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'visible' && isInstantOrder && !statusEndpointUnsupported) {
+    if (document.visibilityState === 'visible' && (!statusEndpointUnsupported || !isInstantOrder)) {
         refreshInstantOrderStatus();
     }
 });
 
 window.addEventListener('focus', function () {
-    if (isInstantOrder && !statusEndpointUnsupported) {
+    if (!statusEndpointUnsupported || !isInstantOrder) {
         refreshInstantOrderStatus();
     }
 });
