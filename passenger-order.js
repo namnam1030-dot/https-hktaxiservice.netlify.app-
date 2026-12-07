@@ -1,3 +1,5 @@
+const { google } = require('googleapis');
+
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'Content-Type, Authorization',
@@ -10,6 +12,7 @@ const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
 const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
 const TELEGRAM_CHAT_ID_INSTANT = process.env.TELEGRAM_CHAT_ID_INSTANT;
 const DISCORD_WEBHOOK_INSTANT = process.env.DISCORD_WEBHOOK_INSTANT;
+const DISCORD_BOT_TOKEN = process.env.DISCORD_BOT_TOKEN;
 const SKIP_EXTERNAL_NOTIFY = process.env.SKIP_EXTERNAL_NOTIFY === 'true';
 
 function jsonResponse(statusCode, payload) {
@@ -88,6 +91,65 @@ function parseDiscordWebhook(url) {
   if (!url) return null;
   const m = String(url).match(/\/webhooks\/(\d+)\/([^\/?#]+)/);
   return m ? { id: m[1], token: m[2] } : null;
+}
+
+function getOptionalCalendarClient() {
+  if (!process.env.GOOGLE_SERVICE_ACCOUNT || !process.env.GOOGLE_CALENDAR_ID) {
+    return null;
+  }
+  const auth = new google.auth.GoogleAuth({
+    credentials: JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT),
+    scopes: ['https://www.googleapis.com/auth/calendar']
+  });
+  return google.calendar({ version: 'v3', auth });
+}
+
+async function deleteCalendarEventForOrder(orderRow) {
+  const calendar = getOptionalCalendarClient();
+  if (!calendar) return false;
+
+  const calendarId = process.env.GOOGLE_CALENDAR_ID;
+  const directEventId = String(
+    orderRow?.calendar_event_id || orderRow?.google_event_id || orderRow?.event_id || ''
+  ).trim();
+  const bookingId = normalizeBookingId(orderRow?.booking_id || '');
+
+  try {
+    if (directEventId) {
+      try {
+        await calendar.events.delete({ calendarId, eventId: directEventId });
+        return true;
+      } catch (e) {
+        if (e && (e.code === 404 || e.code === 410 || e.status === 404 || e.status === 410)) {
+          return true;
+        }
+        throw e;
+      }
+    }
+
+    if (bookingId && /^\d{4}$/.test(bookingId)) {
+      const listRes = await calendar.events.list({
+        calendarId,
+        privateExtendedProperty: ['bookingId=' + bookingId],
+        maxResults: 5
+      });
+      const items = listRes.data.items || [];
+      for (const ev of items) {
+        if (!ev.id) continue;
+        try {
+          await calendar.events.delete({ calendarId, eventId: ev.id });
+        } catch (e) {
+          if (!(e && (e.code === 404 || e.code === 410 || e.status === 404 || e.status === 410))) {
+            console.warn('[Calendar Sync] 刪除即時單事件失敗：', e?.message || e);
+          }
+        }
+      }
+      return items.length > 0;
+    }
+  } catch (e) {
+    console.warn('[Calendar Sync] 清理即時單日曆事件出錯：', e?.message || e);
+  }
+  return false;
 }
 
 function convertToTelegramHtml(text) {
@@ -212,8 +274,9 @@ async function sendTelegramInstantText(message) {
   }
 }
 
-async function deleteTelegramInstantMessage(messageId) {
-  if (!messageId || !TELEGRAM_BOT_TOKEN || !TELEGRAM_CHAT_ID_INSTANT) return false;
+async function deleteTelegramInstantMessage(messageId, chatIdOverride = '') {
+  const targetChatId = String(chatIdOverride || TELEGRAM_CHAT_ID_INSTANT || '').trim();
+  if (!messageId || !TELEGRAM_BOT_TOKEN || !targetChatId) return false;
   const parsedId = parseInt(String(messageId).trim(), 10);
   if (!Number.isFinite(parsedId)) return false;
 
@@ -223,7 +286,7 @@ async function deleteTelegramInstantMessage(messageId) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        chat_id: TELEGRAM_CHAT_ID_INSTANT,
+        chat_id: targetChatId,
         message_id: parsedId
       })
     });
@@ -265,12 +328,28 @@ async function sendDiscordInstantText(content) {
   }
 }
 
-async function deleteDiscordInstantMessage(messageId) {
-  if (!messageId || !DISCORD_WEBHOOK_INSTANT) return false;
+async function deleteDiscordInstantMessage(messageId, channelId = '') {
+  if (!messageId) return false;
+  const cleanMsgId = String(messageId).trim();
+
+  if (DISCORD_BOT_TOKEN && channelId) {
+    const botUrl = `https://discord.com/api/v10/channels/${encodeURIComponent(String(channelId).trim())}/messages/${encodeURIComponent(cleanMsgId)}`;
+    try {
+      const res = await fetch(botUrl, {
+        method: 'DELETE',
+        headers: { Authorization: `Bot ${DISCORD_BOT_TOKEN}` }
+      });
+      if (res.ok || res.status === 404) return true;
+    } catch (e) {
+      console.warn('[DC Sync] Bot 刪除訊息拋錯：', e?.message || e);
+    }
+  }
+
+  if (!DISCORD_WEBHOOK_INSTANT) return false;
   const wh = parseDiscordWebhook(DISCORD_WEBHOOK_INSTANT);
   if (!wh) return false;
 
-  const deleteUrl = `https://discord.com/api/webhooks/${wh.id}/${wh.token}/messages/${encodeURIComponent(String(messageId).trim())}`;
+  const deleteUrl = `https://discord.com/api/webhooks/${wh.id}/${wh.token}/messages/${encodeURIComponent(cleanMsgId)}`;
   try {
     const res = await fetch(deleteUrl, { method: 'DELETE' });
     if (res.ok || res.status === 404) {
@@ -285,27 +364,26 @@ async function deleteDiscordInstantMessage(messageId) {
 }
 
 async function syncInstantOrderGroupOnCancel(existingRow, sbRequest) {
-  if (SKIP_EXTERNAL_NOTIFY || !existingRow) return;
+  if (!existingRow) return;
 
   const tgMsgId = existingRow.telegram_message_id || existingRow.tg_message_id || '';
+  const tgChatId = existingRow.telegram_chat_id || existingRow.tg_chat_id || '';
   const dcMsgId = existingRow.discord_message_id || existingRow.dc_message_id || '';
+  const dcChannelId = existingRow.discord_channel_id || existingRow.dc_channel_id || '';
   const bookingId = normalizeBookingId(existingRow.booking_id || '');
 
-  console.log('[Instant Cancel Sync] 準備刪除外部訊息：', {
+  console.log('[Instant Cancel Sync] 準備刪除外部訊息及日曆：', {
     bookingId,
     tgMsgId: tgMsgId || '(無)',
-    dcMsgId: dcMsgId || '(無)',
-    hasTgToken: Boolean(TELEGRAM_BOT_TOKEN),
-    hasTgChat: Boolean(TELEGRAM_CHAT_ID_INSTANT),
-    hasDcWebhook: Boolean(DISCORD_WEBHOOK_INSTANT)
+    dcMsgId: dcMsgId || '(無)'
   });
 
-  const tasks = [];
-  if (tgMsgId) tasks.push(deleteTelegramInstantMessage(tgMsgId));
-  if (dcMsgId) tasks.push(deleteDiscordInstantMessage(dcMsgId));
-  if (tasks.length > 0) {
-    await Promise.allSettled(tasks);
+  const tasks = [deleteCalendarEventForOrder(existingRow)];
+  if (!SKIP_EXTERNAL_NOTIFY) {
+    if (tgMsgId) tasks.push(deleteTelegramInstantMessage(tgMsgId, tgChatId));
+    if (dcMsgId) tasks.push(deleteDiscordInstantMessage(dcMsgId, dcChannelId));
   }
+  await Promise.allSettled(tasks);
 
   if (bookingId && sbRequest) {
     await sbRequest(`instant_orders?booking_id=eq.${encodeURIComponent(bookingId)}`, {
@@ -333,10 +411,10 @@ async function syncInstantOrderGroupOnUpdate(existingRow, updatedRow, sbRequest)
 
   const cleanupTasks = [];
   if (tgSendRes.success && oldTgMsgId) {
-    cleanupTasks.push(deleteTelegramInstantMessage(oldTgMsgId));
+    cleanupTasks.push(deleteTelegramInstantMessage(oldTgMsgId, existingRow?.telegram_chat_id || ''));
   }
   if (dcNewId && oldDcMsgId && String(dcNewId) !== String(oldDcMsgId)) {
-    cleanupTasks.push(deleteDiscordInstantMessage(oldDcMsgId));
+    cleanupTasks.push(deleteDiscordInstantMessage(oldDcMsgId, existingRow?.discord_channel_id || ''));
   }
   if (cleanupTasks.length > 0) {
     await Promise.allSettled(cleanupTasks);
