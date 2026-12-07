@@ -1004,6 +1004,7 @@ exports.handler = async function (event) {
       };
     }
 
+    const openBadge = calcBucketBadge('open', lastSeenMap.open || lastSeenMap.instant_orders || '');
     const claimedBadge = calcBucketBadge('claimed', lastSeenMap.claimed || '');
     const completedBadge = calcBucketBadge('completed', lastSeenMap.completed || '');
     const cancelledBadge = calcBucketBadge('cancelled', lastSeenMap.cancelled || '');
@@ -1025,6 +1026,7 @@ exports.handler = async function (event) {
     };
 
     return {
+      open: openBadge,
       claimed: claimedBadge,
       completed: completedBadge,
       cancelled: cancelledBadge,
@@ -1178,25 +1180,12 @@ exports.handler = async function (event) {
 
       let bookings = [];
       let bookingsError = '';
-      try {
-        const allBookings = await listCalendarBookings({ daysAhead: Number(params.daysAhead) || 7 });
-        if (profile.role === 'admin') {
-          bookings = allBookings;
-        } else {
-          const driverPhoneDigits = normalizeDigits(profile.phone);
-          const driverName = String(profile.display_name || '').trim();
-          const driverCode = String(profile.login_code || '').trim().toLowerCase();
-          bookings = allBookings.filter((b) => {
-            if (!b.assignedDriverName) return true;
-            const sameId = b.assignedDriverId && String(b.assignedDriverId) === String(profile.id);
-            const sameCode = b.assignedDriverLoginCode && String(b.assignedDriverLoginCode).toLowerCase() === driverCode;
-            const samePhone = driverPhoneDigits && normalizeDigits(b.assignedDriverPhone) === driverPhoneDigits;
-            const sameName = driverName && String(b.assignedDriverName || '').trim() === driverName;
-            return Boolean(sameId || sameCode || samePhone || sameName);
-          });
+      if (profile.role === 'admin') {
+        try {
+          bookings = await listCalendarBookings({ daysAhead: Number(params.daysAhead) || 7 });
+        } catch (calErr) {
+          bookingsError = calErr?.message || '讀取預約日曆失敗';
         }
-      } catch (calErr) {
-        bookingsError = calErr?.message || '讀取預約日曆失敗';
       }
 
       return {
