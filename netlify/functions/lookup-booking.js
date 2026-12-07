@@ -32,22 +32,35 @@ function extractPhoneFromDescription(description) {
 }
 
 function cleanPhone(s) {
-  return String(s || '').replace(/\D/g, '');
+  const digits = String(s || '').replace(/\D/g, '');
+  if (digits.length > 8 && digits.startsWith('852')) {
+    return digits.slice(3);
+  }
+  return digits;
+}
+
+function isPhoneMatched(storedPhoneRaw, inputPhoneRaw) {
+  const stored = cleanPhone(storedPhoneRaw);
+  const input = cleanPhone(inputPhoneRaw);
+  if (!stored || !input) return false;
+  if (input.length === 4 && /^\d{4}$/.test(input)) {
+    return stored.length >= 4 && stored.slice(-4) === input;
+  }
+  return stored === input || (stored.length >= 4 && input.length >= 4 && stored.slice(-4) === input.slice(-4));
 }
 
 function extractStopoversFromDescription(description) {
   if (!description) return '';
-  
+
   const m = description.match(/🛑\s*中途站[：:]\s*([^\n]+)/);
   if (m) return m[1].trim();
-  
+
   const routeMatch = description.match(/（經\s*([^）]+)）/);
   if (routeMatch) return routeMatch[1].trim();
-  
+
   return '';
 }
 
-// ⭐ 新增：根據 extendedProperties 計算總車費（與前端 calculateTotalFare 邏輯一致）
 function calcTotalFareFromExt(ext) {
   const baseFare = parseInt(ext.baseFare || '0', 10) || 0;
   const tunnelFee = parseInt(ext.tunnelFee || '0', 10) || 0;
@@ -58,7 +71,6 @@ function calcTotalFareFromExt(ext) {
 
   if (baseFare <= 0) return 0;
 
-  // ⭐ 用 pickup 判斷九折定八五折
   const isSZ = pickup.indexOf('深圳灣') >= 0 || pickup.indexOf('深圳湾') >= 0 ||
                pickup.indexOf('皇崗') >= 0 || pickup.indexOf('皇岗') >= 0;
   const rate = isSZ ? 0.9 : 0.85;
@@ -97,24 +109,23 @@ exports.handler = async (event) => {
 
   try {
     const body = JSON.parse(event.body || '{}');
-    const inputBookingId = String(body.bookingId || '').trim();
-    const inputPhone = cleanPhone(body.phone);
+    const action = String(body.action || 'lookup').trim().toLowerCase();
+    const inputBookingId = String(body.bookingId || '').trim().replace(/^#/, '');
+    const inputPhone = String(body.phone || '').replace(/\D/g, '');
     const inputAccessKey = String(body.accessKey || '').trim();
 
     if (!inputBookingId || !/^\d{4}$/.test(inputBookingId)) {
       return err(400, '請輸入 4 位數字預約編號');
     }
 
-    // ⭐ 檢查內部密碼
     const internalKey = process.env.INTERNAL_ACCESS_KEY || '';
-    const isInternalAccess = (inputAccessKey && internalKey && inputAccessKey === internalKey);
+    const isInternalAccess = Boolean(inputAccessKey && internalKey && inputAccessKey === internalKey);
 
-    // ⭐ 如果唔係內部密碼，就需要電話號碼
     if (!isInternalAccess && !inputPhone) {
-      return err(400, '請輸入電話號碼');
+      return err(400, '請輸入電話號碼或最後 4 位數字');
     }
 
-    console.log('[Lookup] 查詢 bookingId:', inputBookingId, '，內部訪問:', isInternalAccess ? '是' : '否');
+    console.log('[Lookup] 查詢 bookingId:', inputBookingId, '，action:', action, '，內部訪問:', isInternalAccess ? '是' : '否');
 
     const calendar = getCalendarClient();
 
@@ -133,21 +144,18 @@ exports.handler = async (event) => {
     const ev = items[0];
     const ext = (ev.extendedProperties && ev.extendedProperties.private) || {};
 
-    // ===== 電話驗證（只適用於非內部訪問）=====
     if (!isInternalAccess) {
       let phoneMatch = false;
       let matchSource = '';
 
-      if (ext.phone) {
-        if (cleanPhone(ext.phone) === inputPhone) {
-          phoneMatch = true;
-          matchSource = 'extendedProperties';
-        }
+      if (ext.phone && isPhoneMatched(ext.phone, inputPhone)) {
+        phoneMatch = true;
+        matchSource = 'extendedProperties';
       }
 
       if (!phoneMatch) {
         const descPhone = extractPhoneFromDescription(ev.description);
-        if (descPhone && descPhone === inputPhone) {
+        if (descPhone && isPhoneMatched(descPhone, inputPhone)) {
           phoneMatch = true;
           matchSource = 'description';
         }
@@ -161,6 +169,51 @@ exports.handler = async (event) => {
       console.log('[Lookup] 成功，匹配方式：', matchSource);
     } else {
       console.log('[Lookup] 內部訪問，跳過電話驗證');
+    }
+
+    // ===== 取消預約單 =====
+    if (action === 'cancel') {
+      const currentStatus = String(ext.status || ext.dispatchStatus || '').trim().toLowerCase();
+      if (currentStatus === 'cancelled' || currentStatus === 'canceled') {
+        return ok({
+          success: true,
+          alreadyCancelled: true,
+          bookingId: inputBookingId,
+          message: '此預約訂單已經取消'
+        });
+      }
+
+      const nextSummary = String(ev.summary || '').startsWith('❌ 【已取消】')
+        ? String(ev.summary || '')
+        : '❌ 【已取消】 ' + String(ev.summary || '');
+
+      const cancelNote = '\n❌ 客人已自行取消訂單（' + new Date().toLocaleString('zh-HK', { timeZone: 'Asia/Hong_Kong', hour12: false }) + '）';
+      const nextDescription = String(ev.description || '').includes('客人已自行取消訂單')
+        ? String(ev.description || '')
+        : String(ev.description || '') + cancelNote;
+
+      await calendar.events.patch({
+        calendarId: process.env.GOOGLE_CALENDAR_ID,
+        eventId: ev.id,
+        requestBody: {
+          summary: nextSummary,
+          description: nextDescription,
+          extendedProperties: {
+            private: Object.assign({}, ext, {
+              status: 'cancelled',
+              dispatchStatus: 'cancelled'
+            })
+          }
+        }
+      });
+
+      console.log('[Lookup] 已標記預約單為已取消:', inputBookingId);
+      return ok({
+        success: true,
+        bookingId: inputBookingId,
+        status: 'cancelled',
+        message: '已成功取消預約訂單'
+      });
     }
 
     // ===== 組裝返回資料 =====
@@ -183,7 +236,7 @@ exports.handler = async (event) => {
         luggages: ext.luggages || '',
         hasPet: ext.hasPet === 'true',
         hasWheelchair: ext.hasWheelchair === 'true',
-        remarks: ext.remarks || '', // ⭐ 讀取備注
+        remarks: ext.remarks || '',
         payments: ext.payments || '',
         contactTitle: ext.contactTitle || '',
         contactSurname: ext.contactSurname || '',
@@ -196,7 +249,8 @@ exports.handler = async (event) => {
         surcharge: parseInt(ext.surcharge || '0', 10) || 0,
         selectedFareMode: ext.selectedFareMode || 'normal',
         selectedCarName: ext.selectedCarName || '',
-        totalFare: calcTotalFareFromExt(ext)   // ⭐ 新增：供前端對比車費變化
+        totalFare: calcTotalFareFromExt(ext),
+        status: ext.status || 'pending'
       };
     } else {
       const desc = ev.description || '';
@@ -222,7 +276,7 @@ exports.handler = async (event) => {
         luggages: '',
         hasPet: false,
         hasWheelchair: false,
-        remarks: '', // ⭐ Legacy 舊訂單無備注
+        remarks: '',
         payments: paymentMatch ? paymentMatch[1].trim() : '',
         contactTitle: '',
         contactSurname: surnameMatch ? surnameMatch[1].trim() : '',
@@ -235,7 +289,8 @@ exports.handler = async (event) => {
         surcharge: 0,
         selectedFareMode: 'normal',
         selectedCarName: '',
-        totalFare: 0,   // ⭐ 舊訂單冇車費資料
+        totalFare: 0,
+        status: ext.status || 'pending',
         isLegacy: true
       };
     }
