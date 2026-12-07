@@ -1,5 +1,12 @@
 const webpush = require('web-push');
 
+let googleApi = null;
+try {
+  googleApi = require('googleapis').google;
+} catch {
+  googleApi = null;
+}
+
 const hasVapidPublic = Boolean(process.env.VAPID_PUBLIC_KEY);
 const hasVapidPrivate = Boolean(process.env.VAPID_PRIVATE_KEY);
 
@@ -54,17 +61,14 @@ function getOrderVehicleRequirementRule(order) {
     .map((v) => String(v))
     .join('\n');
 
-  // 2. 接受混能以上任何車款：所有車可接
   if (/接受\s*混能\s*以上\s*任何\s*車款|混能\s*以上.*任何\s*車/i.test(combinedText)) {
     return { mode: 'all', specificCar: '' };
   }
 
-  // 3. 接受任何五/六人車款：除混能外，所有車可接
   if (/接受\s*任何\s*五\s*\/\s*六\s*人\s*車款|任何\s*五\s*\/\s*六\s*人\s*車|五\s*\/\s*六\s*人\s*車款/i.test(combinedText)) {
     return { mode: 'exclude_hybrid', specificCar: '' };
   }
 
-  // 1. 指明只接受某個車款：只限指明的該款車款接
   const rawCarType = String(order.car_type || order.carType || '').trim();
   const specificMatch = combinedText.match(
     /(?:只接受|指明只接受|只限|指定車款[：:]?|預約車款[：:]?)\s*([^\n，,。；;]+)/i
@@ -121,6 +125,243 @@ function canDriverClaimOrder(driver, order) {
   }
 
   return { ok: true, reason: '' };
+}
+
+function parseServiceAccountJson(rawValue) {
+  let text = String(rawValue || '').trim();
+  if (!text) return null;
+  if (
+    (text.startsWith("'") && text.endsWith("'")) ||
+    (text.startsWith('"') && text.endsWith('"'))
+  ) {
+    text = text.slice(1, -1).trim();
+  }
+  let creds;
+  try {
+    creds = JSON.parse(text);
+  } catch {
+    const fixedNewlines = text.replace(
+      /("private_key"\s*:\s*")([\s\S]*?)("\s*[,}])/,
+      (_, prefix, keyBody, suffix) => {
+        const escapedBody = keyBody
+          .replace(/\r\n/g, '\\n')
+          .replace(/\n/g, '\\n')
+          .replace(/\r/g, '\\n');
+        return `${prefix}${escapedBody}${suffix}`;
+      }
+    );
+    creds = JSON.parse(fixedNewlines);
+  }
+  if (creds && typeof creds.private_key === 'string') {
+    creds.private_key = creds.private_key.replace(/\\n/g, '\n');
+  }
+  return creds;
+}
+
+function getCalendarClientSafe() {
+  if (!googleApi) {
+    throw new Error('伺服器未載入 googleapis 套件');
+  }
+  if (!process.env.GOOGLE_SERVICE_ACCOUNT || !process.env.GOOGLE_CALENDAR_ID) {
+    throw new Error('未設定 GOOGLE_SERVICE_ACCOUNT 或 GOOGLE_CALENDAR_ID');
+  }
+  const credentials = parseServiceAccountJson(process.env.GOOGLE_SERVICE_ACCOUNT);
+  const auth = new googleApi.auth.GoogleAuth({
+    credentials,
+    scopes: ['https://www.googleapis.com/auth/calendar']
+  });
+  return googleApi.calendar({ version: 'v3', auth });
+}
+
+function formatCalendarBookingEvent(ev) {
+  const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
+  const startRaw = ev.start?.dateTime || ev.start?.date || '';
+  let dateStr = priv.date || '';
+  let timeStr = priv.time || '';
+  let startDisplay = '';
+
+  if (startRaw) {
+    try {
+      const dt = new Date(startRaw);
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Hong_Kong',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false
+      }).formatToParts(dt);
+      const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+      if (!dateStr) dateStr = `${map.year}-${map.month}-${map.day}`;
+      if (!timeStr) timeStr = `${map.hour}:${map.minute}`;
+      startDisplay = `${map.month}-${map.day} ${map.hour}:${map.minute}`;
+    } catch {
+      startDisplay = startRaw;
+    }
+  }
+
+  const bookingId = String(priv.bookingId || ev.id || '').trim();
+  const pickup = priv.pickup || '';
+  const dropoff = priv.dropoff || '';
+  const summaryTitle = String(ev.summary || '').trim();
+
+  return {
+    id: ev.id,
+    bookingId,
+    isBookingOrder: true,
+    orderType: 'booking',
+    summary: summaryTitle,
+    date: dateStr,
+    time: timeStr,
+    startDisplay: startDisplay || `${dateStr} ${timeStr}`.trim(),
+    startIso: startRaw,
+    pickup,
+    dropoff,
+    stopovers: priv.stopovers || '',
+    carType: priv.carDisplayText || priv.selectedCarName || '',
+    fareMode: priv.feeMode || priv.selectedFareMode || '',
+    estimatedFare: Number(priv.baseFare || 0) + Number(priv.tunnelFee || 0) + Number(priv.surcharge || 0) || '',
+    passengers: priv.passengers || '-',
+    luggages: priv.luggages || '-',
+    phone: priv.phone || '',
+    remarks: priv.remarks || '',
+    description: ev.description || '',
+    dispatchStatus: priv.dispatchStatus || 'pending',
+    assignedDriverName: priv.assignedDriverName || '',
+    assignedDriverPhone: priv.assignedDriverPhone || '',
+    assignedDriverPlate: priv.assignedDriverPlate || '',
+    htmlLink: ev.htmlLink || ''
+  };
+}
+
+async function listCalendarBookings({ daysAhead = 7 } = {}) {
+  const calendar = getCalendarClientSafe();
+  const now = new Date();
+  const timeMin = new Date(now.getTime() - 2 * 60 * 60 * 1000).toISOString();
+  const timeMax = new Date(now.getTime() + Math.max(1, Number(daysAhead) || 7) * 24 * 60 * 60 * 1000).toISOString();
+
+  const res = await calendar.events.list({
+    calendarId: process.env.GOOGLE_CALENDAR_ID,
+    timeMin,
+    timeMax,
+    singleEvents: true,
+    orderBy: 'startTime',
+    maxResults: 100
+  });
+
+  const items = Array.isArray(res.data?.items) ? res.data.items : [];
+  return items
+    .filter((ev) => {
+      if (!ev || ev.status === 'cancelled') return false;
+      const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
+      const desc = String(ev.description || '');
+      return (
+        priv.orderType === 'booking' ||
+        Boolean(priv.bookingId) ||
+        desc.includes('[網站預約]') ||
+        String(ev.summary || '').startsWith('🚕')
+      );
+    })
+    .map(formatCalendarBookingEvent);
+}
+
+async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {} }) {
+  const calendar = getCalendarClientSafe();
+  let targetEvent = null;
+
+  if (eventId) {
+    const getRes = await calendar.events.get({
+      calendarId: process.env.GOOGLE_CALENDAR_ID,
+      eventId: String(eventId)
+    });
+    targetEvent = getRes.data || null;
+  } else if (bookingId) {
+    const cleanId = String(bookingId).replace(/^#/, '').trim();
+    const listRes = await calendar.events.list({
+      calendarId: process.env.GOOGLE_CALENDAR_ID,
+      privateExtendedProperty: [`bookingId=${cleanId}`],
+      maxResults: 1
+    });
+    targetEvent = Array.isArray(listRes.data?.items) && listRes.data.items[0] ? listRes.data.items[0] : null;
+  }
+
+  if (!targetEvent || !targetEvent.id) {
+    throw new Error('搵唔到對應嘅 Google Calendar 預約行程');
+  }
+
+  const existingPriv = (targetEvent.extendedProperties && targetEvent.extendedProperties.private) || {};
+  const mergedPriv = {
+    ...existingPriv,
+    ...(patch.dispatchStatus !== undefined ? { dispatchStatus: String(patch.dispatchStatus) } : {}),
+    ...(patch.assignedDriverName !== undefined ? { assignedDriverName: String(patch.assignedDriverName) } : {}),
+    ...(patch.assignedDriverPhone !== undefined ? { assignedDriverPhone: String(patch.assignedDriverPhone) } : {}),
+    ...(patch.assignedDriverPlate !== undefined ? { assignedDriverPlate: String(patch.assignedDriverPlate) } : {})
+  };
+
+  let nextDescription = targetEvent.description || '';
+  if (patch.dispatchStatus === 'assigned' && patch.assignedDriverName) {
+    const noteLine = `[已指派司機：${patch.assignedDriverName}${patch.assignedDriverPlate ? ' · ' + patch.assignedDriverPlate : ''}]`;
+    nextDescription = nextDescription.replace(/\n?\[已指派司機：[^\]]*\]/g, '') + `\n${noteLine}`;
+  } else if (patch.dispatchStatus === 'pending') {
+    nextDescription = nextDescription.replace(/\n?\[已指派司機：[^\]]*\]/g, '');
+  } else if (patch.dispatchStatus === 'completed') {
+    if (!nextDescription.includes('[預約已完成]')) {
+      nextDescription = `${nextDescription}\n[預約已完成]`;
+    }
+  }
+
+  const patchRes = await calendar.events.patch({
+    calendarId: process.env.GOOGLE_CALENDAR_ID,
+    eventId: targetEvent.id,
+    resource: {
+      description: nextDescription,
+      extendedProperties: {
+        private: mergedPriv
+      }
+    },
+    sendUpdates: 'none'
+  });
+
+  return formatCalendarBookingEvent(patchRes.data);
+}
+
+function parseDiscordWebhook(url) {
+  if (!url) return null;
+  const m = String(url).match(/\/webhooks\/(\d+)\/([^\/?#]+)/);
+  return m ? { id: m[1], token: m[2] } : null;
+}
+
+async function cleanupInstantGroupMessagesOnAdminCancel(row) {
+  if (process.env.SKIP_EXTERNAL_NOTIFY === 'true' || !row) return;
+  const tgToken = process.env.TELEGRAM_BOT_TOKEN;
+  const tgChatId = process.env.TELEGRAM_CHAT_ID_INSTANT;
+  const dcWebhook = process.env.DISCORD_WEBHOOK_INSTANT;
+
+  const tasks = [];
+  if (row.telegram_message_id && tgToken && tgChatId) {
+    tasks.push(
+      fetch(`https://api.telegram.org/bot${tgToken}/deleteMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: tgChatId,
+          message_id: parseInt(String(row.telegram_message_id), 10)
+        })
+      }).catch(() => {})
+    );
+  }
+  const wh = parseDiscordWebhook(dcWebhook);
+  if (row.discord_message_id && wh) {
+    tasks.push(
+      fetch(`https://discord.com/api/webhooks/${wh.id}/${wh.token}/messages/${encodeURIComponent(String(row.discord_message_id))}`, {
+        method: 'DELETE'
+      }).catch(() => {})
+    );
+  }
+  if (tasks.length > 0) {
+    await Promise.allSettled(tasks);
+  }
 }
 
 exports.handler = async function (event) {
@@ -552,11 +793,6 @@ exports.handler = async function (event) {
     return Number.isNaN(fallbackMs) ? 0 : fallbackMs;
   }
 
-  // 建立管理員各按鍵標記：
-  // - claimed: 「進行中」按鍵
-  // - completed: 「已完成」按鍵
-  // - cancelled: 「一週數據」內的「已取消」按鍵
-  // - weekly_data: 只有當「已取消」有標記時，才標記「一週數據」
   function buildAdminBadges(allRows, lastSeenMap = {}) {
     const fallbackCutoffMs = Date.now() - 15 * 60 * 1000;
 
@@ -682,7 +918,6 @@ exports.handler = async function (event) {
   }
 
   try {
-    // 1. 讀取訂單列表及帳號名單（GET，僅保留 7 日內數據）
     if (event.httpMethod === 'GET') {
       const params = event.queryStringParameters || {};
       const userId = String(params.userId || '').trim();
@@ -707,7 +942,6 @@ exports.handler = async function (event) {
 
       const sevenDaysAgoIso = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
 
-      // 背景自動清理超過 7 日嘅舊訂單
       sbRequest(`instant_orders?created_at=lt.${encodeURIComponent(sevenDaysAgoIso)}`, {
         method: 'DELETE'
       }).catch(() => {});
@@ -741,6 +975,16 @@ exports.handler = async function (event) {
       const adminBadges =
         profile.role === 'admin' ? buildAdminBadges(list, lastSeenMap) : null;
 
+      let bookings = [];
+      let bookingsError = '';
+      if (profile.role === 'admin') {
+        try {
+          bookings = await listCalendarBookings({ daysAhead: Number(params.daysAhead) || 7 });
+        } catch (calErr) {
+          bookingsError = calErr?.message || '讀取預約日曆失敗';
+        }
+      }
+
       return {
         statusCode: 200,
         headers,
@@ -748,12 +992,12 @@ exports.handler = async function (event) {
           success: true,
           drivers,
           ...(adminBadges ? { adminBadges } : {}),
+          ...(profile.role === 'admin' ? { bookings, bookingsError } : {}),
           orders: filteredRows.map((r) => formatOrderForRole(r, profile.role))
         })
       };
     }
 
-    // 2. 處理操作（POST）
     if (event.httpMethod === 'POST') {
       const body = JSON.parse(event.body || '{}');
       const action = body.action;
@@ -1166,7 +1410,6 @@ exports.handler = async function (event) {
         }
       }
 
-      // 司機搶單（車型限制校驗 + 原子條件更新防撞單）
       if (action === 'claim') {
         const { bookingId, driverId } = body;
         if (!bookingId || !driverId || !isUuid(driverId)) {
@@ -1242,7 +1485,6 @@ exports.handler = async function (event) {
         };
       }
 
-      // 完成行程（接單司機或管理員均可執行）
       if (action === 'complete') {
         const actorId = String(body.driverId || body.adminId || '').trim();
         const { bookingId } = body;
@@ -1301,7 +1543,6 @@ exports.handler = async function (event) {
         };
       }
 
-      // 客人自行取消訂單
       if (action === 'customer_cancel') {
         const cleanBookingId = String(body.bookingId || '').trim();
         if (!cleanBookingId) {
@@ -1311,6 +1552,11 @@ exports.handler = async function (event) {
             body: JSON.stringify({ success: false, error: '缺少訂單編號' })
           };
         }
+
+        const existingRows = await sbRequest(
+          `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&limit=1`
+        ).catch(() => []);
+        const existingRow = Array.isArray(existingRows) ? existingRows[0] : null;
 
         const nowIso = new Date().toISOString();
         const updated = await patchOrderSafe(
@@ -1333,6 +1579,10 @@ exports.handler = async function (event) {
           };
         }
 
+        if (existingRow) {
+          await cleanupInstantGroupMessagesOnAdminCancel(existingRow);
+        }
+
         const resultRow = {
           ...updated[0],
           status: 'cancelled',
@@ -1350,13 +1600,13 @@ exports.handler = async function (event) {
         };
       }
 
-      // 管理員指派、改派、釋放、取消
+      // 管理員操作（含預約單讀取／指派／完成）
       const { adminId, bookingId, targetDriverLoginCode } = body;
-      if (!adminId || !bookingId) {
+      if (!adminId) {
         return {
           statusCode: 400,
           headers,
-          body: JSON.stringify({ success: false, error: '缺少管理員或訂單參數' })
+          body: JSON.stringify({ success: false, error: '缺少管理員參數' })
         };
       }
 
@@ -1366,6 +1616,84 @@ exports.handler = async function (event) {
           statusCode: adminAuth.status,
           headers,
           body: JSON.stringify({ success: false, error: adminAuth.error })
+        };
+      }
+
+      if (action === 'list_bookings') {
+        const bookings = await listCalendarBookings({ daysAhead: Number(body.daysAhead) || 7 });
+        return {
+          statusCode: 200,
+          headers,
+          body: JSON.stringify({ success: true, bookings })
+        };
+      }
+
+      if (action === 'update_booking') {
+        const subAction = String(body.subAction || 'assign').trim();
+        let patch = {};
+
+        if (subAction === 'assign' || subAction === 'reassign') {
+          if (!targetDriverLoginCode) {
+            return {
+              statusCode: 400,
+              headers,
+              body: JSON.stringify({ success: false, error: '缺少目標司機編號' })
+            };
+          }
+          const dRows = await sbRequest(
+            `profiles?login_code=ilike.${encodeURIComponent(String(targetDriverLoginCode).trim())}&limit=1`
+          );
+          const dUser = Array.isArray(dRows) ? dRows[0] : null;
+          if (!dUser || !dUser.is_active || (dUser.role === 'driver' && !dUser.is_approved)) {
+            return {
+              statusCode: 403,
+              headers,
+              body: JSON.stringify({ success: false, error: '目標司機帳號未啟用或未批準' })
+            };
+          }
+          patch = {
+            dispatchStatus: 'assigned',
+            assignedDriverName: dUser.display_name,
+            assignedDriverPhone: dUser.phone || '',
+            assignedDriverPlate: dUser.plate_no || ''
+          };
+        } else if (subAction === 'release') {
+          patch = {
+            dispatchStatus: 'pending',
+            assignedDriverName: '',
+            assignedDriverPhone: '',
+            assignedDriverPlate: ''
+          };
+        } else if (subAction === 'complete') {
+          patch = {
+            dispatchStatus: 'completed'
+          };
+        } else {
+          return {
+            statusCode: 400,
+            headers,
+            body: JSON.stringify({ success: false, error: '不支援嘅預約單操作' })
+          };
+        }
+
+        const updatedBooking = await updateCalendarBookingDispatch({
+          eventId: body.eventId,
+          bookingId,
+          patch
+        });
+
+        return {
+          statusCode: 200,
+          headers,
+          body: JSON.stringify({ success: true, booking: updatedBooking })
+        };
+      }
+
+      if (!bookingId) {
+        return {
+          statusCode: 400,
+          headers,
+          body: JSON.stringify({ success: false, error: '缺少訂單參數' })
         };
       }
 
@@ -1470,6 +1798,11 @@ exports.handler = async function (event) {
       }
 
       if (action === 'cancel') {
+        const existingRows = await sbRequest(
+          `instant_orders?booking_id=eq.${encodeURIComponent(bookingId)}&limit=1`
+        ).catch(() => []);
+        const existingRow = Array.isArray(existingRows) ? existingRows[0] : null;
+
         const nowIso = new Date().toISOString();
         const cancelActorName =
           adminAuth.adminUser?.display_name ||
@@ -1494,6 +1827,10 @@ exports.handler = async function (event) {
             headers,
             body: JSON.stringify({ success: false, error: '搵唔到該訂單' })
           };
+        }
+
+        if (existingRow) {
+          await cleanupInstantGroupMessagesOnAdminCancel(existingRow);
         }
 
         const resultRow = {
