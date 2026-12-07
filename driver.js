@@ -298,7 +298,6 @@ function processBookingsCustomerModifications(rawBookings) {
     });
   });
 
-  // 清除已不存在嘅預約單快照，避免長期累積
   if (activeKeys.size > 0) {
     Object.keys(snapMap).forEach(k => {
       if (!activeKeys.has(k)) delete snapMap[k];
@@ -444,6 +443,14 @@ function saveAdminBadgeSeenMap(seenMap) {
   } catch (e) {}
 }
 
+function parseSafeTimestampMs(rawVal) {
+  if (!rawVal) return 0;
+  if (typeof rawVal === 'number' && Number.isFinite(rawVal) && rawVal > 0) return rawVal;
+  const str = normalize24HourTimeStr(String(rawVal).trim());
+  const ms = Date.parse(str);
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
 function getOrderStatusEventIso(order, bucketKey) {
   if (!order || typeof order !== 'object') return '';
   if (bucketKey === 'open') {
@@ -473,11 +480,25 @@ function setBadgeElementState(elId, hasNew, count) {
   }
 }
 
-function applyBackendBadgeIfPresent(elId, badgeObj) {
+function applyBackendBadgeRespectingSeen(elId, bucketKey, badgeObj, seenMap, extraUnreadCount = 0) {
   if (!badgeObj || typeof badgeObj !== 'object') return false;
   if (typeof badgeObj.hasNewBadge !== 'boolean') return false;
-  const count = Number(badgeObj.newCount) || 0;
-  setBadgeElementState(elId, badgeObj.hasNewBadge, count);
+
+  const seenIso = seenMap?.[bucketKey] || '';
+  const seenMs = parseSafeTimestampMs(seenIso);
+  const latestIso = badgeObj.latestEventAtIso || latestBadgeTimestamps[bucketKey] || '';
+  const latestMs = parseSafeTimestampMs(latestIso);
+
+  if (latestIso && parseSafeTimestampMs(latestIso) > 0) {
+    latestBadgeTimestamps[bucketKey] = latestIso;
+  }
+
+  const hasNewerThanSeen = seenMs > 0 && latestMs > 0 ? latestMs > seenMs : badgeObj.hasNewBadge;
+  const serverCount = Number(badgeObj.newCount) || 0;
+  const finalCount = Math.max(hasNewerThanSeen ? serverCount : 0, Number(extraUnreadCount) || 0);
+  const finalHasNew = Boolean(hasNewerThanSeen && serverCount > 0) || Number(extraUnreadCount) > 0;
+
+  setBadgeElementState(elId, finalHasNew, finalCount);
   return true;
 }
 
@@ -487,8 +508,8 @@ function updateAdminStatusBadges(serverBadges = null) {
   const isAdmin = isCurrentUserAdmin();
 
   function evalOrderBucket(bucketKey, predicateFn, includeAllWhenNoSeen = false) {
-    const seenMs = seenMap[bucketKey] ? Date.parse(seenMap[bucketKey]) : 0;
-    const hasSeen = !Number.isNaN(seenMs) && seenMs > 0;
+    const seenMs = parseSafeTimestampMs(seenMap[bucketKey]);
+    const hasSeen = seenMs > 0;
     const cutoffMs = hasSeen ? seenMs : fallbackCutoffMs;
 
     let count = 0;
@@ -498,11 +519,11 @@ function updateAdminStatusBadges(serverBadges = null) {
     (Array.isArray(orders) ? orders : []).forEach(o => {
       if (!predicateFn(o)) return;
       const iso = String(getOrderStatusEventIso(o, bucketKey) || '').trim();
-      const ms = iso ? Date.parse(normalize24HourTimeStr(iso)) : Date.now();
-      const validMs = Number.isNaN(ms) ? Date.now() : ms;
+      const parsedMs = parseSafeTimestampMs(iso);
+      const validMs = parsedMs > 0 ? parsedMs : Date.now();
       if (validMs > latestMs) {
         latestMs = validMs;
-        latestIso = iso || new Date(validMs).toISOString();
+        latestIso = parsedMs > 0 ? new Date(parsedMs).toISOString() : new Date(validMs).toISOString();
       }
       if (hasSeen) {
         if (validMs > cutoffMs) {
@@ -520,21 +541,20 @@ function updateAdminStatusBadges(serverBadges = null) {
     };
   }
 
-  // 即時單紅點（司機與管理員皆可見新待接即時單）
   const openInfo = evalOrderBucket(
     'open',
     o => !isOrderCancelled(o) && String(o.status || '').toLowerCase() === 'open',
     true
   );
-  latestBadgeTimestamps.open = openInfo.latestIso;
-  if (!applyBackendBadgeIfPresent('badge-open', serverBadges?.open)) {
+  if (openInfo.latestIso) latestBadgeTimestamps.open = openInfo.latestIso;
+  if (!applyBackendBadgeRespectingSeen('badge-open', 'open', serverBadges?.open, seenMap, 0)) {
     setBadgeElementState('badge-open', openInfo.hasNew, openInfo.count);
   }
 
-  // 預約單紅點（包含新預約／新指派，以及客人修改預約單內容嘅未讀提示）
-  const bookingsSeenMs = seenMap.bookings ? Date.parse(seenMap.bookings) : 0;
-  const bookingsCutoffMs = !Number.isNaN(bookingsSeenMs) && bookingsSeenMs > 0 ? bookingsSeenMs : fallbackCutoffMs;
+  const bookingsSeenMs = parseSafeTimestampMs(seenMap.bookings);
+  const bookingsCutoffMs = bookingsSeenMs > 0 ? bookingsSeenMs : fallbackCutoffMs;
   let newBookingsCount = 0;
+  let unreadModifiedCount = 0;
   let latestBookingMs = 0;
   let latestBookingIso = '';
 
@@ -548,16 +568,13 @@ function updateAdminStatusBadges(serverBadges = null) {
 
   targetBookings.forEach(bk => {
     const isUnreadModified = Boolean(bk.modifiedUnread);
-    const modMs = bk.modifiedAtIso ? Date.parse(normalize24HourTimeStr(bk.modifiedAtIso)) : Date.now();
+    if (isUnreadModified) unreadModifiedCount += 1;
+    const modMs = parseSafeTimestampMs(bk.modifiedAtIso);
     const baseMs = isAdmin
       ? (getBookingPlacedTimeMs(bk) || Date.now())
       : (getBookingAssignedTimeMs(bk) || Date.now());
     const ms = isUnreadModified ? Math.max(modMs || Date.now(), baseMs) : baseMs;
-    const iso = isUnreadModified
-      ? (bk.modifiedAtIso || new Date(ms).toISOString())
-      : (isAdmin
-          ? (bk.createdAtIso || bk.created_at || bk.startIso || new Date(ms).toISOString())
-          : (bk.assignedAtIso || bk.createdAtIso || bk.startIso || new Date(ms).toISOString()));
+    const iso = new Date(ms).toISOString();
 
     if (ms > latestBookingMs) {
       latestBookingMs = ms;
@@ -568,19 +585,12 @@ function updateAdminStatusBadges(serverBadges = null) {
     }
   });
 
-  latestBadgeTimestamps.bookings = latestBookingIso;
+  if (latestBookingIso) latestBadgeTimestamps.bookings = latestBookingIso;
 
-  const backendBookingsBadge = serverBadges?.bookings;
-  if (backendBookingsBadge && typeof backendBookingsBadge.hasNewBadge === 'boolean') {
-    const serverCount = Number(backendBookingsBadge.newCount) || 0;
-    const finalHasNew = backendBookingsBadge.hasNewBadge || newBookingsCount > 0;
-    const finalCount = Math.max(serverCount, newBookingsCount);
-    setBadgeElementState('badge-bookings', finalHasNew, finalCount);
-  } else {
+  if (!applyBackendBadgeRespectingSeen('badge-bookings', 'bookings', serverBadges?.bookings, seenMap, unreadModifiedCount)) {
     setBadgeElementState('badge-bookings', newBookingsCount > 0, newBookingsCount);
   }
 
-  // 進行中與已完成紅點（司機與管理員皆適用）
   const claimedInfo = evalOrderBucket(
     'claimed',
     o => {
@@ -601,13 +611,13 @@ function updateAdminStatusBadges(serverBadges = null) {
     false
   );
 
-  latestBadgeTimestamps.claimed = claimedInfo.latestIso;
-  latestBadgeTimestamps.completed = completedInfo.latestIso;
+  if (claimedInfo.latestIso) latestBadgeTimestamps.claimed = claimedInfo.latestIso;
+  if (completedInfo.latestIso) latestBadgeTimestamps.completed = completedInfo.latestIso;
 
-  if (!applyBackendBadgeIfPresent('badge-claimed', serverBadges?.claimed)) {
+  if (!applyBackendBadgeRespectingSeen('badge-claimed', 'claimed', serverBadges?.claimed, seenMap, 0)) {
     setBadgeElementState('badge-claimed', claimedInfo.hasNew, claimedInfo.count);
   }
-  if (!applyBackendBadgeIfPresent('badge-completed', serverBadges?.completed)) {
+  if (!applyBackendBadgeRespectingSeen('badge-completed', 'completed', serverBadges?.completed, seenMap, 0)) {
     setBadgeElementState('badge-completed', completedInfo.hasNew, completedInfo.count);
   }
 
@@ -623,33 +633,42 @@ function updateAdminStatusBadges(serverBadges = null) {
     false
   );
 
-  const weeklySeenMs = seenMap.weekly_data ? Date.parse(seenMap.weekly_data) : 0;
-  const cancelledLatestMs = cancelledInfo.latestIso ? Date.parse(normalize24HourTimeStr(cancelledInfo.latestIso)) : 0;
+  const weeklySeenMs = parseSafeTimestampMs(seenMap.weekly_data);
+  const weeklyLatestIso = serverBadges?.weekly_data?.latestEventAtIso || cancelledInfo.latestIso || '';
+  const weeklyLatestMs = parseSafeTimestampMs(weeklyLatestIso);
   const weeklyHasNew =
-    cancelledInfo.hasNew &&
-    (!weeklySeenMs ||
-      Number.isNaN(weeklySeenMs) ||
-      !cancelledLatestMs ||
-      cancelledLatestMs > weeklySeenMs);
+    (Boolean(serverBadges?.weekly_data?.hasNewBadge) || cancelledInfo.hasNew) &&
+    (!weeklySeenMs || !weeklyLatestMs || weeklyLatestMs > weeklySeenMs);
 
-  latestBadgeTimestamps.cancelled = cancelledInfo.latestIso;
-  latestBadgeTimestamps.weekly_data = cancelledInfo.latestIso;
+  if (cancelledInfo.latestIso) latestBadgeTimestamps.cancelled = cancelledInfo.latestIso;
+  if (weeklyLatestIso) latestBadgeTimestamps.weekly_data = weeklyLatestIso;
 
-  if (!applyBackendBadgeIfPresent('badge-cancelled', serverBadges?.cancelled)) {
+  if (!applyBackendBadgeRespectingSeen('badge-cancelled', 'cancelled', serverBadges?.cancelled, seenMap, 0)) {
     setBadgeElementState('badge-cancelled', cancelledInfo.hasNew, cancelledInfo.count);
   }
-  if (!applyBackendBadgeIfPresent('badge-weekly-data', serverBadges?.weekly_data)) {
-    setBadgeElementState('badge-weekly-data', weeklyHasNew, weeklyHasNew ? cancelledInfo.count : 0);
+  if (!applyBackendBadgeRespectingSeen('badge-weekly-data', 'weekly_data', serverBadges?.weekly_data, seenMap, 0)) {
+    const wkCount = Number(serverBadges?.weekly_data?.newCount) || cancelledInfo.count || 0;
+    setBadgeElementState('badge-weekly-data', weeklyHasNew, weeklyHasNew ? wkCount : 0);
   }
 }
 
 function markAdminBadgeSeen(bucketKey) {
   if (!currentUser || !bucketKey) return;
   if (!['open', 'bookings', 'claimed', 'completed'].includes(bucketKey) && !isCurrentUserAdmin()) return;
+
   const seenMap = loadAdminBadgeSeenMap();
-  const latestIso = latestBadgeTimestamps[bucketKey] || '';
-  const nowIso = new Date().toISOString();
-  seenMap[bucketKey] = latestIso && Date.parse(normalize24HourTimeStr(latestIso)) > Date.parse(nowIso) ? latestIso : nowIso;
+  const latestMs = parseSafeTimestampMs(latestBadgeTimestamps[bucketKey]);
+  const nowMs = Date.now();
+  const nextMs = Math.max(latestMs, nowMs);
+  seenMap[bucketKey] = new Date(nextMs).toISOString();
+
+  if (bucketKey === 'weekly_data') {
+    const compMs = Math.max(parseSafeTimestampMs(latestBadgeTimestamps.completed), nowMs);
+    const cancMs = Math.max(parseSafeTimestampMs(latestBadgeTimestamps.cancelled), nowMs);
+    seenMap.completed = new Date(compMs).toISOString();
+    seenMap.cancelled = new Date(cancMs).toISOString();
+  }
+
   saveAdminBadgeSeenMap(seenMap);
   updateAdminStatusBadges();
 }
@@ -2653,15 +2672,11 @@ function renderOrders(serverBadges = null) {
     .filter(o => o.status === 'open' && !isOrderCancelled(o))
     .sort(compareOrdersNewestPlaced);
 
-  // 「進行中」分頁只顯示即時單進行中，預約單保留喺「預約單」分頁內
   const activeInstantOrders = (isAdmin
     ? orders.filter(o => !isOrderCancelled(o) && o.status === 'claimed')
     : orders.filter(o => !isOrderCancelled(o) && o.status === 'claimed' && o.claimedBy && String(o.claimedBy.id) === String(currentUser.id))
   ).sort(compareOrdersNewestPlaced);
 
-  // 「預約單」分頁：
-  // - 司機：顯示待派車預約單 + 已指派俾自己（且未完成／未取消）嘅預約單
-  // - 管理員：顯示所有未完成／未取消預約單（包含已指派、已聯絡、待派車）
   const bookingsTabList = (isAdmin
     ? (Array.isArray(bookings) ? bookings : []).filter(b => {
         const st = String(b.dispatchStatus || '').toLowerCase();
