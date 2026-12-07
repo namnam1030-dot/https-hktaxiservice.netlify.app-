@@ -16,15 +16,6 @@ if (hasVapidPublic && hasVapidPrivate) {
     process.env.VAPID_PUBLIC_KEY,
     process.env.VAPID_PRIVATE_KEY
   );
-  console.log('[PUSH INIT] VAPID 已設定', {
-    subject: process.env.VAPID_SUBJECT || 'mailto:hktaxi688@gmail.com',
-    publicKeyLen: String(process.env.VAPID_PUBLIC_KEY).length
-  });
-} else {
-  console.warn('[PUSH INIT] 缺少 VAPID 環境變數', {
-    hasVapidPublic,
-    hasVapidPrivate
-  });
 }
 
 function normalizeCarTypeText(val) {
@@ -173,6 +164,22 @@ function getCalendarClientSafe() {
   return googleApi.calendar({ version: 'v3', auth });
 }
 
+function formatTimeHK(isoStr) {
+  if (!isoStr) return null;
+  try {
+    return new Date(isoStr).toLocaleString('zh-HK', {
+      timeZone: 'Asia/Hong_Kong',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    });
+  } catch {
+    return isoStr;
+  }
+}
+
 function formatCalendarBookingEvent(ev) {
   const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
   const startRaw = ev.start?.dateTime || ev.start?.date || '';
@@ -206,6 +213,26 @@ function formatCalendarBookingEvent(ev) {
   const dropoff = priv.dropoff || '';
   const summaryTitle = String(ev.summary || '').trim();
 
+  const assignedDriverName = priv.assignedDriverName || '';
+  const assignedDriverPhone = priv.assignedDriverPhone || '';
+  const assignedDriverPlate = priv.assignedDriverPlate || '';
+  const assignedDriverLoginCode = priv.assignedDriverLoginCode || '';
+  const assignedDriverId = priv.assignedDriverId || '';
+
+  const claimedBy = assignedDriverName
+    ? {
+        id: assignedDriverId || '',
+        loginCode: assignedDriverLoginCode || '',
+        name: assignedDriverName,
+        phone: assignedDriverPhone,
+        plate: assignedDriverPlate
+      }
+    : null;
+
+  const contactedAtIso = priv.contactedAt || priv.completedAt || '';
+  const contactedAtDisplay = contactedAtIso ? formatTimeHK(contactedAtIso) : '';
+  const contactedByName = priv.contactedByName || '';
+
   return {
     id: ev.id,
     bookingId,
@@ -228,9 +255,16 @@ function formatCalendarBookingEvent(ev) {
     remarks: priv.remarks || '',
     description: ev.description || '',
     dispatchStatus: priv.dispatchStatus || 'pending',
-    assignedDriverName: priv.assignedDriverName || '',
-    assignedDriverPhone: priv.assignedDriverPhone || '',
-    assignedDriverPlate: priv.assignedDriverPlate || '',
+    claimedBy,
+    assignedDriverId,
+    assignedDriverLoginCode,
+    assignedDriverName,
+    assignedDriverPhone,
+    assignedDriverPlate,
+    contacted: Boolean(contactedAtIso || contactedByName || priv.dispatchStatus === 'contacted' || priv.dispatchStatus === 'completed'),
+    contactedAt: contactedAtDisplay,
+    contactedAtIso,
+    contactedByName,
     htmlLink: ev.htmlLink || ''
   };
 }
@@ -238,7 +272,7 @@ function formatCalendarBookingEvent(ev) {
 async function listCalendarBookings({ daysAhead = 7 } = {}) {
   const calendar = getCalendarClientSafe();
   const now = new Date();
-  const timeMin = new Date(now.getTime() - 2 * 60 * 60 * 1000).toISOString();
+  const timeMin = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString();
   const timeMax = new Date(now.getTime() + Math.max(1, Number(daysAhead) || 7) * 24 * 60 * 60 * 1000).toISOString();
 
   const res = await calendar.events.list({
@@ -247,7 +281,7 @@ async function listCalendarBookings({ daysAhead = 7 } = {}) {
     timeMax,
     singleEvents: true,
     orderBy: 'startTime',
-    maxResults: 100
+    maxResults: 150
   });
 
   const items = Array.isArray(res.data?.items) ? res.data.items : [];
@@ -294,21 +328,26 @@ async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {} })
   const mergedPriv = {
     ...existingPriv,
     ...(patch.dispatchStatus !== undefined ? { dispatchStatus: String(patch.dispatchStatus) } : {}),
+    ...(patch.assignedDriverId !== undefined ? { assignedDriverId: String(patch.assignedDriverId) } : {}),
+    ...(patch.assignedDriverLoginCode !== undefined ? { assignedDriverLoginCode: String(patch.assignedDriverLoginCode) } : {}),
     ...(patch.assignedDriverName !== undefined ? { assignedDriverName: String(patch.assignedDriverName) } : {}),
     ...(patch.assignedDriverPhone !== undefined ? { assignedDriverPhone: String(patch.assignedDriverPhone) } : {}),
-    ...(patch.assignedDriverPlate !== undefined ? { assignedDriverPlate: String(patch.assignedDriverPlate) } : {})
+    ...(patch.assignedDriverPlate !== undefined ? { assignedDriverPlate: String(patch.assignedDriverPlate) } : {}),
+    ...(patch.contactedAt !== undefined ? { contactedAt: String(patch.contactedAt) } : {}),
+    ...(patch.contactedByName !== undefined ? { contactedByName: String(patch.contactedByName) } : {})
   };
 
   let nextDescription = targetEvent.description || '';
   if (patch.dispatchStatus === 'assigned' && patch.assignedDriverName) {
-    const noteLine = `[已指派司機：${patch.assignedDriverName}${patch.assignedDriverPlate ? ' · ' + patch.assignedDriverPlate : ''}]`;
-    nextDescription = nextDescription.replace(/\n?\[已指派司機：[^\]]*\]/g, '') + `\n${noteLine}`;
+    const noteLine = `[已指派：${patch.assignedDriverName}${patch.assignedDriverPlate ? ' · ' + patch.assignedDriverPlate : ''}]`;
+    nextDescription = nextDescription.replace(/\n?\[(?:已指派司機|已指派)：[^\]]*\]/g, '') + `\n${noteLine}`;
   } else if (patch.dispatchStatus === 'pending') {
-    nextDescription = nextDescription.replace(/\n?\[已指派司機：[^\]]*\]/g, '');
-  } else if (patch.dispatchStatus === 'completed') {
-    if (!nextDescription.includes('[預約已完成]')) {
-      nextDescription = `${nextDescription}\n[預約已完成]`;
-    }
+    nextDescription = nextDescription.replace(/\n?\[(?:已指派司機|已指派)：[^\]]*\]/g, '');
+  } else if (patch.dispatchStatus === 'contacted' || patch.dispatchStatus === 'completed') {
+    const timeLabel = formatTimeHK(patch.contactedAt || new Date().toISOString()) || '';
+    const actorLabel = patch.contactedByName || existingPriv.contactedByName || '同事';
+    const contactLine = `[已聯絡：${actorLabel}${timeLabel ? ' · ' + timeLabel : ''}]`;
+    nextDescription = nextDescription.replace(/\n?\[(?:已聯絡|預約已完成)[^\]]*\]/g, '') + `\n${contactLine}`;
   }
 
   const patchRes = await calendar.events.patch({
@@ -381,7 +420,6 @@ exports.handler = async function (event) {
   const driverAdminPin = String(process.env.DRIVER_ADMIN_PIN || '852852').trim();
 
   if (!supabaseUrl || !serviceRoleKey) {
-    console.error('[CONFIG ERROR] 缺少 SUPABASE_URL 或 SUPABASE_SERVICE_ROLE_KEY');
     return {
       statusCode: 500,
       headers,
@@ -648,22 +686,6 @@ exports.handler = async function (event) {
     return { sentCount, failedCount, expiredCount: expiredEndpoints.length };
   }
 
-  function formatTimeHK(isoStr) {
-    if (!isoStr) return null;
-    try {
-      return new Date(isoStr).toLocaleString('zh-HK', {
-        timeZone: 'Asia/Hong_Kong',
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false
-      });
-    } catch {
-      return isoStr;
-    }
-  }
-
   function mapProfileToDriver(row) {
     if (!row) return null;
     return {
@@ -909,7 +931,7 @@ exports.handler = async function (event) {
       assignedByAdmin: Boolean(row.assigned_by_admin),
       completedAt: completedAtDisplay,
       completedAtIso: row.completed_at || null,
-      completedBy: row.status === 'completed' ? (claimedBy?.name || '系統／管理員') : null,
+      completedBy: row.status === 'completed' ? (claimedBy?.name || '系統') : null,
       cancelledAt: cancelledAtDisplay,
       cancelledAtIso: row.cancelled_at || null,
       cancelledBy: cancelledByLabel,
@@ -977,12 +999,24 @@ exports.handler = async function (event) {
 
       let bookings = [];
       let bookingsError = '';
-      if (profile.role === 'admin') {
-        try {
-          bookings = await listCalendarBookings({ daysAhead: Number(params.daysAhead) || 7 });
-        } catch (calErr) {
-          bookingsError = calErr?.message || '讀取預約日曆失敗';
+      try {
+        const allBookings = await listCalendarBookings({ daysAhead: Number(params.daysAhead) || 7 });
+        if (profile.role === 'admin') {
+          bookings = allBookings;
+        } else {
+          const driverPhoneDigits = normalizeDigits(profile.phone);
+          const driverName = String(profile.display_name || '').trim();
+          const driverCode = String(profile.login_code || '').trim().toLowerCase();
+          bookings = allBookings.filter((b) => {
+            const sameId = b.assignedDriverId && String(b.assignedDriverId) === String(profile.id);
+            const sameCode = b.assignedDriverLoginCode && String(b.assignedDriverLoginCode).toLowerCase() === driverCode;
+            const samePhone = driverPhoneDigits && normalizeDigits(b.assignedDriverPhone) === driverPhoneDigits;
+            const sameName = driverName && String(b.assignedDriverName || '').trim() === driverName;
+            return Boolean(sameId || sameCode || samePhone || sameName);
+          });
         }
+      } catch (calErr) {
+        bookingsError = calErr?.message || '讀取預約日曆失敗';
       }
 
       return {
@@ -992,7 +1026,8 @@ exports.handler = async function (event) {
           success: true,
           drivers,
           ...(adminBadges ? { adminBadges } : {}),
-          ...(profile.role === 'admin' ? { bookings, bookingsError } : {}),
+          bookings,
+          ...(bookingsError ? { bookingsError } : {}),
           orders: filteredRows.map((r) => formatOrderForRole(r, profile.role))
         })
       };
@@ -1092,7 +1127,7 @@ exports.handler = async function (event) {
           return {
             statusCode: 404,
             headers,
-            body: JSON.stringify({ success: false, error: '搵唔到呢個司機或管理員帳號' })
+            body: JSON.stringify({ success: false, error: '搵唔到呢個司機或帳號' })
           };
         }
         if (!user.is_active) {
@@ -1106,7 +1141,7 @@ exports.handler = async function (event) {
           return {
             statusCode: 403,
             headers,
-            body: JSON.stringify({ success: false, error: '司機帳號尚未獲管理員批準' })
+            body: JSON.stringify({ success: false, error: '司機帳號尚未獲批準' })
           };
         }
 
@@ -1115,7 +1150,7 @@ exports.handler = async function (event) {
           return {
             statusCode: 403,
             headers,
-            body: JSON.stringify({ success: false, error: '此帳號尚未設定 4 位數字密碼，請聯絡管理員' })
+            body: JSON.stringify({ success: false, error: '此帳號尚未設定 4 位數字密碼' })
           };
         }
 
@@ -1522,7 +1557,7 @@ exports.handler = async function (event) {
           return {
             statusCode: 403,
             headers,
-            body: JSON.stringify({ success: false, error: '只有接單司機或管理員可以完成此行程' })
+            body: JSON.stringify({ success: false, error: '只有接單司機或可以完成此行程' })
           };
         }
 
@@ -1600,13 +1635,13 @@ exports.handler = async function (event) {
         };
       }
 
-      // 管理員操作（含預約單讀取／指派／完成）
+      // 預約單操作（接單／派單／改派／釋放／已聯絡／取消）
       const { adminId, bookingId, targetDriverLoginCode } = body;
       if (!adminId) {
         return {
           statusCode: 400,
           headers,
-          body: JSON.stringify({ success: false, error: '缺少管理員參數' })
+          body: JSON.stringify({ success: false, error: '缺少操作帳號參數' })
         };
       }
 
@@ -1630,9 +1665,20 @@ exports.handler = async function (event) {
 
       if (action === 'update_booking') {
         const subAction = String(body.subAction || 'assign').trim();
+        const actorName = adminAuth.adminUser?.display_name || adminAuth.adminUser?.login_code || '同事';
         let patch = {};
 
-        if (subAction === 'assign' || subAction === 'reassign') {
+        if (subAction === 'claim' || subAction === 'self_claim') {
+          const me = adminAuth.adminUser;
+          patch = {
+            dispatchStatus: 'assigned',
+            assignedDriverId: me.id || '',
+            assignedDriverLoginCode: me.login_code || '',
+            assignedDriverName: me.display_name || actorName,
+            assignedDriverPhone: me.phone || '',
+            assignedDriverPlate: me.plate_no || ''
+          };
+        } else if (subAction === 'assign' || subAction === 'reassign') {
           if (!targetDriverLoginCode) {
             return {
               statusCode: 400,
@@ -1653,6 +1699,8 @@ exports.handler = async function (event) {
           }
           patch = {
             dispatchStatus: 'assigned',
+            assignedDriverId: dUser.id || '',
+            assignedDriverLoginCode: dUser.login_code || '',
             assignedDriverName: dUser.display_name,
             assignedDriverPhone: dUser.phone || '',
             assignedDriverPlate: dUser.plate_no || ''
@@ -1660,13 +1708,17 @@ exports.handler = async function (event) {
         } else if (subAction === 'release') {
           patch = {
             dispatchStatus: 'pending',
+            assignedDriverId: '',
+            assignedDriverLoginCode: '',
             assignedDriverName: '',
             assignedDriverPhone: '',
             assignedDriverPlate: ''
           };
-        } else if (subAction === 'complete') {
+        } else if (subAction === 'contacted' || subAction === 'complete') {
           patch = {
-            dispatchStatus: 'completed'
+            dispatchStatus: 'contacted',
+            contactedAt: new Date().toISOString(),
+            contactedByName: actorName
           };
         } else {
           return {
@@ -1807,7 +1859,7 @@ exports.handler = async function (event) {
         const cancelActorName =
           adminAuth.adminUser?.display_name ||
           String(body.cancelledBy || body.cancelOperator || '').trim() ||
-          '管理員';
+          '同事';
 
         const updated = await patchOrderSafe(
           `booking_id=eq.${encodeURIComponent(bookingId)}`,
