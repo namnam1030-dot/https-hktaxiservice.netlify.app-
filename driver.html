@@ -428,6 +428,7 @@
   .order-card.claimed { border-left: 6px solid var(--green); }
   .order-card.completed { border-left: 6px solid #9CA3AF; opacity: 0.88; }
   .order-card.cancelled { border-left: 6px solid var(--red); opacity: 0.88; }
+  .order-card.booking-card { border-left: 6px solid var(--blue); }
 
   .order-header {
     display: flex;
@@ -505,6 +506,11 @@
     background: rgba(239, 68, 68, 0.15);
     color: var(--red);
     border: 1px solid var(--red);
+  }
+  .status-booking {
+    background: rgba(2, 132, 199, 0.16);
+    color: var(--blue);
+    border: 1px solid var(--blue);
   }
 
   .status-audit-box {
@@ -1096,6 +1102,9 @@
         <button type="button" class="tab-btn active" id="tab-open" onclick="switchTab('open')">
           即時單 (<span id="count-open">0</span>)
         </button>
+        <button type="button" class="tab-btn hidden" id="tab-bookings" onclick="switchTab('bookings')">
+          預約單 (<span id="count-bookings">0</span>)
+        </button>
         <button type="button" class="tab-btn" id="tab-claimed" onclick="switchTab('claimed')">
           進行中 (<span id="count-active">0</span>)
           <span class="admin-new-badge hidden" id="badge-claimed"></span>
@@ -1267,8 +1276,12 @@ let currentUser = null;
 let currentTab = 'open';
 let weeklyFilter = 'all';
 let orders = [];
+let bookings = [];
+let bookingsError = '';
 let availableDrivers = [];
 let activeDispatchBookingId = '';
+let activeDispatchEventId = '';
+let activeDispatchTargetKind = 'instant'; // 'instant' | 'booking'
 let activeDispatchMode = 'assign';
 let activeManageBookingId = '';
 let pollTimer = null;
@@ -1287,6 +1300,10 @@ let isFirstOrderLoad = true;
 let soundEnabled = true;
 let audioCtx = null;
 let activeRingtoneAudio = null;
+
+function isCurrentUserAdmin() {
+  return Boolean(currentUser && String(currentUser.role || '').toLowerCase() === 'admin');
+}
 
 /* ===== 管理員狀態按鍵新訊息標記（進行中 / 已完成 / 一週數據 -> 已取消） ===== */
 function getAdminBadgeStorageKey() {
@@ -1346,7 +1363,7 @@ function setBadgeElementState(elId, hasNew, count) {
 }
 
 function updateAdminStatusBadges() {
-  const isAdmin = Boolean(currentUser && currentUser.role === 'admin');
+  const isAdmin = isCurrentUserAdmin();
   if (!isAdmin) {
     setBadgeElementState('badge-claimed', false, 0);
     setBadgeElementState('badge-completed', false, 0);
@@ -1402,7 +1419,6 @@ function updateAdminStatusBadges() {
     o => isOrderCancelled(o)
   );
 
-  // 「一週數據」只喺「已取消」有標記，且管理員未撳入「一週數據」睇過時先加標記
   const weeklySeenMs = seenMap.weekly_data ? Date.parse(seenMap.weekly_data) : 0;
   const cancelledLatestMs = cancelledInfo.latestIso ? Date.parse(cancelledInfo.latestIso) : 0;
   const weeklyHasNew =
@@ -1426,7 +1442,7 @@ function updateAdminStatusBadges() {
 }
 
 function markAdminBadgeSeen(bucketKey) {
-  if (!currentUser || currentUser.role !== 'admin' || !bucketKey) return;
+  if (!isCurrentUserAdmin() || !bucketKey) return;
   const seenMap = loadAdminBadgeSeenMap();
   const latestIso = latestBadgeTimestamps[bucketKey] || '';
   const nowIso = new Date().toISOString();
@@ -2082,7 +2098,7 @@ function matchesWeeklyOrderQuery(order, rawQuery) {
 
 /* ===== 管理員「管理」彈窗 ===== */
 function openManageModal(bookingId) {
-  if (!currentUser || currentUser.role !== 'admin') return;
+  if (!isCurrentUserAdmin()) return;
   activeManageBookingId = String(bookingId || '');
   const backdrop = document.getElementById('manage-modal-backdrop');
   const idEl = document.getElementById('manage-target-order-id');
@@ -2118,7 +2134,7 @@ async function manageTriggerRelease() {
 async function manageTriggerReassign() {
   const id = activeManageBookingId;
   closeManageModal();
-  if (id) await openDispatchModal(id, 'reassign');
+  if (id) await openDispatchModal(id, 'reassign', 'instant', '');
 }
 
 async function manageTriggerCancel() {
@@ -2127,11 +2143,13 @@ async function manageTriggerCancel() {
   if (id) await cancelOrder(id);
 }
 
-/* ===== 派單 / 改派彈窗 ===== */
-async function openDispatchModal(bookingId, mode = 'assign') {
-  if (!currentUser || currentUser.role !== 'admin') return;
+/* ===== 派單 / 改派彈窗（支援即時單及管理員預約單） ===== */
+async function openDispatchModal(bookingId, mode = 'assign', targetKind = 'instant', eventId = '') {
+  if (!isCurrentUserAdmin()) return;
   syncAvailableDriversFromData({});
   activeDispatchBookingId = String(bookingId || '');
+  activeDispatchEventId = String(eventId || '');
+  activeDispatchTargetKind = targetKind === 'booking' ? 'booking' : 'instant';
   activeDispatchMode = mode === 'reassign' ? 'reassign' : 'assign';
 
   const backdrop = document.getElementById('dispatch-modal-backdrop');
@@ -2140,8 +2158,9 @@ async function openDispatchModal(bookingId, mode = 'assign') {
   const searchInput = document.getElementById('dispatch-search-input');
   if (!backdrop) return;
 
+  const prefix = activeDispatchTargetKind === 'booking' ? '預約單 ' : '';
   if (titleEl) {
-    titleEl.textContent = activeDispatchMode === 'reassign' ? '選擇改派師傅' : '選擇派單師傅';
+    titleEl.textContent = activeDispatchMode === 'reassign' ? `${prefix}選擇改派師傅` : `${prefix}選擇派單師傅`;
   }
   if (orderIdEl) {
     orderIdEl.textContent = activeDispatchBookingId ? `#${activeDispatchBookingId}` : '';
@@ -2162,6 +2181,8 @@ async function openDispatchModal(bookingId, mode = 'assign') {
 
 function closeDispatchModal() {
   activeDispatchBookingId = '';
+  activeDispatchEventId = '';
+  activeDispatchTargetKind = 'instant';
   activeDispatchMode = 'assign';
   const backdrop = document.getElementById('dispatch-modal-backdrop');
   if (backdrop) backdrop.classList.add('hidden');
@@ -2272,8 +2293,11 @@ function findDriverByCode(targetDriverLoginCode) {
 
 async function selectDriverToAssign(targetDriverLoginCode) {
   const bookingId = activeDispatchBookingId;
+  const eventId = activeDispatchEventId;
+  const targetKind = activeDispatchTargetKind;
   const mode = activeDispatchMode;
-  if (!bookingId || !targetDriverLoginCode) return;
+  if (!bookingId && !eventId) return;
+  if (!targetDriverLoginCode) return;
 
   const driver = findDriverByCode(targetDriverLoginCode);
   const driverName = driver?.name || targetDriverLoginCode;
@@ -2281,14 +2305,19 @@ async function selectDriverToAssign(targetDriverLoginCode) {
   const driverPhone = driver?.phone ? `\n電話：${driver.phone}` : '';
   const driverCar = driver?.carType ? `\n車型：${driver.carType}` : '';
   const actionLabel = mode === 'reassign' ? '改派' : '派單';
+  const typeLabel = targetKind === 'booking' ? '預約單' : '即時單';
 
   const confirmed = confirm(
-    `請再次確認${actionLabel}：\n\n訂單編號：#${bookingId}\n指派師傅：${driverName}${driverPlate}${driverPhone}${driverCar}\n\n確定將此訂單${actionLabel}畀以上師傅嗎？`
+    `請再次確認${actionLabel}：\n\n類型：${typeLabel}\n訂單編號：#${bookingId || eventId}\n指派師傅：${driverName}${driverPlate}${driverPhone}${driverCar}\n\n確定將此${typeLabel}${actionLabel}畀以上師傅嗎？`
   );
   if (!confirmed) return;
 
   closeDispatchModal();
-  await adminAssignOrder(bookingId, targetDriverLoginCode, mode);
+  if (targetKind === 'booking') {
+    await adminUpdateBooking(bookingId, eventId, mode === 'reassign' ? 'reassign' : 'assign', targetDriverLoginCode);
+  } else {
+    await adminAssignOrder(bookingId, targetDriverLoginCode, mode);
+  }
 }
 
 /* ===== 設定與音效 ===== */
@@ -2692,7 +2721,11 @@ function handleManualLogin() {
 
 function logout() {
   currentUser = null;
+  bookings = [];
+  bookingsError = '';
   activeDispatchBookingId = '';
+  activeDispatchEventId = '';
+  activeDispatchTargetKind = 'instant';
   activeManageBookingId = '';
   closeDispatchModal();
   closeManageModal();
@@ -2721,14 +2754,24 @@ function enterDashboard() {
   document.getElementById('logout-btn').classList.remove('hidden');
 
   const badge = document.getElementById('header-role-badge');
-  badge.classList.add('hidden');
+  if (isCurrentUserAdmin()) {
+    badge.textContent = '管理員';
+    badge.classList.remove('hidden');
+  } else {
+    badge.classList.add('hidden');
+  }
 
   const weeklyTopBtn = document.getElementById('weekly-top-btn');
-  if (currentUser.role === 'admin') {
+  const bookingsTabBtn = document.getElementById('tab-bookings');
+  if (isCurrentUserAdmin()) {
     weeklyTopBtn.classList.remove('hidden');
+    if (bookingsTabBtn) bookingsTabBtn.classList.remove('hidden');
   } else {
     weeklyTopBtn.classList.add('hidden');
-    if (currentTab === 'weekly') currentTab = 'open';
+    if (bookingsTabBtn) bookingsTabBtn.classList.add('hidden');
+    bookings = [];
+    bookingsError = '';
+    if (currentTab === 'weekly' || currentTab === 'bookings') currentTab = 'open';
   }
 
   document.getElementById('current-user-name').innerText = currentUser.name;
@@ -2743,23 +2786,27 @@ function enterDashboard() {
 }
 
 function switchTab(tab) {
-  if (tab === 'weekly' && (!currentUser || currentUser.role !== 'admin')) {
+  const adminOk = isCurrentUserAdmin();
+  if ((tab === 'weekly' || tab === 'bookings') && !adminOk) {
     tab = 'open';
   }
   currentTab = tab;
   document.getElementById('tab-open').classList.toggle('active', tab === 'open');
+  const bookingsTabBtn = document.getElementById('tab-bookings');
+  if (bookingsTabBtn) {
+    bookingsTabBtn.classList.toggle('active', tab === 'bookings');
+  }
   document.getElementById('tab-claimed').classList.toggle('active', tab === 'claimed');
   document.getElementById('tab-completed').classList.toggle('active', tab === 'completed');
   document.getElementById('weekly-top-btn').classList.toggle('active', tab === 'weekly');
   document.getElementById('weekly-stats-section').classList.toggle('hidden', tab !== 'weekly');
 
-  if (currentUser && currentUser.role === 'admin') {
+  if (adminOk) {
     if (tab === 'claimed') {
       markAdminBadgeSeen('claimed');
     } else if (tab === 'completed') {
       markAdminBadgeSeen('completed');
     } else if (tab === 'weekly') {
-      // 撳入「一週數據」時先清除「一週數據」標記，保留「已取消」標記等入面再撳「已取消」先清
       markAdminBadgeSeen('weekly_data');
     }
   }
@@ -2772,7 +2819,7 @@ function setWeeklyFilter(filterKey) {
   document.querySelectorAll('.weekly-filter-btn').forEach(btn => {
     btn.classList.toggle('active', btn.getAttribute('data-wk') === filterKey);
   });
-  if (filterKey === 'cancelled' && currentUser && currentUser.role === 'admin') {
+  if (filterKey === 'cancelled' && isCurrentUserAdmin()) {
     markAdminBadgeSeen('cancelled');
   }
   renderOrders();
@@ -2788,8 +2835,15 @@ async function refreshOrders() {
       if (Array.isArray(data.orders)) {
         orders = data.orders;
         handleNewOrderAlerts(orders);
-        renderOrders();
       }
+      if (isCurrentUserAdmin()) {
+        bookings = Array.isArray(data.bookings) ? data.bookings : [];
+        bookingsError = String(data.bookingsError || '');
+      } else {
+        bookings = [];
+        bookingsError = '';
+      }
+      renderOrders();
     }
   } catch (e) {
     console.error('讀取訂單失敗', e);
@@ -3211,9 +3265,124 @@ function buildExtraDetailsSection(order) {
   `;
 }
 
+/* ===== 管理員預約單卡片渲染（只限管理員） ===== */
+function buildBookingCardHtml(bk) {
+  if (!isCurrentUserAdmin() || !bk) return '';
+  const bookingCode = String(bk.bookingId || bk.id || '');
+  const eventId = String(bk.id || '');
+  const status = String(bk.dispatchStatus || 'pending').toLowerCase();
+  const cleanPhone = cleanHkPhoneDigits(bk.phone);
+  const assignedName = String(bk.assignedDriverName || '').trim();
+  const assignedPlate = String(bk.assignedDriverPlate || '').trim();
+  const assignedPhoneDigits = cleanHkPhoneDigits(bk.assignedDriverPhone);
+
+  let statusBadge = `<span class="status-pill status-booking">待派車</span>`;
+  if (status === 'assigned') {
+    statusBadge = `<span class="status-pill status-claimed">已指派</span>`;
+  } else if (status === 'completed') {
+    statusBadge = `<span class="status-pill status-completed">已完成</span>`;
+  }
+
+  const timeMeta = [bk.date, bk.time].filter(Boolean).join(' ') || bk.startDisplay || '';
+  const actionButtons = [];
+
+  if (status !== 'completed') {
+    actionButtons.push(
+      `<button type="button" class="btn-header-mini btn-header-dispatch" onclick="openDispatchModal('${escapeDriverHtml(bookingCode)}', '${status === 'assigned' ? 'reassign' : 'assign'}', 'booking', '${escapeDriverHtml(eventId)}')">
+        <i class="fa-solid fa-paper-plane"></i> ${status === 'assigned' ? '改派司機' : '派單'}
+      </button>`
+    );
+    if (status === 'assigned') {
+      actionButtons.push(
+        `<button type="button" class="btn-secondary btn-header-mini" onclick="adminUpdateBooking('${escapeDriverHtml(bookingCode)}', '${escapeDriverHtml(eventId)}', 'release')">
+          放出
+        </button>`
+      );
+    }
+    actionButtons.push(
+      `<button type="button" class="btn-secondary btn-header-mini" onclick="adminUpdateBooking('${escapeDriverHtml(bookingCode)}', '${escapeDriverHtml(eventId)}', 'complete')">
+        完成
+      </button>`
+    );
+  }
+
+  const assignedBox = assignedName
+    ? `<div class="driver-track-box">
+         <div style="font-weight:900;">
+           <i class="fa-solid fa-id-badge"></i> ${escapeDriverHtml(assignedName)}${assignedPlate ? `（${escapeDriverHtml(assignedPlate)}）` : ''}${assignedPhoneDigits ? ` · <a href="tel:+852${escapeDriverHtml(assignedPhoneDigits)}" style="color:inherit; text-decoration:underline;">${escapeDriverHtml(bk.assignedDriverPhone)}</a>` : ''}
+         </div>
+       </div>`
+    : '';
+
+  const pickupText = bk.pickup || bk.summary || '（請查看日曆行程詳情）';
+  const dropoffText = bk.dropoff || '-';
+  const contactHtml = (cleanPhone || bk.remarks)
+    ? `<div class="customer-box">
+         <div style="font-weight:800;">
+           <i class="fa-solid fa-calendar-check"></i> 預約聯絡${cleanPhone ? `： <span class="customer-phone">${escapeDriverHtml(bk.phone)}</span>` : ''}
+         </div>
+         ${bk.remarks ? `<div style="color:var(--text-muted); margin-top:4px; white-space:pre-line;">${escapeDriverHtml(bk.remarks)}</div>` : ''}
+       </div>`
+    : '';
+
+  const contactActions = cleanPhone
+    ? `<div class="action-row">
+         <a href="tel:+852${escapeDriverHtml(cleanPhone)}" class="btn-call">
+           <i class="fa-solid fa-phone"></i> 致電客人
+         </a>
+         <a href="https://wa.me/852${escapeDriverHtml(cleanPhone)}" target="_blank" class="btn-wa">
+           <i class="fa-brands fa-whatsapp"></i> WhatsApp
+         </a>
+       </div>`
+    : '';
+
+  return `
+    <div class="order-card booking-card">
+      <div class="order-header">
+        <div class="order-header-left">
+          <span class="order-id">#${escapeDriverHtml(bookingCode || '預約')}</span>
+          ${timeMeta ? `<span class="order-time-meta">· 預約 ${escapeDriverHtml(timeMeta)}</span>` : ''}
+        </div>
+        <div class="order-header-right">
+          ${statusBadge}
+        </div>
+      </div>
+
+      ${assignedBox}
+
+      <div class="route-box">
+        <div class="route-row"><span class="dot-start">起</span><span>${escapeDriverHtml(pickupText)}</span></div>
+        ${bk.stopovers ? `<div class="route-row"><span class="dot-stop">途</span><span>${escapeDriverHtml(bk.stopovers)}</span></div>` : ''}
+        <div class="route-row"><span class="dot-end">終</span><span>${escapeDriverHtml(dropoffText)}</span></div>
+      </div>
+
+      <div class="info-list">
+        <div class="info-row">
+          <span class="info-label">車型</span>
+          <span class="info-val">${escapeDriverHtml(bk.carType || '-')}</span>
+        </div>
+        <div class="info-row-split">
+          <div class="split-part">
+            <span class="info-label">收費模式：</span>
+            <span class="info-val">${escapeDriverHtml(bk.fareMode || '-')}</span>
+          </div>
+          <div class="split-part">
+            <span class="info-label">預計車費：</span>
+            <span class="fare-highlight">${bk.estimatedFare ? `HK$ ${escapeDriverHtml(bk.estimatedFare)}` : '-'}</span>
+          </div>
+        </div>
+      </div>
+
+      ${contactHtml}
+      ${actionButtons.length > 0 ? `<div class="action-row" style="margin-bottom:8px;">${actionButtons.join('')}</div>` : ''}
+      ${contactActions}
+    </div>
+  `;
+}
+
 /* ===== 渲染訂單與一週數據 ===== */
 function renderOrders() {
-  const isAdmin = currentUser && currentUser.role === 'admin';
+  const isAdmin = isCurrentUserAdmin();
   updateWeeklyClearSearchBtn();
 
   const openOrders = orders.filter(o => o.status === 'open' && !isOrderCancelled(o));
@@ -3239,6 +3408,10 @@ function renderOrders() {
     : [];
 
   document.getElementById('count-open').innerText = openOrders.length;
+  const countBookingsEl = document.getElementById('count-bookings');
+  if (countBookingsEl) {
+    countBookingsEl.innerText = isAdmin ? bookings.length : 0;
+  }
   document.getElementById('count-active').innerText = activeOrders.length;
   document.getElementById('count-completed').innerText = completedRecentOrders.length;
   document.getElementById('count-claimed').innerText = completedRecentOrders.length;
@@ -3263,6 +3436,31 @@ function renderOrders() {
 
   updateAdminStatusBadges();
 
+  const container = document.getElementById('orders-list');
+
+  if (currentTab === 'bookings') {
+    if (!isAdmin) {
+      container.innerHTML = `<div class="empty-state">只有管理員可以檢視預約單</div>`;
+      return;
+    }
+    if (bookingsError) {
+      container.innerHTML = `<div class="empty-state">
+        <i class="fa-solid fa-triangle-exclamation" style="margin-bottom:10px; display:block; color:var(--red);"></i>
+        未能載入預約日曆：${escapeDriverHtml(bookingsError)}
+      </div>`;
+      return;
+    }
+    if (!Array.isArray(bookings) || bookings.length === 0) {
+      container.innerHTML = `<div class="empty-state">
+        <i class="fa-solid fa-calendar-xmark" style="margin-bottom:10px; display:block;"></i>
+        暫時未有未來預約單
+      </div>`;
+      return;
+    }
+    container.innerHTML = bookings.map(bk => buildBookingCardHtml(bk)).join('');
+    return;
+  }
+
   let listToRender = [];
   if (currentTab === 'open') {
     listToRender = openOrders;
@@ -3285,8 +3483,6 @@ function renderOrders() {
       listToRender = listToRender.filter(o => matchesWeeklyOrderQuery(o, weeklyQuery));
     }
   }
-
-  const container = document.getElementById('orders-list');
 
   if (listToRender.length === 0) {
     const emptyMsg = currentTab === 'weekly' && String(weeklyQuery || '').trim()
@@ -3334,7 +3530,7 @@ function buildOrderCardHtml(order, isAdmin) {
   const headerActionsHtml = [];
   if (!isCancelled && order.status === 'open' && isAdmin) {
     headerActionsHtml.push(
-      `<button type="button" class="btn-header-mini btn-header-dispatch" onclick="openDispatchModal('${escapeDriverHtml(order.bookingId)}', 'assign')" title="派單">
+      `<button type="button" class="btn-header-mini btn-header-dispatch" onclick="openDispatchModal('${escapeDriverHtml(order.bookingId)}', 'assign', 'instant', '')" title="派單">
          <i class="fa-solid fa-paper-plane"></i> 派單
        </button>`
     );
@@ -3523,7 +3719,7 @@ async function claimOrder(bookingId) {
 }
 
 async function adminAssignOrder(bookingId, targetDriverLoginCode, mode = 'assign') {
-  if (!currentUser || currentUser.role !== 'admin') return;
+  if (!isCurrentUserAdmin()) return;
   const driver = findDriverByCode(targetDriverLoginCode);
   const apiAction = mode === 'reassign' ? 'reassign' : 'assign';
 
@@ -3553,8 +3749,37 @@ async function adminAssignOrder(bookingId, targetDriverLoginCode, mode = 'assign
   }
 }
 
+async function adminUpdateBooking(bookingId, eventId, subAction, targetDriverLoginCode = '') {
+  if (!isCurrentUserAdmin()) return;
+  if (subAction === 'release' && !confirm(`確定要放出預約單 #${bookingId || eventId} 嗎？`)) return;
+  if (subAction === 'complete' && !confirm(`確定要將預約單 #${bookingId || eventId} 標記為已完成嗎？`)) return;
+
+  try {
+    const res = await fetch(DISPATCH_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'update_booking',
+        subAction,
+        adminId: currentUser.id,
+        bookingId,
+        eventId,
+        targetDriverLoginCode
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      alert(data.error || '更新預約單失敗');
+      return;
+    }
+    await refreshOrders();
+  } catch (e) {
+    alert('更新預約單請求失敗');
+  }
+}
+
 async function releaseOrder(bookingId) {
-  if (!currentUser || currentUser.role !== 'admin') return;
+  if (!isCurrentUserAdmin()) return;
   if (!confirm('確定要放出訂單並重新放回待接即時單嗎？')) return;
   try {
     const res = await fetch(DISPATCH_API_URL, {
@@ -3583,7 +3808,7 @@ async function completeOrder(bookingId) {
     action: 'complete',
     bookingId
   };
-  if (currentUser.role === 'admin') {
+  if (isCurrentUserAdmin()) {
     payload.adminId = currentUser.id;
   } else {
     payload.driverId = currentUser.id;
@@ -3608,7 +3833,7 @@ async function completeOrder(bookingId) {
 }
 
 async function cancelOrder(bookingId) {
-  if (!currentUser || currentUser.role !== 'admin') return;
+  if (!isCurrentUserAdmin()) return;
   if (!confirm(`確定要取消訂單 #${bookingId} 嗎？`)) return;
   try {
     const res = await fetch(DISPATCH_API_URL, {
@@ -3645,7 +3870,7 @@ document.addEventListener('keydown', function(event) {
       closeManageModal();
       return;
     }
-    if (activeDispatchBookingId) {
+    if (activeDispatchBookingId || activeDispatchEventId) {
       closeDispatchModal();
     }
   }
