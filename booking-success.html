@@ -410,6 +410,18 @@
     </div>
 
 <script>
+(function cleanupStaleOrderState() {
+    const params = new URLSearchParams(window.location.search);
+    const hasId = Boolean(params.get('id'));
+    const isUpdated = params.get('updated') === '1';
+    if (hasId && !isUpdated) {
+        try {
+            sessionStorage.removeItem('taxiChangedFields');
+            localStorage.removeItem('taxiEditPrefillData');
+        } catch (e) {}
+    }
+})();
+
 let currentLang = localStorage.getItem('taxiLang') || 'zh';
 let isInstantOrder = (new URLSearchParams(window.location.search)).get('instant') === '1';
 let customerMessage = '';
@@ -861,8 +873,15 @@ async function fetchPublicBookingStatusOnce(bookingId) {
 }
 
 async function refreshBookingAssignmentFromDispatch(bookingId) {
+    if (isInstantOrder) return;
+
     const b = await fetchPublicBookingStatusOnce(bookingId);
     if (!b) return;
+
+    const returnedId = String(b.bookingId || b.booking_id || b.id || '').trim().replace(/^#/, '');
+    if (returnedId && returnedId !== String(bookingId).trim().replace(/^#/, '')) {
+        return;
+    }
 
     const ds = String(b.dispatchStatus || b.status || '').toLowerCase();
     const isReleased = ds === 'pending' || ds === 'open' || ds === 'released';
@@ -926,10 +945,21 @@ async function refreshInstantOrderStatus() {
         if (res.ok && data) {
             const orderObj = data.order || data.data || data;
             if (orderObj && orderObj.notInstantOrder) {
+                if (isInstantOrder) {
+                    return;
+                }
                 isConfirmedBookingOrder = true;
                 await refreshBookingAssignmentFromDispatch(bookingId);
                 return;
             }
+
+            const returnedId = String(
+                orderObj.bookingId || orderObj.booking_id || orderObj.id || data.bookingId || ''
+            ).trim().replace(/^#/, '');
+            if (returnedId && returnedId !== bookingId) {
+                return;
+            }
+
             const rawStatus = orderObj.status || orderObj.order_status || data.status || data.order_status || '';
             if (rawStatus) {
                 currentOrderStatus = normalizeOrderStatus(rawStatus);

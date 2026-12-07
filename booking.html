@@ -49,7 +49,7 @@
 <meta name="geo.position" content="22.3193;114.1694">
 <meta name="ICBM" content="22.3193, 114.1694">
 <meta property="og:title" content="預約的士 | 八五折的士 | 24小時網約車預約">
-<meta property="og:description" content="24小時八五折的士預約表格。機場口岸接送、長途跨區、豪華六座位的士。WhatsApp一鍵叫車。">
+<meta property="og:description" content="24小時八五折（85折）的士預約表格。機場口岸接送、長途跨區、豪華六座位的士。WhatsApp一鍵叫車。">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://hktaxiservice.netlify.app/booking.html">
 <meta property="og:image" content="https://hktaxiservice.netlify.app/logo.jpeg">
@@ -1419,6 +1419,15 @@ function submitInstantOrderUpdate(data, carDisplayText) {
                 phone: editingInstantPhone || data.phone
             }));
             sessionStorage.setItem('taxiLastBookingId', editingInstantOrderId);
+            sessionStorage.setItem('taxiLastSubmission', JSON.stringify({
+                timestamp: Date.now(),
+                bookingId: editingInstantOrderId,
+                orderType: 'instant',
+                pickup: updatedOrder.pickup || data.pickup || '',
+                dropoff: updatedOrder.dropoff || data.dropoff || '',
+                phone: editingInstantPhone || data.phone || '',
+                customerMessage: customerMessage
+            }));
             sessionStorage.removeItem('taxiEditingInstantOrderId');
             sessionStorage.removeItem('taxiEditingInstantPhone');
             sessionStorage.removeItem('taxiEditingInstantPayload');
@@ -1448,7 +1457,6 @@ function submitBookingAfterUpgrade() {
     if (data.selectedCarName === '豐田混能的士') carDisplayText = upgradeChoice ? '接受混能以上任何車款' : '‼️只接受豐田混能的士‼️';
     else if (data.selectedCarName === 'MAXUS MIFA 7') carDisplayText = upgradeChoice ? '接受任何五/六人車款' : '‼️只接受MIFA 7‼️';
 
-    // ⭐ 若正修改即時單且仍揀「即時訂單」，走 passenger-order 更新；若已轉為「預約訂單」，走下方預約單流程並取消舊即時單
     var convertingFromInstantId = (editingInstantOrderId && orderType === 'booking') ? editingInstantOrderId : null;
     var convertingFromInstantPhone = convertingFromInstantId ? (editingInstantPhone || data.phone) : '';
 
@@ -1622,15 +1630,24 @@ function submitBookingAfterUpgrade() {
             try { return JSON.parse(text); } catch (e) { throw new Error('INVALID_RESPONSE'); }
         });
     })
-    .then(function(data) {
-        if (data.success) {
+    .then(function(res) {
+        if (res.success) {
             var finishRedirect = function() {
+                var newBookingId = String(res.bookingId || '').trim().replace(/^#/, '');
+                if (!editingBookingId && !editingInstantOrderId && orderType === 'instant') {
+                    try {
+                        localStorage.removeItem('taxiEditPrefillData');
+                        sessionStorage.removeItem('taxiChangedFields');
+                    } catch(e) {}
+                }
                 saveFormSnapshot(carDisplayText);
                 try {
                     sessionStorage.setItem('taxiLastSubmission', JSON.stringify({
                         timestamp: Date.now(),
-                        pickup: data.pickup || bookingData.pickup || '',
-                        dropoff: data.dropoff || bookingData.dropoff || '',
+                        bookingId: newBookingId,
+                        orderType: orderType,
+                        pickup: res.pickup || bookingData.pickup || '',
+                        dropoff: res.dropoff || bookingData.dropoff || '',
                         phone: bookingData.phone || '',
                         customerMessage: customerMessage
                     }));
@@ -1641,17 +1658,18 @@ function submitBookingAfterUpgrade() {
                     submitBtn.innerHTML = '<i class="fa-solid fa-check text-lg"></i> ' + (currentLang === 'en' ? 'Submitted' : '已提交');
                 }
                 var encodedData = encodeURIComponent(customerMessage);
-                var newBookingId = data.bookingId || '';
                 if (newBookingId) {
                     try {
                         sessionStorage.setItem('taxiLastBookingId', newBookingId);
                         if (orderType === 'instant' && bookingData.phone) {
                             sessionStorage.setItem('taxiInstantManageSession', JSON.stringify({
-                                bookingId: String(newBookingId).trim(),
+                                bookingId: newBookingId,
                                 phone: String(bookingData.phone).trim()
                             }));
                         }
                     } catch(e) {}
+                } else {
+                    try { sessionStorage.removeItem('taxiLastBookingId'); } catch(e) {}
                 }
                 if (changedFields) { try { sessionStorage.setItem('taxiChangedFields', JSON.stringify(changedFields)); } catch(e) {} }
                 else sessionStorage.removeItem('taxiChangedFields');
@@ -1659,19 +1677,18 @@ function submitBookingAfterUpgrade() {
                 sessionStorage.removeItem('taxiEditingInstantOrderId');
                 sessionStorage.removeItem('taxiEditingInstantPhone');
                 sessionStorage.removeItem('taxiEditingInstantPayload');
-                sessionStorage.removeItem('taxiInstantManageSession');
                 sessionStorage.removeItem('taxiInternalAccess');
                 sessionStorage.removeItem('taxiEditVerified');
                 sessionStorage.removeItem('taxiOriginalOrderData');
                 clearAllFormData();
 
                 var idParam = newBookingId ? '&id=' + encodeURIComponent(newBookingId) : '';
-                var updatedParam = (data.updated || convertingFromInstantId) ? '&updated=1' : '';
+                var updatedParam = (res.updated || convertingFromInstantId) ? '&updated=1' : '';
                 var instantParam = (orderType === 'instant') ? '&instant=1' : '';
                 var bdtParam = '';
-                if (orderType === 'booking' && data.date && data.time) {
-                    bdtParam = '&bdt=' + encodeURIComponent(data.date + ' ' + data.time);
-                    sessionStorage.setItem('taxiLastBdt', data.date + ' ' + data.time);
+                if (orderType === 'booking' && res.date && res.time) {
+                    bdtParam = '&bdt=' + encodeURIComponent(res.date + ' ' + res.time);
+                    sessionStorage.setItem('taxiLastBdt', res.date + ' ' + res.time);
                 } else sessionStorage.removeItem('taxiLastBdt');
 
                 window.location.replace('booking-success.html?data=' + encodedData + idParam + updatedParam + instantParam + bdtParam);
@@ -1918,7 +1935,6 @@ function initInstantEditMode() {
     if (banner) banner.classList.remove('hidden');
     if (idDisplay) idDisplay.textContent = '#' + editingInstantOrderId;
 
-    // ⭐ 允許切換為「預約訂單」
     var bookingBtn = document.getElementById('btn-booking-order');
     if (bookingBtn) {
         bookingBtn.disabled = false;
@@ -2400,12 +2416,15 @@ window.addEventListener('DOMContentLoaded', function() {
                 var msg = currentLang === 'en' ? "You recently submitted a booking.\n\nOK = view success page\nCancel = back to home" : "你啱啱先提交過一張訂單。\n\n「確定」= 返去成功頁\n「取消」= 返回主頁";
                 showAppConfirm(msg, function() {
                     var encoded = encodeURIComponent(recent.customerMessage || '');
-                    window.location.replace('booking-success.html?data=' + encoded);
+                    var recentId = recent.bookingId ? '&id=' + encodeURIComponent(String(recent.bookingId).trim().replace(/^#/, '')) : '';
+                    var recentInstant = recent.orderType === 'instant' ? '&instant=1' : '';
+                    window.location.replace('booking-success.html?data=' + encoded + recentId + recentInstant);
                 }, function() {
                     localStorage.removeItem('taxiRouteData');
                     localStorage.removeItem('taxiBookingData');
                     localStorage.removeItem('taxiEditPrefillData');
                     sessionStorage.removeItem('taxiLastSubmission');
+                    sessionStorage.removeItem('taxiLastBookingId');
                     window.location.replace('index.html');
                 });
             }, 200);
