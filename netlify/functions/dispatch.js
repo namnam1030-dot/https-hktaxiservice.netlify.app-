@@ -180,6 +180,68 @@ function formatTimeHK(isoStr) {
   }
 }
 
+function getTodayStartHkIso() {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Hong_Kong',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(new Date());
+  const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  return `${map.year}-${map.month}-${map.day}T00:00:00+08:00`;
+}
+
+function isBookingCompletedOrContacted(bk) {
+  if (!bk) return false;
+  const st = String(bk.dispatchStatus || bk.status || '').trim().toLowerCase();
+  return st === 'completed' || st === 'contacted' || Boolean(bk.contacted);
+}
+
+function mapCompletedBookingToOrderItem(bk) {
+  const doneAtIso = bk.contactedAtIso || bk.assignedAtIso || bk.startIso || bk.createdAtIso || null;
+  return {
+    id: bk.id,
+    bookingId: bk.bookingId,
+    isBookingOrder: true,
+    orderType: 'booking',
+    date: bk.date || '',
+    time: bk.time || '',
+    startDisplay: bk.startDisplay || '',
+    startIso: bk.startIso || null,
+    status: 'completed',
+    statusBucket: 'completed',
+    eventAtIso: doneAtIso,
+    createdAt: bk.createdAt || '剛剛',
+    createdAtIso: bk.createdAtIso || null,
+    pickup: bk.pickup || '',
+    dropoff: bk.dropoff || '',
+    stopovers: bk.stopovers || [],
+    carType: bk.carType || '',
+    fareMode: bk.fareMode || '',
+    discountMode: bk.discountMode || bk.fareMode || '',
+    selectedFareMode: bk.selectedFareMode || bk.fareMode || '',
+    customerMessage: bk.customerMessage || '',
+    estimatedFare: bk.estimatedFare ?? '',
+    tunnelNote: bk.tunnelNote || '無',
+    passengers: bk.passengers || '-',
+    luggages: bk.luggages || '-',
+    remarks: bk.remarks || '',
+    customerName: bk.customerName || '客人',
+    customerPhone: bk.customerPhone || '',
+    claimedBy: bk.claimedBy || null,
+    claimedAt: bk.claimedAt || null,
+    claimedAtIso: bk.claimedAtIso || null,
+    assignedByAdmin: Boolean(bk.assignedByAdmin),
+    completedAt: bk.contactedAt || (doneAtIso ? formatTimeHK(doneAtIso) : '已完成'),
+    completedAtIso: doneAtIso,
+    completedBy: bk.contactedByName || bk.claimedBy?.name || '已聯絡／完成',
+    cancelledAt: null,
+    cancelledAtIso: null,
+    cancelledBy: null,
+    cancelledByCustomer: false
+  };
+}
+
 function parseBookingStartMs(ev, priv = {}) {
   const startRaw = ev?.start?.dateTime || ev?.start?.date || '';
   if (startRaw) {
@@ -378,7 +440,7 @@ async function autoCompleteExpiredCalendarBookings(items, nowMs = Date.now()) {
 async function listCalendarBookings({ daysAhead = 7 } = {}) {
   const calendar = getCalendarClientSafe();
   const now = new Date();
-  const timeMin = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString();
+  const timeMin = new Date(getTodayStartHkIso()).toISOString();
   const timeMax = new Date(now.getTime() + Math.max(1, Number(daysAhead) || 7) * 24 * 60 * 60 * 1000).toISOString();
 
   const res = await calendar.events.list({
@@ -1356,8 +1418,20 @@ exports.handler = async function (event) {
         }
       }
 
-      const bookings = filterBookingsForProfile(allCalendarBookings, profile);
-      const orderBadges = buildOrderBadges(filteredRows, openRowsAll, bookings, isAdmin, lastSeenMap);
+      const filteredProfileBookings = filterBookingsForProfile(allCalendarBookings, profile);
+      const activeBookings = filteredProfileBookings.filter((bk) => !isBookingCompletedOrContacted(bk));
+      const completedBookingOrders = filteredProfileBookings
+        .filter((bk) => isBookingCompletedOrContacted(bk))
+        .map(mapCompletedBookingToOrderItem);
+
+      const formattedInstantOrders = filteredRows.map((r) => formatOrderForRole(r, profile.role));
+      const mergedOrders = [...formattedInstantOrders, ...completedBookingOrders].sort((a, b) => {
+        const aMs = Date.parse(a.eventAtIso || a.createdAtIso || '') || 0;
+        const bMs = Date.parse(b.eventAtIso || b.createdAtIso || '') || 0;
+        return bMs - aMs;
+      });
+
+      const orderBadges = buildOrderBadges(mergedOrders, openRowsAll, activeBookings, isAdmin, lastSeenMap);
 
       return {
         statusCode: 200,
@@ -1367,8 +1441,8 @@ exports.handler = async function (event) {
           drivers,
           badges: orderBadges,
           ...(isAdmin ? { adminBadges: orderBadges } : {}),
-          bookings,
-          orders: filteredRows.map((r) => formatOrderForRole(r, profile.role))
+          bookings: activeBookings,
+          orders: mergedOrders
         })
       };
     }
@@ -2031,7 +2105,9 @@ exports.handler = async function (event) {
 
       if (action === 'list_bookings') {
         const rawBookings = await listCalendarBookings({ daysAhead: Number(body.daysAhead) || 7 });
-        const bookings = filterBookingsForProfile(rawBookings, adminAuth.adminUser);
+        const bookings = filterBookingsForProfile(rawBookings, adminAuth.adminUser).filter(
+          (bk) => !isBookingCompletedOrContacted(bk)
+        );
         return {
           statusCode: 200,
           headers,
