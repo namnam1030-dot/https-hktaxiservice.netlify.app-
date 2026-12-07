@@ -547,11 +547,36 @@ exports.handler = async (event) => {
       );
     }
 
-    if (convertedFromInstantId) {
-      await cancelConvertedInstantOrder(convertedFromInstantId, newBookingId);
+    let instantIdToCancel = convertedFromInstantId;
+
+    if (!instantIdToCancel && newBookingId && SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY) {
+      try {
+        const cleanUrl = SUPABASE_URL.replace(/\/+$/, '');
+        const cleanLookupId = String(newBookingId).trim().replace(/^#/, '');
+        const checkRes = await fetch(
+          `${cleanUrl}/rest/v1/instant_orders?booking_id=eq.${encodeURIComponent(cleanLookupId)}&select=booking_id,status&limit=1`,
+          {
+            headers: {
+              apikey: SUPABASE_SERVICE_ROLE_KEY,
+              Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`
+            }
+          }
+        );
+        const checkRows = checkRes.ok ? await checkRes.json().catch(() => []) : [];
+        if (Array.isArray(checkRows) && checkRows[0] && checkRows[0].status === 'open') {
+          instantIdToCancel = String(checkRows[0].booking_id).trim();
+          console.log(`[ConvertInstant Auto] 偵測到未取消嘅即時單 #${instantIdToCancel}，將自動轉單清理`);
+        }
+      } catch (autoErr) {
+        console.warn('[ConvertInstant Auto] 檢查舊即時單出錯：', autoErr.message || autoErr);
+      }
     }
 
-    return ok({ success: true, bookingId: newBookingId, updated: isEdit || !!convertedFromInstantId });
+    if (instantIdToCancel) {
+      await cancelConvertedInstantOrder(instantIdToCancel, newBookingId);
+    }
+
+    return ok({ success: true, bookingId: newBookingId, updated: isEdit || !!instantIdToCancel });
 
   } catch (error) {
     console.error('處理訂單時出錯：', error);
