@@ -38,6 +38,7 @@ let isVerifyingDriverAdminPin = false;
 let isLoggingIn = false;
 let swRegistration = null;
 let latestBadgeTimestamps = {
+  open: '',
   bookings: '',
   claimed: '',
   completed: '',
@@ -53,6 +54,44 @@ let activeRingtoneAudio = null;
 
 function isCurrentUserAdmin() {
   return Boolean(currentUser && String(currentUser.role || '').toLowerCase() === 'admin');
+}
+
+/* ===== 24 小時制時間正規化（避免 24:15 顯示） ===== */
+function normalizeHour24(hourStr) {
+  const h = String(hourStr || '').padStart(2, '0');
+  return h === '24' ? '00' : h;
+}
+
+function normalize24HourTimeStr(text) {
+  return String(text || '').replace(/\b24:([0-5]\d)\b/g, (_, mm) => `00:${mm}`);
+}
+
+function formatDateParts24Hk(dateObj, includeYear = false) {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Hong_Kong',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  }).formatToParts(dateObj);
+
+  const map = {};
+  parts.forEach(p => {
+    map[p.type] = p.value;
+  });
+
+  const hh = normalizeHour24(map.hour);
+  const mm = String(map.minute || '00').padStart(2, '0');
+  const dd = String(map.day || '01').padStart(2, '0');
+  const mo = String(map.month || '01').padStart(2, '0');
+  const yyyy = String(map.year || '1970');
+
+  if (includeYear) {
+    return `${yyyy}-${mo}-${dd} ${hh}:${mm}`;
+  }
+  return `${mo}/${dd} ${hh}:${mm}`;
 }
 
 /* ===== 預約單本地跟進／已聯絡狀態快取 ===== */
@@ -186,7 +225,7 @@ function getBookingPlacedTimeMs(bk) {
   for (const c of candidates) {
     if (!c) continue;
     if (typeof c === 'number' && c > 0) return c;
-    const ms = Date.parse(String(c));
+    const ms = Date.parse(normalize24HourTimeStr(String(c)));
     if (!Number.isNaN(ms)) return ms;
   }
   return 0;
@@ -205,36 +244,17 @@ function getBookingAssignedTimeMs(bk) {
   for (const c of candidates) {
     if (!c) continue;
     if (typeof c === 'number' && c > 0) return c;
-    const ms = Date.parse(String(c));
+    const ms = Date.parse(normalize24HourTimeStr(String(c)));
     if (!Number.isNaN(ms)) return ms;
   }
   return 0;
-}
-
-function getBookingScheduledTimeMs(bk) {
-  const candidates = [
-    bk?.startIso,
-    [bk?.date, bk?.time].filter(Boolean).join(' ')
-  ];
-  for (const c of candidates) {
-    if (!c) continue;
-    const ms = Date.parse(String(c));
-    if (!Number.isNaN(ms)) return ms;
-  }
-  return Number.MAX_SAFE_INTEGER;
 }
 
 function compareBookingsNewestPlaced(a, b) {
   return getBookingPlacedTimeMs(b) - getBookingPlacedTimeMs(a);
 }
 
-function compareBookingsSoonestSchedule(a, b) {
-  const diff = getBookingScheduledTimeMs(a) - getBookingScheduledTimeMs(b);
-  if (diff !== 0) return diff;
-  return getBookingPlacedTimeMs(b) - getBookingPlacedTimeMs(a);
-}
-
-/* ===== 狀態按鍵新訊息標記（預約單 / 進行中 / 已完成 / 一週數據 -> 已取消） ===== */
+/* ===== 狀態按鍵新訊息標記（即時單 / 預約單 / 進行中 / 已完成 / 一週數據 -> 已取消） ===== */
 function getAdminBadgeStorageKey() {
   return ADMIN_BADGE_SEEN_PREFIX + String(currentUser?.id || 'default');
 }
@@ -244,6 +264,7 @@ function loadAdminBadgeSeenMap() {
     const raw = localStorage.getItem(getAdminBadgeStorageKey());
     const parsed = raw ? JSON.parse(raw) : {};
     return {
+      open: parsed.open || '',
       bookings: parsed.bookings || '',
       claimed: parsed.claimed || '',
       completed: parsed.completed || '',
@@ -251,13 +272,14 @@ function loadAdminBadgeSeenMap() {
       weekly_data: parsed.weekly_data || ''
     };
   } catch (e) {
-    return { bookings: '', claimed: '', completed: '', cancelled: '', weekly_data: '' };
+    return { open: '', bookings: '', claimed: '', completed: '', cancelled: '', weekly_data: '' };
   }
 }
 
 function saveAdminBadgeSeenMap(seenMap) {
   try {
     localStorage.setItem(getAdminBadgeStorageKey(), JSON.stringify({
+      open: seenMap.open || '',
       bookings: seenMap.bookings || '',
       claimed: seenMap.claimed || '',
       completed: seenMap.completed || '',
@@ -269,6 +291,9 @@ function saveAdminBadgeSeenMap(seenMap) {
 
 function getOrderStatusEventIso(order, bucketKey) {
   if (!order || typeof order !== 'object') return '';
+  if (bucketKey === 'open') {
+    return order.createdAtIso || order.created_at || order.updatedAt || order.updated_at || '';
+  }
   if (bucketKey === 'cancelled') {
     return order.cancelledAtIso || order.cancelled_at || order.canceledAt || order.canceled_at || order.updatedAt || order.updated_at || order.createdAtIso || order.created_at || '';
   }
@@ -306,9 +331,52 @@ function updateAdminStatusBadges(serverBadges = null) {
   const fallbackCutoffMs = Date.now() - 24 * 60 * 60 * 1000;
   const isAdmin = isCurrentUserAdmin();
 
-  // 預約單紅點：
-  // - 司機端：計算已指派俾自己（且未完成／未取消）嘅預約單，優先按 assignedAt 判斷新指派
-  // - 管理員端：計算待派車新預約單
+  function evalOrderBucket(bucketKey, predicateFn, includeAllWhenNoSeen = false) {
+    const seenMs = seenMap[bucketKey] ? Date.parse(seenMap[bucketKey]) : 0;
+    const hasSeen = !Number.isNaN(seenMs) && seenMs > 0;
+    const cutoffMs = hasSeen ? seenMs : fallbackCutoffMs;
+
+    let count = 0;
+    let latestMs = 0;
+    let latestIso = '';
+
+    (Array.isArray(orders) ? orders : []).forEach(o => {
+      if (!predicateFn(o)) return;
+      const iso = String(getOrderStatusEventIso(o, bucketKey) || '').trim();
+      const ms = iso ? Date.parse(normalize24HourTimeStr(iso)) : Date.now();
+      const validMs = Number.isNaN(ms) ? Date.now() : ms;
+      if (validMs > latestMs) {
+        latestMs = validMs;
+        latestIso = iso || new Date(validMs).toISOString();
+      }
+      if (hasSeen) {
+        if (validMs > cutoffMs) {
+          count += 1;
+        }
+      } else if (includeAllWhenNoSeen || validMs > cutoffMs) {
+        count += 1;
+      }
+    });
+
+    return {
+      hasNew: count > 0,
+      count,
+      latestIso
+    };
+  }
+
+  // 即時單紅點（司機與管理員皆可見新待接即時單）
+  const openInfo = evalOrderBucket(
+    'open',
+    o => !isOrderCancelled(o) && String(o.status || '').toLowerCase() === 'open',
+    true
+  );
+  latestBadgeTimestamps.open = openInfo.latestIso;
+  if (!applyBackendBadgeIfPresent('badge-open', serverBadges?.open)) {
+    setBadgeElementState('badge-open', openInfo.hasNew, openInfo.count);
+  }
+
+  // 預約單紅點（司機看已指派俾自己未完成／未取消；管理員看未完成／未取消預約單）
   const bookingsSeenMs = seenMap.bookings ? Date.parse(seenMap.bookings) : 0;
   const bookingsCutoffMs = !Number.isNaN(bookingsSeenMs) && bookingsSeenMs > 0 ? bookingsSeenMs : fallbackCutoffMs;
   let newBookingsCount = 0;
@@ -317,7 +385,7 @@ function updateAdminStatusBadges(serverBadges = null) {
 
   const targetBookings = isAdmin
     ? (Array.isArray(bookings) ? bookings : []).filter(bk => {
-        if (!bk || isBookingInProgress(bk)) return false;
+        if (!bk) return false;
         const st = String(bk.dispatchStatus || '').toLowerCase();
         return st !== 'completed' && st !== 'cancelled';
       })
@@ -356,71 +424,29 @@ function updateAdminStatusBadges(serverBadges = null) {
     setBadgeElementState('badge-bookings', newBookingsCount > 0, newBookingsCount);
   }
 
-  if (!isAdmin) {
-    setBadgeElementState('badge-claimed', false, 0);
-    setBadgeElementState('badge-completed', false, 0);
-    setBadgeElementState('badge-cancelled', false, 0);
-    setBadgeElementState('badge-weekly-data', false, 0);
-    return;
-  }
-
-  function evalBucket(bucketKey, predicateFn) {
-    const seenMs = seenMap[bucketKey] ? Date.parse(seenMap[bucketKey]) : 0;
-    const cutoffMs = !Number.isNaN(seenMs) && seenMs > 0 ? seenMs : fallbackCutoffMs;
-
-    let count = 0;
-    let latestMs = 0;
-    let latestIso = '';
-
-    (Array.isArray(orders) ? orders : []).forEach(o => {
-      if (!predicateFn(o)) return;
-      const iso = String(getOrderStatusEventIso(o, bucketKey) || '').trim();
-      const ms = iso ? Date.parse(iso) : Date.now();
-      const validMs = Number.isNaN(ms) ? Date.now() : ms;
-      if (validMs > latestMs) {
-        latestMs = validMs;
-        latestIso = iso || new Date(validMs).toISOString();
-      }
-      if (validMs > cutoffMs) {
-        count += 1;
-      }
-    });
-
-    return {
-      hasNew: count > 0,
-      count,
-      latestIso
-    };
-  }
-
-  const claimedInfo = evalBucket(
+  // 進行中與已完成紅點（司機與管理員皆適用）
+  const claimedInfo = evalOrderBucket(
     'claimed',
-    o => !isOrderCancelled(o) && String(o.status || '').toLowerCase() === 'claimed'
+    o => {
+      if (isOrderCancelled(o) || String(o.status || '').toLowerCase() !== 'claimed') return false;
+      if (isAdmin) return true;
+      return Boolean(o.claimedBy && currentUser && String(o.claimedBy.id) === String(currentUser.id));
+    },
+    false
   );
 
-  const completedInfo = evalBucket(
+  const completedInfo = evalOrderBucket(
     'completed',
-    o => !isOrderCancelled(o) && String(o.status || '').toLowerCase() === 'completed'
+    o => {
+      if (isOrderCancelled(o) || String(o.status || '').toLowerCase() !== 'completed') return false;
+      if (isAdmin) return true;
+      return Boolean(o.claimedBy && currentUser && String(o.claimedBy.id) === String(currentUser.id));
+    },
+    false
   );
-
-  const cancelledInfo = evalBucket(
-    'cancelled',
-    o => isOrderCancelled(o)
-  );
-
-  const weeklySeenMs = seenMap.weekly_data ? Date.parse(seenMap.weekly_data) : 0;
-  const cancelledLatestMs = cancelledInfo.latestIso ? Date.parse(cancelledInfo.latestIso) : 0;
-  const weeklyHasNew =
-    cancelledInfo.hasNew &&
-    (!weeklySeenMs ||
-      Number.isNaN(weeklySeenMs) ||
-      !cancelledLatestMs ||
-      cancelledLatestMs > weeklySeenMs);
 
   latestBadgeTimestamps.claimed = claimedInfo.latestIso;
   latestBadgeTimestamps.completed = completedInfo.latestIso;
-  latestBadgeTimestamps.cancelled = cancelledInfo.latestIso;
-  latestBadgeTimestamps.weekly_data = cancelledInfo.latestIso;
 
   if (!applyBackendBadgeIfPresent('badge-claimed', serverBadges?.claimed)) {
     setBadgeElementState('badge-claimed', claimedInfo.hasNew, claimedInfo.count);
@@ -428,6 +454,31 @@ function updateAdminStatusBadges(serverBadges = null) {
   if (!applyBackendBadgeIfPresent('badge-completed', serverBadges?.completed)) {
     setBadgeElementState('badge-completed', completedInfo.hasNew, completedInfo.count);
   }
+
+  if (!isAdmin) {
+    setBadgeElementState('badge-cancelled', false, 0);
+    setBadgeElementState('badge-weekly-data', false, 0);
+    return;
+  }
+
+  const cancelledInfo = evalOrderBucket(
+    'cancelled',
+    o => isOrderCancelled(o),
+    false
+  );
+
+  const weeklySeenMs = seenMap.weekly_data ? Date.parse(seenMap.weekly_data) : 0;
+  const cancelledLatestMs = cancelledInfo.latestIso ? Date.parse(normalize24HourTimeStr(cancelledInfo.latestIso)) : 0;
+  const weeklyHasNew =
+    cancelledInfo.hasNew &&
+    (!weeklySeenMs ||
+      Number.isNaN(weeklySeenMs) ||
+      !cancelledLatestMs ||
+      cancelledLatestMs > weeklySeenMs);
+
+  latestBadgeTimestamps.cancelled = cancelledInfo.latestIso;
+  latestBadgeTimestamps.weekly_data = cancelledInfo.latestIso;
+
   if (!applyBackendBadgeIfPresent('badge-cancelled', serverBadges?.cancelled)) {
     setBadgeElementState('badge-cancelled', cancelledInfo.hasNew, cancelledInfo.count);
   }
@@ -438,11 +489,11 @@ function updateAdminStatusBadges(serverBadges = null) {
 
 function markAdminBadgeSeen(bucketKey) {
   if (!currentUser || !bucketKey) return;
-  if (bucketKey !== 'bookings' && !isCurrentUserAdmin()) return;
+  if (!['open', 'bookings', 'claimed', 'completed'].includes(bucketKey) && !isCurrentUserAdmin()) return;
   const seenMap = loadAdminBadgeSeenMap();
   const latestIso = latestBadgeTimestamps[bucketKey] || '';
   const nowIso = new Date().toISOString();
-  seenMap[bucketKey] = latestIso && Date.parse(latestIso) > Date.parse(nowIso) ? latestIso : nowIso;
+  seenMap[bucketKey] = latestIso && Date.parse(normalize24HourTimeStr(latestIso)) > Date.parse(nowIso) ? latestIso : nowIso;
   saveAdminBadgeSeenMap(seenMap);
   updateAdminStatusBadges();
 }
@@ -863,34 +914,22 @@ function saveAuditLogs(map) {
 }
 
 function formatNowHkShort() {
-  const d = new Date();
-  return d.toLocaleString('zh-HK', {
-    timeZone: 'Asia/Hong_Kong',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false
-  });
+  return formatDateParts24Hk(new Date(), false);
 }
 
 function formatAnyTimestamp(rawTs) {
   if (!rawTs) return '';
-  const str = String(rawTs).trim();
-  const isoMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})[T\s](\d{2}):(\d{2})/);
-  if (isoMatch) return `${isoMatch[2]}/${isoMatch[3]} ${isoMatch[4]}:${isoMatch[5]}`;
+  const str = normalize24HourTimeStr(String(rawTs).trim());
+  const isoMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})[T\s](\d{1,2}):(\d{2})/);
+  if (isoMatch) {
+    const hh = normalizeHour24(isoMatch[4]);
+    return `${isoMatch[2]}/${isoMatch[3]} ${hh}:${isoMatch[5]}`;
+  }
   const d = new Date(str);
   if (!Number.isNaN(d.getTime())) {
-    return d.toLocaleString('zh-HK', {
-      timeZone: 'Asia/Hong_Kong',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false
-    });
+    return formatDateParts24Hk(d, false);
   }
-  return str;
+  return normalize24HourTimeStr(str);
 }
 
 function recordLocalOrderAudit(bookingId, statusKey, actorName, detailNote) {
@@ -1005,7 +1044,7 @@ function getOrderPlacedMs(order) {
   for (const c of candidates) {
     if (!c) continue;
     if (typeof c === 'number' && c > 0) return c;
-    const t = Date.parse(String(c));
+    const t = Date.parse(normalize24HourTimeStr(String(c)));
     if (!Number.isNaN(t)) return t;
   }
   return 0;
@@ -1027,7 +1066,7 @@ function getOrderReferenceMs(order) {
   for (const c of candidates) {
     if (!c) continue;
     if (typeof c === 'number' && c > 0) return c;
-    const t = Date.parse(String(c));
+    const t = Date.parse(normalize24HourTimeStr(String(c)));
     if (!Number.isNaN(t)) return t;
   }
   return Date.now();
@@ -1809,16 +1848,16 @@ function switchTab(tab) {
   document.getElementById('weekly-top-btn').classList.toggle('active', tab === 'weekly');
   document.getElementById('weekly-stats-section').classList.toggle('hidden', tab !== 'weekly');
 
-  if (tab === 'bookings') {
+  if (tab === 'open') {
+    markAdminBadgeSeen('open');
+  } else if (tab === 'bookings') {
     markAdminBadgeSeen('bookings');
-  } else if (adminOk) {
-    if (tab === 'claimed') {
-      markAdminBadgeSeen('claimed');
-    } else if (tab === 'completed') {
-      markAdminBadgeSeen('completed');
-    } else if (tab === 'weekly') {
-      markAdminBadgeSeen('weekly_data');
-    }
+  } else if (tab === 'claimed') {
+    markAdminBadgeSeen('claimed');
+  } else if (tab === 'completed') {
+    markAdminBadgeSeen('completed');
+  } else if (tab === 'weekly' && adminOk) {
+    markAdminBadgeSeen('weekly_data');
   }
 
   renderOrders();
@@ -1865,27 +1904,21 @@ async function refreshOrders() {
 /* ===== 訂單欄位解析 ===== */
 function formatOrderPlacedTime(order) {
   if (!order || typeof order !== 'object') return '';
-  const direct = String(order.createdAt || order.created_at || '').trim();
+  const direct = normalize24HourTimeStr(String(order.createdAt || order.created_at || '').trim());
   if (direct && direct !== '剛剛') {
-    const isoMatch = direct.match(/^(\d{4})-(\d{2})-(\d{2})[T\s](\d{2}):(\d{2})/);
+    const isoMatch = direct.match(/^(\d{4})-(\d{2})-(\d{2})[T\s](\d{1,2}):(\d{2})/);
     if (isoMatch) {
-      return `${isoMatch[2]}/${isoMatch[3]} ${isoMatch[4]}:${isoMatch[5]}`;
+      const hh = normalizeHour24(isoMatch[4]);
+      return `${isoMatch[2]}/${isoMatch[3]} ${hh}:${isoMatch[5]}`;
     }
     return direct;
   }
 
   const rawTs = order.createdAtIso || order.created_at_iso || order.timestamp || '';
   if (rawTs) {
-    const d = new Date(rawTs);
+    const d = new Date(normalize24HourTimeStr(rawTs));
     if (!Number.isNaN(d.getTime())) {
-      return d.toLocaleString('zh-HK', {
-        timeZone: 'Asia/Hong_Kong',
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false
-      });
+      return formatDateParts24Hk(d, false);
     }
   }
 
@@ -2155,7 +2188,7 @@ function extractExtraCustomerFields(order) {
 
   function addItem(label, value) {
     const cleanLabel = String(label || '').trim();
-    const cleanVal = String(value ?? '').trim();
+    const cleanVal = normalize24HourTimeStr(String(value ?? '').trim());
     if (!cleanLabel || isMeaninglessValue(cleanVal)) return;
 
     const canonical = normalizeCanonicalFieldKey(cleanLabel);
@@ -2304,7 +2337,9 @@ function buildBookingCardHtml(bk) {
   }
 
   const placedTimeStr = formatOrderPlacedTime(bk);
-  const scheduledTimeStr = [bk.date, bk.time].filter(Boolean).join(' ') || bk.startDisplay || '-';
+  const scheduledTimeStr = normalize24HourTimeStr(
+    [bk.date, bk.time].filter(Boolean).join(' ') || bk.startDisplay || '-'
+  );
   const actionButtons = [];
 
   if (status !== 'completed') {
@@ -2436,32 +2471,32 @@ function renderOrders(serverBadges = null) {
     .filter(o => o.status === 'open' && !isOrderCancelled(o))
     .sort(compareOrdersNewestPlaced);
 
+  // 「進行中」分頁只顯示即時單進行中，預約單保留喺「預約單」分頁內
   const activeInstantOrders = (isAdmin
     ? orders.filter(o => !isOrderCancelled(o) && o.status === 'claimed')
     : orders.filter(o => !isOrderCancelled(o) && o.status === 'claimed' && o.claimedBy && String(o.claimedBy.id) === String(currentUser.id))
   ).sort(compareOrdersNewestPlaced);
 
-  const inProgressBookings = (isAdmin
-    ? (Array.isArray(bookings) ? bookings : []).filter(b => isBookingInProgress(b))
-    : (Array.isArray(bookings) ? bookings : []).filter(b => isBookingInProgress(b) && isBookingAssignedToCurrentUser(b))
-  ).sort(compareBookingsSoonestSchedule);
-
-  const pendingBookingsList = (isAdmin
+  // 「預約單」分頁：
+  // - 司機：顯示待派車預約單 + 已指派俾自己（且未完成／未取消）嘅預約單
+  // - 管理員：顯示所有未完成／未取消預約單（包含已指派、已聯絡、待派車）
+  const bookingsTabList = (isAdmin
     ? (Array.isArray(bookings) ? bookings : []).filter(b => {
         const st = String(b.dispatchStatus || '').toLowerCase();
-        return !isBookingInProgress(b) && st !== 'completed' && st !== 'cancelled';
+        return st !== 'completed' && st !== 'cancelled';
       })
     : (Array.isArray(bookings) ? bookings : []).filter(b => {
         const st = String(b.dispatchStatus || '').toLowerCase();
-        return !isBookingInProgress(b) && st !== 'completed' && st !== 'cancelled';
+        if (st === 'completed' || st === 'cancelled') return false;
+        return !isBookingInProgress(b) || isBookingAssignedToCurrentUser(b);
       })
   ).sort(compareBookingsNewestPlaced);
 
   const completedRecentOrders = orders
     .filter(o => o.status === 'completed' && !isOrderCancelled(o) && isWithinDays(o, 3))
-    .filter(o => o.claimedBy && currentUser && String(o.claimedBy.id) === String(currentUser.id))
+    .filter(o => isAdmin || (o.claimedBy && currentUser && String(o.claimedBy.id) === String(currentUser.id)))
     .sort((a, b) => getOrderReferenceMs(b) - getOrderReferenceMs(a))
-    .slice(0, 3);
+    .slice(0, isAdmin ? 20 : 3);
 
   const weeklyAllOrders = isAdmin
     ? orders
@@ -2476,9 +2511,9 @@ function renderOrders(serverBadges = null) {
   document.getElementById('count-open').innerText = openOrders.length;
   const countBookingsEl = document.getElementById('count-bookings');
   if (countBookingsEl) {
-    countBookingsEl.innerText = pendingBookingsList.length;
+    countBookingsEl.innerText = bookingsTabList.length;
   }
-  document.getElementById('count-active').innerText = activeInstantOrders.length + inProgressBookings.length;
+  document.getElementById('count-active').innerText = activeInstantOrders.length;
   document.getElementById('count-completed').innerText = completedRecentOrders.length;
   document.getElementById('count-claimed').innerText = completedRecentOrders.length;
 
@@ -2512,30 +2547,26 @@ function renderOrders(serverBadges = null) {
       </div>`;
       return;
     }
-    if (!Array.isArray(pendingBookingsList) || pendingBookingsList.length === 0) {
+    if (!Array.isArray(bookingsTabList) || bookingsTabList.length === 0) {
       container.innerHTML = `<div class="empty-state">
         <i class="fa-solid fa-calendar-xmark" style="margin-bottom:10px; display:block;"></i>
-        暫時未有待派車預約單
+        暫時未有預約單
       </div>`;
       return;
     }
-    container.innerHTML = pendingBookingsList.map(bk => buildBookingCardHtml(bk)).join('');
+    container.innerHTML = bookingsTabList.map(bk => buildBookingCardHtml(bk)).join('');
     return;
   }
 
   if (currentTab === 'claimed') {
-    const instantCardsHtml = activeInstantOrders.map(order => buildOrderCardHtml(order, isAdmin)).join('');
-    const bookingCardsHtml = inProgressBookings.map(bk => buildBookingCardHtml(bk)).join('');
-    const combinedHtml = instantCardsHtml + bookingCardsHtml;
-
-    if (!combinedHtml) {
+    if (activeInstantOrders.length === 0) {
       container.innerHTML = `<div class="empty-state">
         <i class="fa-solid fa-inbox" style="margin-bottom:10px; display:block;"></i>
         暫時未有進行中訂單
       </div>`;
       return;
     }
-    container.innerHTML = combinedHtml;
+    container.innerHTML = activeInstantOrders.map(order => buildOrderCardHtml(order, isAdmin)).join('');
     return;
   }
 
