@@ -334,7 +334,7 @@ async function autoCompleteExpiredCalendarBookings(items, nowMs = Date.now()) {
         const updatedEv = await updateCalendarBookingDispatch({
           eventId: ev.id,
           patch: {
-            dispatchStatus: 'contacted',
+            dispatchStatus: 'completed',
             contactedAt: new Date(nowMs).toISOString(),
             contactedByName: '系統自動完成'
           }
