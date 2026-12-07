@@ -222,7 +222,10 @@ async function notifyNewInstantOrderDispatch(event, bookingData, bookingId, inse
 }
 
 async function cancelConvertedInstantOrder(instantBookingId, newBookingId) {
-  if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY || !instantBookingId) return;
+  if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY || !instantBookingId) {
+    console.warn('[ConvertInstant] 缺少 Supabase 設定或 instantBookingId，已跳過');
+    return;
+  }
   const cleanId = String(instantBookingId).trim().replace(/^#/, '');
   if (!cleanId) return;
 
@@ -239,6 +242,12 @@ async function cancelConvertedInstantOrder(instantBookingId, newBookingId) {
     );
     const rows = getRes.ok ? await getRes.json().catch(() => []) : [];
     const existingRow = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+    console.log(`[ConvertInstant] 查詢舊即時單 #${cleanId} 結果：`, existingRow ? {
+      id: existingRow.id,
+      status: existingRow.status,
+      discord_message_id: existingRow.discord_message_id,
+      telegram_message_id: existingRow.telegram_message_id
+    } : '搵唔到紀錄');
 
     const patchRes = await fetch(
       `${cleanUrl}/rest/v1/instant_orders?booking_id=eq.${encodeURIComponent(cleanId)}`,
@@ -269,9 +278,13 @@ async function cancelConvertedInstantOrder(instantBookingId, newBookingId) {
     if (existingRow && !SKIP_EXTERNAL_NOTIFY) {
       if (existingRow.discord_message_id) {
         await deleteDiscordMessage(existingRow.discord_message_id, 'instant');
+      } else {
+        console.warn(`[ConvertInstant] 即時單 #${cleanId} 冇 discord_message_id，無法刪 Discord 訊息`);
       }
       if (existingRow.telegram_message_id) {
         await deleteTelegramMessage(existingRow.telegram_message_id, 'instant');
+      } else {
+        console.warn(`[ConvertInstant] 即時單 #${cleanId} 冇 telegram_message_id，無法刪 Telegram 訊息`);
       }
     }
   } catch (e) {
@@ -438,8 +451,13 @@ exports.handler = async (event) => {
     const bookingData = JSON.parse(event.body || '{}');
     console.log('收到訂單：', bookingData);
 
-    const convertedFromInstantId = bookingData.convertedFromInstantId
-      ? String(bookingData.convertedFromInstantId).trim().replace(/^#/, '')
+    const rawConvertedId =
+      bookingData.convertedFromInstantId ||
+      bookingData.fromInstantBookingId ||
+      bookingData.instantBookingId ||
+      '';
+    const convertedFromInstantId = rawConvertedId
+      ? String(rawConvertedId).trim().replace(/^#/, '')
       : null;
     const incomingBookingId = convertedFromInstantId ? null : (bookingData.bookingId || null);
     const changedFields = bookingData.changedFields || null;
@@ -490,7 +508,6 @@ exports.handler = async (event) => {
             discordMsgId || null,
             (tgResult && tgResult.messageId) || null
           );
-          // 即使 SKIP_EXTERNAL_NOTIFY 為 true，亦照樣觸發 dispatch 推播
           await notifyNewInstantOrderDispatch(event, bookingData, instantBookingId, insertedInstantRow);
         } else {
           await patchInstantOrderInSupabase(
