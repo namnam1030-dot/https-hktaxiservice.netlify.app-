@@ -349,7 +349,7 @@
                             <i class="fa-solid fa-pen-to-square"></i>
                             <span data-i18n="btn_edit_booking">修改訂單</span>
                         </button>
-                        <button type="button" id="cancel-instant-order-btn" onclick="cancelInstantOrder()" class="cancel-order-btn">
+                        <button type="button" id="cancel-instant-order-btn" onclick="cancelOrderAction()" class="cancel-order-btn">
                             <i class="fa-solid fa-ban"></i>
                             <span data-i18n="btn_cancel_order">取消訂單</span>
                         </button>
@@ -469,6 +469,7 @@ const translations = {
         driver_contact_notice: "此訂單現由同事 {name} 跟進並安排司機；如需更改或取消訂單，請直接聯絡跟進同事：",
         btn_call_short: "致電",
         confirm_cancel_instant: "確定要取消呢張即時訂單嗎？取消後將無法復原。",
+        confirm_cancel_booking: "確定要取消呢張預約訂單嗎？取消後將無法復原。",
         cancel_success_toast: "訂單已成功取消",
         updated_banner: "訂單資料已成功更新！",
         updated_toast: "訂單資料已成功更新！"
@@ -505,6 +506,7 @@ const translations = {
         driver_contact_notice: "This order is currently handled by {name} to arrange a driver. For changes or cancellation, please contact {name} directly:",
         btn_call_short: "Call",
         confirm_cancel_instant: "Are you sure you want to cancel this instant order? This cannot be undone.",
+        confirm_cancel_booking: "Are you sure you want to cancel this booking order? This cannot be undone.",
         cancel_success_toast: "Order cancelled",
         updated_banner: "Booking Updated Successfully!",
         updated_toast: "Booking Updated Successfully!"
@@ -678,8 +680,8 @@ try {
 
 function normalizeOrderStatus(rawStatus) {
     const s = String(rawStatus || 'pending').trim().toLowerCase();
-    if (s === 'cancelled' || s === 'canceled') return 'cancelled';
-    if (s === 'completed' || s === 'finished' || s === 'done') return 'completed';
+    if (s === 'cancelled' || s === 'canceled' || s === 'cancelled_by_customer') return 'cancelled';
+    if (s === 'completed' || s === 'done' || s === 'finished') return 'completed';
     if (s === 'accepted' || s === 'assigned' || s === 'claimed' || s === 'in_progress' || s === 'driver_accepted' || s === 'contacted') {
         return 'accepted';
     }
@@ -752,49 +754,39 @@ function syncInstantButtonsAndStatus() {
     const norm = normalizeOrderStatus(currentOrderStatus);
     const showColleagueStatus = hasAssignedColleagueInfo(norm);
 
-    if (!isInstantOrder) {
-        if (cancelBtn) cancelBtn.classList.add('hidden');
-        if (editBtn) editBtn.classList.add('hidden');
-        if (btnContainer) btnContainer.classList.add('hidden');
-
-        if (statusBar) {
-            if (showColleagueStatus || norm === 'cancelled' || norm === 'pending') {
-                statusBar.classList.remove('hidden');
-            } else {
-                statusBar.classList.add('hidden');
-            }
+    if (statusBar) {
+        if (isInstantOrder || showColleagueStatus || norm === 'cancelled' || norm === 'pending') {
+            statusBar.classList.remove('hidden');
+        } else {
+            statusBar.classList.add('hidden');
         }
-        if (statusTextEl) {
-            statusTextEl.textContent = getStatusDisplayText(norm);
-            statusTextEl.classList.toggle('is-accepted', norm === 'accepted' || norm === 'completed');
-            statusTextEl.classList.toggle('is-cancelled', norm === 'cancelled');
-        }
-        syncDriverContactBox(norm);
-        return;
     }
-
-    if (statusBar) statusBar.classList.remove('hidden');
     if (statusTextEl) {
         statusTextEl.textContent = getStatusDisplayText(norm);
         statusTextEl.classList.toggle('is-accepted', norm === 'accepted' || norm === 'completed');
         statusTextEl.classList.toggle('is-cancelled', norm === 'cancelled');
     }
 
-    const isFinal = (norm === 'cancelled' || norm === 'completed' || norm === 'accepted');
+    const isFinal = (norm === 'cancelled' || norm === 'completed');
+    const hasBookingId = Boolean(getCurrentBookingId());
 
-    if (isFinal) {
+    if (!hasBookingId || isFinal) {
         if (cancelBtn) cancelBtn.classList.add('hidden');
         if (editBtn) editBtn.classList.add('hidden');
         if (btnContainer) btnContainer.classList.add('hidden');
     } else {
         if (btnContainer) btnContainer.classList.remove('hidden');
-        if (cancelBtn) {
-            cancelBtn.classList.remove('hidden');
-            cancelBtn.disabled = false;
-        }
         if (editBtn) {
             editBtn.classList.remove('hidden');
             editBtn.disabled = false;
+        }
+        if (cancelBtn) {
+            if (isInstantOrder && norm === 'accepted') {
+                cancelBtn.classList.add('hidden');
+            } else {
+                cancelBtn.classList.remove('hidden');
+                cancelBtn.disabled = false;
+            }
         }
     }
 
@@ -1009,9 +1001,51 @@ window.addEventListener('focus', function () {
     }
 });
 
-async function cancelInstantOrder() {
+async function cancelBookingOrderOnServer(bookingId, phone) {
+    const endpoints = [
+        {
+            url: '/.netlify/functions/lookup-booking',
+            payload: { action: 'cancel', bookingId: bookingId, phone: phone, accessKey: phone }
+        },
+        {
+            url: '/.netlify/functions/booking',
+            payload: { action: 'cancel', bookingId: bookingId, phone: phone }
+        }
+    ];
+
+    let lastError = '';
+    for (let i = 0; i < endpoints.length; i++) {
+        const ep = endpoints[i];
+        try {
+            const res = await fetch(ep.url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(ep.payload)
+            });
+            if (res.status === 404 || res.status === 405) continue;
+            const data = await res.json().catch(function () { return {}; });
+            if (res.ok && data && data.success !== false) {
+                return { ok: true, data: data };
+            }
+            lastError = data.error || data.message || '';
+            if (res.status === 401 || res.status === 403 || res.status === 409) {
+                return { ok: false, error: lastError || '取消預約失敗' };
+            }
+        } catch (e) {
+            lastError = e?.message || '';
+        }
+    }
+
+    return {
+        ok: false,
+        error: lastError || (currentLang === 'en' ? 'Failed to cancel booking. Please contact us.' : '未能直接取消預約單，請直接聯絡我哋協助取消。')
+    };
+}
+
+async function cancelOrderAction() {
     const norm = normalizeOrderStatus(currentOrderStatus);
-    if (!isInstantOrder || norm === 'cancelled' || norm === 'accepted' || norm === 'completed') return;
+    if (norm === 'cancelled' || norm === 'completed') return;
+    if (isInstantOrder && norm === 'accepted') return;
 
     const bookingId = getCurrentBookingId();
     if (!bookingId) {
@@ -1028,15 +1062,34 @@ async function cancelInstantOrder() {
         );
         if (!entered) return;
         phone = entered.trim();
+        savedPhoneForOrder = phone;
     }
 
-    const confirmed = confirm(translations[currentLang].confirm_cancel_instant);
-    if (!confirmed) return;
+    const confirmMsg = isInstantOrder
+        ? translations[currentLang].confirm_cancel_instant
+        : translations[currentLang].confirm_cancel_booking;
+    if (!confirm(confirmMsg)) return;
 
     const cancelBtn = document.getElementById('cancel-instant-order-btn');
     const btnTextSpan = cancelBtn ? cancelBtn.querySelector('span') : null;
     if (cancelBtn) cancelBtn.disabled = true;
     if (btnTextSpan) btnTextSpan.textContent = translations[currentLang].btn_cancelling_order;
+
+    if (!isInstantOrder) {
+        const bkRes = await cancelBookingOrderOnServer(bookingId, phone);
+        if (bkRes.ok) {
+            currentOrderStatus = 'cancelled';
+            syncInstantButtonsAndStatus();
+            showStatusToast(translations[currentLang].cancel_success_toast);
+            return;
+        }
+        if (cancelBtn) {
+            cancelBtn.disabled = false;
+            if (btnTextSpan) btnTextSpan.textContent = translations[currentLang].btn_cancel_order;
+        }
+        alert(bkRes.error);
+        return;
+    }
 
     try {
         const res = await fetch('/.netlify/functions/passenger-order', {
@@ -1075,6 +1128,8 @@ async function cancelInstantOrder() {
         alert(currentLang === 'en' ? 'Network error. Please try again.' : '網絡錯誤，請重試。');
     }
 }
+
+window.cancelInstantOrder = cancelOrderAction;
 
 function toggleLanguage() {
     currentLang = currentLang === 'zh' ? 'en' : 'zh';
