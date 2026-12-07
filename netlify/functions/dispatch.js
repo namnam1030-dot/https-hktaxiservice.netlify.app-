@@ -1248,20 +1248,33 @@ exports.handler = async function (event) {
     const cancelledBadge = calcBucketBadge('cancelled', rowsForTabBadges, lastSeenMap.cancelled || '', false);
     const bookingsBadge = buildBookingsBadge(bookingsForProfile, isAdmin, lastSeenMap);
 
-    const weeklySeenMs = lastSeenMap.weekly_data ? Date.parse(lastSeenMap.weekly_data) : 0;
-    const weeklyHasNewBadge =
-      cancelledBadge.hasNewBadge &&
-      (!weeklySeenMs ||
-        Number.isNaN(weeklySeenMs) ||
-        !cancelledBadge.latestEventAtIso ||
-        Date.parse(cancelledBadge.latestEventAtIso) > weeklySeenMs);
+    const weeklySeenIso = lastSeenMap.weekly_data || '';
+    const weeklySeenMs = weeklySeenIso ? Date.parse(weeklySeenIso) : 0;
+    const hasWeeklySeen = !Number.isNaN(weeklySeenMs) && weeklySeenMs > 0;
+
+    const weeklySourceRows = (Array.isArray(rowsForTabBadges) ? rowsForTabBadges : []).filter((r) => {
+      const b = normalizeOrderStatusBucket(r.status);
+      return b === 'completed' || b === 'cancelled';
+    });
+
+    let weeklyLatestMs = 0;
+    let weeklyUnreadCount = 0;
+
+    for (const r of weeklySourceRows) {
+      const b = normalizeOrderStatusBucket(r.status);
+      const ms = getOrderEventTimeMs(r, b);
+      if (ms > weeklyLatestMs) weeklyLatestMs = ms;
+      if (hasWeeklySeen && ms > weeklySeenMs) {
+        weeklyUnreadCount += 1;
+      }
+    }
 
     const weeklyDataBadge = {
       key: 'weekly_data',
-      hasNewBadge: weeklyHasNewBadge,
-      newCount: weeklyHasNewBadge ? cancelledBadge.newCount : 0,
-      badgeText: weeklyHasNewBadge ? cancelledBadge.badgeText : '',
-      latestEventAtIso: cancelledBadge.latestEventAtIso
+      hasNewBadge: weeklyUnreadCount > 0,
+      newCount: weeklyUnreadCount,
+      badgeText: weeklyUnreadCount > 0 ? (weeklyUnreadCount > 99 ? '99+' : String(weeklyUnreadCount)) : '',
+      latestEventAtIso: weeklyLatestMs > 0 ? new Date(weeklyLatestMs).toISOString() : null
     };
 
     return {
