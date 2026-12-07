@@ -414,7 +414,6 @@ function filterBookingsForProfile(bookings, profile) {
   return list.filter((bk) => {
     if (!bk) return false;
     const status = String(bk.dispatchStatus || '').trim().toLowerCase();
-    // 新的待接預約單只有管理員睇到
     if (!status || status === 'pending' || status === 'open' || status === 'released') {
       return false;
     }
@@ -481,6 +480,34 @@ async function findCalendarBookingEvent({ eventId, bookingId }) {
   }
 
   return null;
+}
+
+async function deleteCalendarEventSafe({ eventId, bookingId } = {}) {
+  if (!googleApi || !process.env.GOOGLE_SERVICE_ACCOUNT || !process.env.GOOGLE_CALENDAR_ID) {
+    return false;
+  }
+  try {
+    const calendar = getCalendarClientSafe();
+    const targetEvent = await findCalendarBookingEvent({ eventId, bookingId });
+    if (!targetEvent || !targetEvent.id) return false;
+
+    try {
+      await calendar.events.delete({
+        calendarId: process.env.GOOGLE_CALENDAR_ID,
+        eventId: targetEvent.id
+      });
+      return true;
+    } catch (delErr) {
+      if (delErr && (delErr.code === 404 || delErr.code === 410 || delErr.status === 404 || delErr.status === 410)) {
+        return true;
+      }
+      console.warn('[Calendar Delete] 刪除事件失敗：', delErr?.message || delErr);
+      return false;
+    }
+  } catch (e) {
+    console.warn('[Calendar Delete] 查詢或刪除事件出錯：', e?.message || e);
+    return false;
+  }
 }
 
 async function getSingleCalendarBooking({ eventId, bookingId }) {
@@ -571,33 +598,77 @@ function parseDiscordWebhook(url) {
   return m ? { id: m[1], token: m[2] } : null;
 }
 
-async function cleanupInstantGroupMessagesOnAdminCancel(row) {
-  if (process.env.SKIP_EXTERNAL_NOTIFY === 'true' || !row) return;
+async function cleanupExternalMessagesOnCancel(meta = {}) {
+  if (process.env.SKIP_EXTERNAL_NOTIFY === 'true' || !meta) return;
+
   const tgToken = process.env.TELEGRAM_BOT_TOKEN;
-  const tgChatId = process.env.TELEGRAM_CHAT_ID_INSTANT;
-  const dcWebhook = process.env.DISCORD_WEBHOOK_INSTANT;
+  const tgChatId =
+    meta.telegram_chat_id ||
+    meta.tg_chat_id ||
+    meta.telegramChatId ||
+    meta.tgChatId ||
+    process.env.TELEGRAM_CHAT_ID_INSTANT;
+  const tgMsgId =
+    meta.telegram_message_id ||
+    meta.tg_message_id ||
+    meta.telegramMessageId ||
+    meta.tgMessageId ||
+    '';
+
+  const dcBotToken = process.env.DISCORD_BOT_TOKEN;
+  const dcChannelId =
+    meta.discord_channel_id ||
+    meta.dc_channel_id ||
+    meta.discordChannelId ||
+    meta.dcChannelId ||
+    '';
+  const dcMsgId =
+    meta.discord_message_id ||
+    meta.dc_message_id ||
+    meta.discordMessageId ||
+    meta.dcMessageId ||
+    '';
+  const dcWebhook = process.env.DISCORD_WEBHOOK_INSTANT || '';
 
   const tasks = [];
-  if (row.telegram_message_id && tgToken && tgChatId) {
-    tasks.push(
-      fetch(`https://api.telegram.org/bot${tgToken}/deleteMessage`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: tgChatId,
-          message_id: parseInt(String(row.telegram_message_id), 10)
-        })
-      }).catch(() => {})
-    );
+
+  if (tgMsgId && tgToken && tgChatId) {
+    const parsedId = parseInt(String(tgMsgId).trim(), 10);
+    if (Number.isFinite(parsedId)) {
+      tasks.push(
+        fetch(`https://api.telegram.org/bot${tgToken}/deleteMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: String(tgChatId),
+            message_id: parsedId
+          })
+        }).catch(() => {})
+      );
+    }
   }
-  const wh = parseDiscordWebhook(dcWebhook);
-  if (row.discord_message_id && wh) {
-    tasks.push(
-      fetch(`https://discord.com/api/webhooks/${wh.id}/${wh.token}/messages/${encodeURIComponent(String(row.discord_message_id))}`, {
-        method: 'DELETE'
-      }).catch(() => {})
-    );
+
+  if (dcMsgId) {
+    const cleanDcMsgId = String(dcMsgId).trim();
+    if (dcBotToken && dcChannelId) {
+      tasks.push(
+        fetch(`https://discord.com/api/v10/channels/${encodeURIComponent(String(dcChannelId).trim())}/messages/${encodeURIComponent(cleanDcMsgId)}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bot ${dcBotToken}` }
+        }).catch(() => {})
+      );
+    } else {
+      const wh = parseDiscordWebhook(dcWebhook);
+      if (wh) {
+        tasks.push(
+          fetch(`https://discord.com/api/webhooks/${wh.id}/${wh.token}/messages/${encodeURIComponent(cleanDcMsgId)}`, {
+            method: 'DELETE'
+          }).catch(() => {})
+        );
+      }
+    }
   }
+
   if (tasks.length > 0) {
     await Promise.allSettled(tasks);
   }
@@ -1865,7 +1936,7 @@ exports.handler = async function (event) {
       }
 
       if (action === 'customer_cancel') {
-        const cleanBookingId = String(body.bookingId || '').trim();
+        const cleanBookingId = String(body.bookingId || '').trim().replace(/^#/, '');
         if (!cleanBookingId) {
           return {
             statusCode: 400,
@@ -1900,9 +1971,14 @@ exports.handler = async function (event) {
           };
         }
 
-        if (existingRow) {
-          await cleanupInstantGroupMessagesOnAdminCancel(existingRow);
-        }
+        const targetMeta = existingRow || body;
+        await Promise.allSettled([
+          cleanupExternalMessagesOnCancel(targetMeta),
+          deleteCalendarEventSafe({
+            eventId: existingRow?.calendar_event_id || existingRow?.google_event_id || body.eventId,
+            bookingId: cleanBookingId
+          })
+        ]);
 
         const resultRow = {
           ...updated[0],
@@ -1946,6 +2022,39 @@ exports.handler = async function (event) {
           statusCode: 200,
           headers,
           body: JSON.stringify({ success: true, bookings })
+        };
+      }
+
+      if (action === 'cancel_booking') {
+        const cleanBookingId = String(bookingId || '').trim().replace(/^#/, '');
+        const cleanEventId = String(body.eventId || '').trim();
+        if (!cleanBookingId && !cleanEventId) {
+          return {
+            statusCode: 400,
+            headers,
+            body: JSON.stringify({ success: false, error: '缺少預約編號或日曆事件 ID' })
+          };
+        }
+
+        let targetEv = null;
+        try {
+          targetEv = await findCalendarBookingEvent({ eventId: cleanEventId, bookingId: cleanBookingId });
+        } catch {}
+
+        const priv = (targetEv && targetEv.extendedProperties && targetEv.extendedProperties.private) || {};
+        await Promise.allSettled([
+          cleanupExternalMessagesOnCancel({ ...priv, ...body }),
+          deleteCalendarEventSafe({ eventId: targetEv?.id || cleanEventId, bookingId: cleanBookingId })
+        ]);
+
+        return {
+          statusCode: 200,
+          headers,
+          body: JSON.stringify({
+            success: true,
+            deleted: true,
+            bookingId: cleanBookingId || String(priv.bookingId || '').trim()
+          })
         };
       }
 
@@ -2138,8 +2247,9 @@ exports.handler = async function (event) {
       }
 
       if (action === 'cancel') {
+        const cleanBookingId = String(bookingId).trim().replace(/^#/, '');
         const existingRows = await sbRequest(
-          `instant_orders?booking_id=eq.${encodeURIComponent(bookingId)}&limit=1`
+          `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&limit=1`
         ).catch(() => []);
         const existingRow = Array.isArray(existingRows) ? existingRows[0] : null;
 
@@ -2150,7 +2260,7 @@ exports.handler = async function (event) {
           '同事';
 
         const updated = await patchOrderSafe(
-          `booking_id=eq.${encodeURIComponent(bookingId)}`,
+          `booking_id=eq.${encodeURIComponent(cleanBookingId)}`,
           {
             status: 'cancelled',
             cancelled_at: nowIso,
@@ -2169,9 +2279,14 @@ exports.handler = async function (event) {
           };
         }
 
-        if (existingRow) {
-          await cleanupInstantGroupMessagesOnAdminCancel(existingRow);
-        }
+        const targetMeta = existingRow || body;
+        await Promise.allSettled([
+          cleanupExternalMessagesOnCancel(targetMeta),
+          deleteCalendarEventSafe({
+            eventId: existingRow?.calendar_event_id || existingRow?.google_event_id || body.eventId,
+            bookingId: cleanBookingId
+          })
+        ]);
 
         const resultRow = {
           ...updated[0],
