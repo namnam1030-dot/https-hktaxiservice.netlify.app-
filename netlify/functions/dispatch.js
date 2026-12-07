@@ -414,8 +414,7 @@ function filterBookingsForProfile(bookings, profile) {
   return list.filter((bk) => {
     if (!bk) return false;
     const status = String(bk.dispatchStatus || '').trim().toLowerCase();
-    // 新的待接預約單只有管理員睇到
-    if (!status || status === 'pending' || status === 'open' || status === 'released') {
+    if (status === 'pending' || status === 'open' || status === 'released') {
       return false;
     }
 
@@ -1129,7 +1128,13 @@ exports.handler = async function (event) {
 
   function formatOrderForRole(row, role) {
     if (!row) return null;
-    const isAdmin = role === 'admin';
+    const isAdmin = String(role || '').toLowerCase() === 'admin';
+    const statusBucket = normalizeOrderStatusBucket(row.status);
+    const normalizedStatus =
+      statusBucket === 'cancelled'
+        ? 'cancelled'
+        : (String(row.status || 'open').trim().toLowerCase() || 'open');
+
     const claimedBy = row.claimed_by_profile_id
       ? {
           id: row.claimed_by_profile_id,
@@ -1143,7 +1148,6 @@ exports.handler = async function (event) {
     const completedAtDisplay = row.completed_at ? formatTimeHK(row.completed_at) : null;
     const cancelledAtDisplay = row.cancelled_at ? formatTimeHK(row.cancelled_at) : null;
     const cancelledByLabel = resolveCancelledByFromRow(row);
-    const statusBucket = normalizeOrderStatusBucket(row.status);
     const eventMs = getOrderEventTimeMs(row, statusBucket);
 
     const fareMode = resolveFareModeFromRow(row);
@@ -1158,7 +1162,7 @@ exports.handler = async function (event) {
     return {
       id: row.id,
       bookingId: row.booking_id,
-      status: row.status,
+      status: normalizedStatus,
       statusBucket,
       eventAtIso: eventMs > 0 ? new Date(eventMs).toISOString() : null,
       createdAt: formatTimeHK(row.created_at) || '剛剛',
@@ -1177,14 +1181,14 @@ exports.handler = async function (event) {
       luggages: row.luggages || '-',
       remarks: row.remarks || '',
       customerName: row.customer_name || '客人',
-      customerPhone: isAdmin || row.status !== 'open' ? row.customer_phone : null,
+      customerPhone: isAdmin || normalizedStatus !== 'open' ? row.customer_phone : null,
       claimedBy,
       claimedAt: claimedAtDisplay,
       claimedAtIso: row.claimed_at || null,
       assignedByAdmin: Boolean(row.assigned_by_admin),
       completedAt: completedAtDisplay,
       completedAtIso: row.completed_at || null,
-      completedBy: row.status === 'completed' ? (claimedBy?.name || '系統') : null,
+      completedBy: normalizedStatus === 'completed' ? (claimedBy?.name || '系統') : null,
       cancelledAt: cancelledAtDisplay,
       cancelledAtIso: row.cancelled_at || null,
       cancelledBy: cancelledByLabel,
@@ -1257,7 +1261,7 @@ exports.handler = async function (event) {
       let filteredRows = list;
       if (!isAdmin) {
         filteredRows = list.filter((r) => {
-          if (r.status === 'open') return true;
+          if (normalizeOrderStatusBucket(r.status) === 'open') return true;
           return r.claimed_by_profile_id === profile.id;
         });
       }
