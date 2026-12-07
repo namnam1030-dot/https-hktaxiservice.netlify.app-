@@ -213,22 +213,31 @@ function formatCalendarBookingEvent(ev) {
   const dropoff = priv.dropoff || '';
   const summaryTitle = String(ev.summary || '').trim();
 
-  const desc = String(ev.description || '');
-  const descAssignMatch = desc.match(/\[(?:已指派司機|已指派)：\s*([^\]·\n]+)(?:·\s*([^\]]+))?\]/);
+  let dispatchStatus = String(priv.dispatchStatus || '').trim().toLowerCase();
+  const isReleasedPending = dispatchStatus === 'pending';
 
-  const assignedDriverName = String(
-    priv.assignedDriverName ||
-    (descAssignMatch && descAssignMatch[1] ? descAssignMatch[1].trim() : '') ||
-    ''
-  ).trim();
-  const assignedDriverPhone = String(priv.assignedDriverPhone || '').trim();
-  const assignedDriverPlate = String(
-    priv.assignedDriverPlate ||
-    (descAssignMatch && descAssignMatch[2] ? descAssignMatch[2].trim() : '') ||
-    ''
-  ).trim();
-  const assignedDriverLoginCode = String(priv.assignedDriverLoginCode || '').trim();
-  const assignedDriverId = String(priv.assignedDriverId || '').trim();
+  const desc = String(ev.description || '');
+  const descAssignMatch = isReleasedPending
+    ? null
+    : desc.match(/\[(?:已指派司機|已指派)：\s*([^\]·\n]+)(?:·\s*([^\]]+))?\]/);
+
+  const assignedDriverName = isReleasedPending
+    ? ''
+    : String(
+        priv.assignedDriverName ||
+        (descAssignMatch && descAssignMatch[1] ? descAssignMatch[1].trim() : '') ||
+        ''
+      ).trim();
+  const assignedDriverPhone = isReleasedPending ? '' : String(priv.assignedDriverPhone || '').trim();
+  const assignedDriverPlate = isReleasedPending
+    ? ''
+    : String(
+        priv.assignedDriverPlate ||
+        (descAssignMatch && descAssignMatch[2] ? descAssignMatch[2].trim() : '') ||
+        ''
+      ).trim();
+  const assignedDriverLoginCode = isReleasedPending ? '' : String(priv.assignedDriverLoginCode || '').trim();
+  const assignedDriverId = isReleasedPending ? '' : String(priv.assignedDriverId || '').trim();
 
   const claimedBy = assignedDriverName
     ? {
@@ -240,16 +249,17 @@ function formatCalendarBookingEvent(ev) {
       }
     : null;
 
-  const contactedAtIso = priv.contactedAt || priv.completedAt || '';
+  const contactedAtIso = isReleasedPending ? '' : (priv.contactedAt || priv.completedAt || '');
   const contactedAtDisplay = contactedAtIso ? formatTimeHK(contactedAtIso) : '';
-  const contactedByName = String(priv.contactedByName || '').trim();
+  const contactedByName = isReleasedPending ? '' : String(priv.contactedByName || '').trim();
 
-  let dispatchStatus = String(priv.dispatchStatus || '').trim();
   if (!dispatchStatus) {
     if (contactedAtIso || contactedByName) dispatchStatus = 'contacted';
     else if (assignedDriverName) dispatchStatus = 'assigned';
     else dispatchStatus = 'pending';
   }
+
+  const createdAtIso = priv.createdAt || priv.bookedAt || ev.created || startRaw || '';
 
   return {
     id: ev.id,
@@ -261,6 +271,8 @@ function formatCalendarBookingEvent(ev) {
     time: timeStr,
     startDisplay: startDisplay || `${dateStr} ${timeStr}`.trim(),
     startIso: startRaw,
+    createdAtIso,
+    createdAt: createdAtIso ? formatTimeHK(createdAtIso) : '',
     pickup,
     dropoff,
     stopovers: priv.stopovers || '',
@@ -279,7 +291,7 @@ function formatCalendarBookingEvent(ev) {
     assignedDriverName,
     assignedDriverPhone,
     assignedDriverPlate,
-    contacted: Boolean(contactedAtIso || contactedByName || dispatchStatus === 'contacted' || dispatchStatus === 'completed'),
+    contacted: Boolean(!isReleasedPending && (contactedAtIso || contactedByName || dispatchStatus === 'contacted' || dispatchStatus === 'completed')),
     contactedAt: contactedAtDisplay,
     contactedAtIso,
     contactedByName,
@@ -315,7 +327,12 @@ async function listCalendarBookings({ daysAhead = 7 } = {}) {
         String(ev.summary || '').startsWith('🚕')
       );
     })
-    .map(formatCalendarBookingEvent);
+    .map(formatCalendarBookingEvent)
+    .sort((a, b) => {
+      const aMs = Date.parse(a.createdAtIso || a.startIso || '') || 0;
+      const bMs = Date.parse(b.createdAtIso || b.startIso || '') || 0;
+      return bMs - aMs;
+    });
 }
 
 async function findCalendarBookingEvent({ eventId, bookingId }) {
@@ -402,7 +419,9 @@ async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {} })
     const noteLine = `[已指派：${patch.assignedDriverName}${patch.assignedDriverPlate ? ' · ' + patch.assignedDriverPlate : ''}]`;
     nextDescription = nextDescription.replace(/\n?\[(?:已指派司機|已指派)：[^\]]*\]/g, '') + `\n${noteLine}`;
   } else if (patch.dispatchStatus === 'pending') {
-    nextDescription = nextDescription.replace(/\n?\[(?:已指派司機|已指派)：[^\]]*\]/g, '');
+    nextDescription = nextDescription
+      .replace(/\n?\[(?:已指派司機|已指派)：[^\]]*\]/g, '')
+      .replace(/\n?\[(?:已聯絡|預約已完成)[^\]]*\]/g, '');
   } else if (patch.dispatchStatus === 'contacted' || patch.dispatchStatus === 'completed') {
     const timeLabel = formatTimeHK(patch.contactedAt || new Date().toISOString()) || '';
     const actorLabel = patch.contactedByName || existingPriv.contactedByName || '同事';
@@ -1089,6 +1108,7 @@ exports.handler = async function (event) {
           const driverName = String(profile.display_name || '').trim();
           const driverCode = String(profile.login_code || '').trim().toLowerCase();
           bookings = allBookings.filter((b) => {
+            if (!b.assignedDriverName) return true;
             const sameId = b.assignedDriverId && String(b.assignedDriverId) === String(profile.id);
             const sameCode = b.assignedDriverLoginCode && String(b.assignedDriverLoginCode).toLowerCase() === driverCode;
             const samePhone = driverPhoneDigits && normalizeDigits(b.assignedDriverPhone) === driverPhoneDigits;
@@ -1823,7 +1843,9 @@ exports.handler = async function (event) {
             assignedDriverLoginCode: '',
             assignedDriverName: '',
             assignedDriverPhone: '',
-            assignedDriverPlate: ''
+            assignedDriverPlate: '',
+            contactedAt: '',
+            contactedByName: ''
           };
         } else if (subAction === 'contacted' || subAction === 'complete') {
           patch = {
