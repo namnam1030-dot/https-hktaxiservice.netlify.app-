@@ -24,6 +24,63 @@ function getCalendarClient() {
   return google.calendar({ version: 'v3', auth });
 }
 
+function parseDiscordWebhook(url) {
+  if (!url) return null;
+  const m = String(url).match(/\/webhooks\/(\d+)\/([^\/?#]+)/);
+  return m ? { id: m[1], token: m[2] } : null;
+}
+
+async function deleteExternalBookingMessages(ext) {
+  const tgToken = process.env.TELEGRAM_BOT_TOKEN;
+  const tgChatId = ext.telegramChatId || ext.tgChatId || process.env.TELEGRAM_CHAT_ID_INSTANT;
+  const tgMsgId = ext.telegramMessageId || ext.tgMessageId || '';
+
+  const dcBotToken = process.env.DISCORD_BOT_TOKEN;
+  const dcChannelId = ext.discordChannelId || ext.dcChannelId || '';
+  const dcMsgId = ext.discordMessageId || ext.dcMessageId || '';
+  const dcWebhook = process.env.DISCORD_WEBHOOK_INSTANT || '';
+
+  const tasks = [];
+
+  if (tgToken && tgChatId && tgMsgId) {
+    const parsedId = parseInt(String(tgMsgId).trim(), 10);
+    if (Number.isFinite(parsedId)) {
+      tasks.push(
+        fetch(`https://api.telegram.org/bot${tgToken}/deleteMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ chat_id: String(tgChatId), message_id: parsedId })
+        }).catch(function (e) { console.warn('[Lookup Cancel] 刪 TG 失敗：', e?.message || e); })
+      );
+    }
+  }
+
+  if (dcMsgId) {
+    const cleanDcMsgId = String(dcMsgId).trim();
+    if (dcBotToken && dcChannelId) {
+      tasks.push(
+        fetch(`https://discord.com/api/v10/channels/${encodeURIComponent(String(dcChannelId).trim())}/messages/${encodeURIComponent(cleanDcMsgId)}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bot ${dcBotToken}` }
+        }).catch(function (e) { console.warn('[Lookup Cancel] 刪 DC Bot 訊息失敗：', e?.message || e); })
+      );
+    } else if (dcWebhook) {
+      const wh = parseDiscordWebhook(dcWebhook);
+      if (wh) {
+        tasks.push(
+          fetch(`https://discord.com/api/webhooks/${wh.id}/${wh.token}/messages/${encodeURIComponent(cleanDcMsgId)}`, {
+            method: 'DELETE'
+          }).catch(function (e) { console.warn('[Lookup Cancel] 刪 DC Webhook 訊息失敗：', e?.message || e); })
+        );
+      }
+    }
+  }
+
+  if (tasks.length > 0) {
+    await Promise.allSettled(tasks);
+  }
+}
+
 function extractPhoneFromDescription(description) {
   if (!description) return '';
   const m = description.match(/📞\s*電話[：:]\s*([+\d\s\-()]+)/);
@@ -171,48 +228,28 @@ exports.handler = async (event) => {
       console.log('[Lookup] 內部訪問，跳過電話驗證');
     }
 
-    // ===== 取消預約單 =====
+    // ===== 取消預約單（一併刪除日曆事件、TG 及 DC 訊息）=====
     if (action === 'cancel') {
-      const currentStatus = String(ext.status || ext.dispatchStatus || '').trim().toLowerCase();
-      if (currentStatus === 'cancelled' || currentStatus === 'canceled') {
-        return ok({
-          success: true,
-          alreadyCancelled: true,
-          bookingId: inputBookingId,
-          message: '此預約訂單已經取消'
+      await deleteExternalBookingMessages(ext);
+
+      try {
+        await calendar.events.delete({
+          calendarId: process.env.GOOGLE_CALENDAR_ID,
+          eventId: ev.id
         });
+      } catch (delErr) {
+        if (!(delErr && (delErr.code === 404 || delErr.code === 410 || delErr.status === 404 || delErr.status === 410))) {
+          throw delErr;
+        }
       }
 
-      const nextSummary = String(ev.summary || '').startsWith('❌ 【已取消】')
-        ? String(ev.summary || '')
-        : '❌ 【已取消】 ' + String(ev.summary || '');
-
-      const cancelNote = '\n❌ 客人已自行取消訂單（' + new Date().toLocaleString('zh-HK', { timeZone: 'Asia/Hong_Kong', hour12: false }) + '）';
-      const nextDescription = String(ev.description || '').includes('客人已自行取消訂單')
-        ? String(ev.description || '')
-        : String(ev.description || '') + cancelNote;
-
-      await calendar.events.patch({
-        calendarId: process.env.GOOGLE_CALENDAR_ID,
-        eventId: ev.id,
-        requestBody: {
-          summary: nextSummary,
-          description: nextDescription,
-          extendedProperties: {
-            private: Object.assign({}, ext, {
-              status: 'cancelled',
-              dispatchStatus: 'cancelled'
-            })
-          }
-        }
-      });
-
-      console.log('[Lookup] 已標記預約單為已取消:', inputBookingId);
+      console.log('[Lookup] 已刪除預約單日曆事件及外部訊息:', inputBookingId);
       return ok({
         success: true,
+        deleted: true,
         bookingId: inputBookingId,
         status: 'cancelled',
-        message: '已成功取消預約訂單'
+        message: '已成功取消並刪除預約訂單及相關訊息'
       });
     }
 
