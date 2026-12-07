@@ -213,11 +213,22 @@ function formatCalendarBookingEvent(ev) {
   const dropoff = priv.dropoff || '';
   const summaryTitle = String(ev.summary || '').trim();
 
-  const assignedDriverName = priv.assignedDriverName || '';
-  const assignedDriverPhone = priv.assignedDriverPhone || '';
-  const assignedDriverPlate = priv.assignedDriverPlate || '';
-  const assignedDriverLoginCode = priv.assignedDriverLoginCode || '';
-  const assignedDriverId = priv.assignedDriverId || '';
+  const desc = String(ev.description || '');
+  const descAssignMatch = desc.match(/\[(?:已指派司機|已指派)：\s*([^\]·\n]+)(?:·\s*([^\]]+))?\]/);
+
+  const assignedDriverName = String(
+    priv.assignedDriverName ||
+    (descAssignMatch && descAssignMatch[1] ? descAssignMatch[1].trim() : '') ||
+    ''
+  ).trim();
+  const assignedDriverPhone = String(priv.assignedDriverPhone || '').trim();
+  const assignedDriverPlate = String(
+    priv.assignedDriverPlate ||
+    (descAssignMatch && descAssignMatch[2] ? descAssignMatch[2].trim() : '') ||
+    ''
+  ).trim();
+  const assignedDriverLoginCode = String(priv.assignedDriverLoginCode || '').trim();
+  const assignedDriverId = String(priv.assignedDriverId || '').trim();
 
   const claimedBy = assignedDriverName
     ? {
@@ -231,7 +242,14 @@ function formatCalendarBookingEvent(ev) {
 
   const contactedAtIso = priv.contactedAt || priv.completedAt || '';
   const contactedAtDisplay = contactedAtIso ? formatTimeHK(contactedAtIso) : '';
-  const contactedByName = priv.contactedByName || '';
+  const contactedByName = String(priv.contactedByName || '').trim();
+
+  let dispatchStatus = String(priv.dispatchStatus || '').trim();
+  if (!dispatchStatus) {
+    if (contactedAtIso || contactedByName) dispatchStatus = 'contacted';
+    else if (assignedDriverName) dispatchStatus = 'assigned';
+    else dispatchStatus = 'pending';
+  }
 
   return {
     id: ev.id,
@@ -254,14 +272,14 @@ function formatCalendarBookingEvent(ev) {
     phone: priv.phone || '',
     remarks: priv.remarks || '',
     description: ev.description || '',
-    dispatchStatus: priv.dispatchStatus || 'pending',
+    dispatchStatus,
     claimedBy,
     assignedDriverId,
     assignedDriverLoginCode,
     assignedDriverName,
     assignedDriverPhone,
     assignedDriverPlate,
-    contacted: Boolean(contactedAtIso || contactedByName || priv.dispatchStatus === 'contacted' || priv.dispatchStatus === 'completed'),
+    contacted: Boolean(contactedAtIso || contactedByName || dispatchStatus === 'contacted' || dispatchStatus === 'completed'),
     contactedAt: contactedAtDisplay,
     contactedAtIso,
     contactedByName,
@@ -300,25 +318,67 @@ async function listCalendarBookings({ daysAhead = 7 } = {}) {
     .map(formatCalendarBookingEvent);
 }
 
-async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {} }) {
+async function findCalendarBookingEvent({ eventId, bookingId }) {
   const calendar = getCalendarClientSafe();
-  let targetEvent = null;
+  const cleanEventId = String(eventId || '').trim();
+  const cleanBookingId = String(bookingId || '').replace(/^#/, '').trim();
 
-  if (eventId) {
-    const getRes = await calendar.events.get({
-      calendarId: process.env.GOOGLE_CALENDAR_ID,
-      eventId: String(eventId)
-    });
-    targetEvent = getRes.data || null;
-  } else if (bookingId) {
-    const cleanId = String(bookingId).replace(/^#/, '').trim();
+  if (cleanEventId) {
+    try {
+      const getRes = await calendar.events.get({
+        calendarId: process.env.GOOGLE_CALENDAR_ID,
+        eventId: cleanEventId
+      });
+      if (getRes.data && getRes.data.status !== 'cancelled') {
+        return getRes.data;
+      }
+    } catch {
+      // 如果傳入嘅其實係 bookingId 而不是 calendar event.id，繼續用 bookingId 搜尋
+    }
+  }
+
+  const targetId = cleanBookingId || cleanEventId;
+  if (targetId) {
     const listRes = await calendar.events.list({
       calendarId: process.env.GOOGLE_CALENDAR_ID,
-      privateExtendedProperty: [`bookingId=${cleanId}`],
-      maxResults: 1
+      privateExtendedProperty: [`bookingId=${targetId}`],
+      maxResults: 5
     });
-    targetEvent = Array.isArray(listRes.data?.items) && listRes.data.items[0] ? listRes.data.items[0] : null;
+    const matched = (Array.isArray(listRes.data?.items) ? listRes.data.items : []).find(
+      (ev) => ev && ev.status !== 'cancelled'
+    );
+    if (matched) return matched;
+
+    const searchRes = await calendar.events.list({
+      calendarId: process.env.GOOGLE_CALENDAR_ID,
+      q: targetId,
+      singleEvents: true,
+      maxResults: 15
+    });
+    const fallbackMatched = (Array.isArray(searchRes.data?.items) ? searchRes.data.items : []).find((ev) => {
+      if (!ev || ev.status === 'cancelled') return false;
+      const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
+      return (
+        String(priv.bookingId || '').replace(/^#/, '').trim() === targetId ||
+        String(ev.description || '').includes(targetId) ||
+        String(ev.summary || '').includes(targetId)
+      );
+    });
+    if (fallbackMatched) return fallbackMatched;
   }
+
+  return null;
+}
+
+async function getSingleCalendarBooking({ eventId, bookingId }) {
+  const targetEvent = await findCalendarBookingEvent({ eventId, bookingId });
+  if (!targetEvent) return null;
+  return formatCalendarBookingEvent(targetEvent);
+}
+
+async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {} }) {
+  const calendar = getCalendarClientSafe();
+  const targetEvent = await findCalendarBookingEvent({ eventId, bookingId });
 
   if (!targetEvent || !targetEvent.id) {
     throw new Error('搵唔到對應嘅 Google Calendar 預約行程');
@@ -943,6 +1003,27 @@ exports.handler = async function (event) {
     if (event.httpMethod === 'GET') {
       const params = event.queryStringParameters || {};
       const userId = String(params.userId || '').trim();
+      const publicBookingId = String(params.bookingId || '').trim();
+      const publicEventId = String(params.eventId || '').trim();
+
+      if (!userId && (publicBookingId || publicEventId)) {
+        const booking = await getSingleCalendarBooking({
+          eventId: publicEventId,
+          bookingId: publicBookingId
+        });
+        if (!booking) {
+          return {
+            statusCode: 404,
+            headers,
+            body: JSON.stringify({ success: false, error: '搵唔到該預約單' })
+          };
+        }
+        return {
+          statusCode: 200,
+          headers,
+          body: JSON.stringify({ success: true, booking })
+        };
+      }
 
       if (!userId || !isUuid(userId)) {
         return {
@@ -1036,6 +1117,37 @@ exports.handler = async function (event) {
     if (event.httpMethod === 'POST') {
       const body = JSON.parse(event.body || '{}');
       const action = body.action;
+
+      if (action === 'public_booking_status') {
+        const cleanBookingId = String(body.bookingId || '').trim().replace(/^#/, '');
+        const cleanEventId = String(body.eventId || '').trim();
+        if (!cleanBookingId && !cleanEventId) {
+          return {
+            statusCode: 400,
+            headers,
+            body: JSON.stringify({ success: false, error: '缺少預約編號' })
+          };
+        }
+
+        const booking = await getSingleCalendarBooking({
+          eventId: cleanEventId,
+          bookingId: cleanBookingId
+        });
+
+        if (!booking) {
+          return {
+            statusCode: 404,
+            headers,
+            body: JSON.stringify({ success: false, error: '搵唔到該預約單' })
+          };
+        }
+
+        return {
+          statusCode: 200,
+          headers,
+          body: JSON.stringify({ success: true, booking })
+        };
+      }
 
       if (action === 'save_push_subscription') {
         return await handleSavePushSubscription(body);
@@ -1635,7 +1747,6 @@ exports.handler = async function (event) {
         };
       }
 
-      // 預約單操作（接單／派單／改派／釋放／已聯絡／取消）
       const { adminId, bookingId, targetDriverLoginCode } = body;
       if (!adminId) {
         return {
