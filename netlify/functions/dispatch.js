@@ -280,6 +280,9 @@ function formatCalendarBookingEvent(ev) {
   }
 
   const createdAtIso = priv.createdAt || priv.bookedAt || ev.created || startRaw || '';
+  const assignedAtIso = isReleasedPending
+    ? ''
+    : String(priv.assignedAt || (assignedDriverName ? (priv.updatedAt || ev.updated || createdAtIso || '') : '')).trim();
 
   return {
     id: ev.id,
@@ -293,6 +296,8 @@ function formatCalendarBookingEvent(ev) {
     startIso: startRaw,
     createdAtIso,
     createdAt: createdAtIso ? formatTimeHK(createdAtIso) : '',
+    assignedAtIso,
+    assignedAt: assignedAtIso ? formatTimeHK(assignedAtIso) : '',
     pickup,
     dropoff,
     stopovers: priv.stopovers || '',
@@ -305,6 +310,7 @@ function formatCalendarBookingEvent(ev) {
     remarks: priv.remarks || '',
     description: ev.description || '',
     dispatchStatus,
+    isAssignedToDriver: Boolean(!isReleasedPending && (assignedDriverName || assignedDriverId || assignedDriverLoginCode)),
     claimedBy,
     assignedDriverId,
     assignedDriverLoginCode,
@@ -394,6 +400,37 @@ async function listCalendarBookings({ daysAhead = 7 } = {}) {
     });
 }
 
+function filterBookingsForProfile(bookings, profile) {
+  const list = Array.isArray(bookings) ? bookings : [];
+  if (!profile) return [];
+  if (String(profile.role || '').toLowerCase() === 'admin') {
+    return list;
+  }
+
+  const profileId = String(profile.id || '').trim().toLowerCase();
+  const profileCode = String(profile.login_code || '').trim().toLowerCase();
+  const profileName = String(profile.display_name || '').trim().toLowerCase();
+
+  return list.filter((bk) => {
+    if (!bk) return false;
+    const status = String(bk.dispatchStatus || '').trim().toLowerCase();
+    // 新的待接預約單只有管理員睇到
+    if (!status || status === 'pending' || status === 'open' || status === 'released') {
+      return false;
+    }
+
+    const assignedId = String(bk.assignedDriverId || bk.claimedBy?.id || '').trim().toLowerCase();
+    const assignedCode = String(bk.assignedDriverLoginCode || bk.claimedBy?.loginCode || '').trim().toLowerCase();
+    const assignedName = String(bk.assignedDriverName || bk.claimedBy?.name || '').trim().toLowerCase();
+
+    const matchedById = Boolean(profileId && assignedId && profileId === assignedId);
+    const matchedByCode = Boolean(profileCode && assignedCode && profileCode === assignedCode);
+    const matchedByName = Boolean(!assignedId && !assignedCode && profileName && assignedName && profileName === assignedName);
+
+    return matchedById || matchedByCode || matchedByName;
+  });
+}
+
 async function findCalendarBookingEvent({ eventId, bookingId }) {
   const calendar = getCalendarClientSafe();
   const cleanEventId = String(eventId || '').trim();
@@ -463,6 +500,7 @@ async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {} })
 
   const existingPriv = (targetEvent.extendedProperties && targetEvent.extendedProperties.private) || {};
   const isRelease = patch.dispatchStatus === 'pending';
+  const nowIso = new Date().toISOString();
 
   const mergedPriv = isRelease
     ? {
@@ -473,9 +511,10 @@ async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {} })
         assignedDriverName: null,
         assignedDriverPhone: null,
         assignedDriverPlate: null,
+        assignedAt: null,
         contactedAt: null,
         contactedByName: null,
-        releasedAt: new Date().toISOString()
+        releasedAt: nowIso
       }
     : {
         ...existingPriv,
@@ -485,6 +524,9 @@ async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {} })
         ...(patch.assignedDriverName !== undefined ? { assignedDriverName: String(patch.assignedDriverName) } : {}),
         ...(patch.assignedDriverPhone !== undefined ? { assignedDriverPhone: String(patch.assignedDriverPhone) } : {}),
         ...(patch.assignedDriverPlate !== undefined ? { assignedDriverPlate: String(patch.assignedDriverPlate) } : {}),
+        ...(patch.dispatchStatus === 'assigned'
+          ? { assignedAt: String(patch.assignedAt || nowIso) }
+          : {}),
         ...(patch.contactedAt !== undefined ? { contactedAt: String(patch.contactedAt) } : {}),
         ...(patch.contactedByName !== undefined ? { contactedByName: String(patch.contactedByName) } : {})
       };
@@ -499,7 +541,7 @@ async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {} })
       .replace(/\n?\[(?:已聯絡|預約已完成)[^\]]*\]/g, '')
       .trim();
   } else if (patch.dispatchStatus === 'contacted' || patch.dispatchStatus === 'completed') {
-    const timeLabel = formatTimeHK(patch.contactedAt || new Date().toISOString()) || '';
+    const timeLabel = formatTimeHK(patch.contactedAt || nowIso) || '';
     const actorLabel = patch.contactedByName || existingPriv.contactedByName || '同事';
     const contactLine = `[已聯絡：${actorLabel}${timeLabel ? ' · ' + timeLabel : ''}]`;
     nextDescription = nextDescription.replace(/\n?\[(?:已聯絡|預約已完成)[^\]]*\]/g, '') + `\n${contactLine}`;
@@ -956,6 +998,10 @@ exports.handler = async function (event) {
   }
 
   function getOrderEventTimeMs(row, bucket) {
+    if (bucket === 'open') {
+      const createdMs = row.created_at ? Date.parse(row.created_at) : NaN;
+      if (!Number.isNaN(createdMs)) return createdMs;
+    }
     if (bucket === 'cancelled') {
       const ms = row.cancelled_at ? Date.parse(row.cancelled_at) : NaN;
       if (!Number.isNaN(ms)) return ms;
@@ -968,17 +1014,53 @@ exports.handler = async function (event) {
       const ms = row.claimed_at ? Date.parse(row.claimed_at) : NaN;
       if (!Number.isNaN(ms)) return ms;
     }
-    const fallbackRaw = row.updated_at || row.created_at;
+    const fallbackRaw = row.created_at || row.updated_at;
     const fallbackMs = fallbackRaw ? Date.parse(fallbackRaw) : NaN;
     return Number.isNaN(fallbackMs) ? 0 : fallbackMs;
   }
 
-  function buildOrderBadges(rowsForTabBadges, allOpenRows, lastSeenMap = {}) {
-    const fallbackCutoffMs = Date.now() - 15 * 60 * 1000;
+  function buildBookingsBadge(bookingsForProfile, isAdmin, lastSeenMap = {}) {
+    const list = Array.isArray(bookingsForProfile) ? bookingsForProfile : [];
+    const seenIso = lastSeenMap.bookings || lastSeenMap.scheduled_bookings || '';
+    const seenMs = seenIso ? Date.parse(seenIso) : 0;
+    const hasValidSeen = !Number.isNaN(seenMs) && seenMs > 0;
 
-    function calcBucketBadge(bucketKey, sourceRows, seenIso) {
+    const targetBookings = isAdmin
+      ? list.filter((bk) => String(bk.dispatchStatus || '').trim().toLowerCase() === 'pending')
+      : list.filter((bk) => Boolean(bk && bk.isAssignedToDriver));
+
+    let latestMs = 0;
+    const unread = [];
+
+    for (const bk of targetBookings) {
+      const timeCandidate = isAdmin
+        ? (bk.createdAtIso || bk.startIso || '')
+        : (bk.assignedAtIso || bk.createdAtIso || bk.startIso || '');
+      const ms = timeCandidate ? Date.parse(timeCandidate) : 0;
+      if (ms > latestMs) latestMs = ms;
+
+      if (hasValidSeen) {
+        if (ms === 0 || ms > seenMs) {
+          unread.push(bk);
+        }
+      } else if (!isAdmin && !bk.contacted && String(bk.dispatchStatus || '').toLowerCase() !== 'completed') {
+        unread.push(bk);
+      }
+    }
+
+    return {
+      key: 'bookings',
+      hasNewBadge: unread.length > 0,
+      newCount: unread.length,
+      badgeText: unread.length > 0 ? (unread.length > 99 ? '99+' : String(unread.length)) : '',
+      latestEventAtIso: latestMs > 0 ? new Date(latestMs).toISOString() : null
+    };
+  }
+
+  function buildOrderBadges(rowsForTabBadges, allOpenRows, bookingsForProfile, isAdmin, lastSeenMap = {}) {
+    function calcBucketBadge(bucketKey, sourceRows, seenIso, includeAllWhenNoSeen = false) {
       const seenMs = seenIso ? Date.parse(seenIso) : 0;
-      const thresholdMs = !Number.isNaN(seenMs) && seenMs > 0 ? seenMs : fallbackCutoffMs;
+      const hasValidSeen = !Number.isNaN(seenMs) && seenMs > 0;
 
       const items = (Array.isArray(sourceRows) ? sourceRows : []).filter(
         (r) => normalizeOrderStatusBucket(r.status) === bucketKey
@@ -990,7 +1072,11 @@ exports.handler = async function (event) {
       for (const r of items) {
         const ms = getOrderEventTimeMs(r, bucketKey);
         if (ms > latestMs) latestMs = ms;
-        if (ms > thresholdMs) {
+        if (hasValidSeen) {
+          if (ms === 0 || ms > seenMs) {
+            unread.push({ row: r, ms });
+          }
+        } else if (includeAllWhenNoSeen) {
           unread.push({ row: r, ms });
         }
       }
@@ -1007,11 +1093,13 @@ exports.handler = async function (event) {
     const openBadge = calcBucketBadge(
       'open',
       allOpenRows,
-      lastSeenMap.open || lastSeenMap.instant_orders || ''
+      lastSeenMap.open || lastSeenMap.instant_orders || '',
+      true
     );
-    const claimedBadge = calcBucketBadge('claimed', rowsForTabBadges, lastSeenMap.claimed || '');
-    const completedBadge = calcBucketBadge('completed', rowsForTabBadges, lastSeenMap.completed || '');
-    const cancelledBadge = calcBucketBadge('cancelled', rowsForTabBadges, lastSeenMap.cancelled || '');
+    const claimedBadge = calcBucketBadge('claimed', rowsForTabBadges, lastSeenMap.claimed || '', false);
+    const completedBadge = calcBucketBadge('completed', rowsForTabBadges, lastSeenMap.completed || '', false);
+    const cancelledBadge = calcBucketBadge('cancelled', rowsForTabBadges, lastSeenMap.cancelled || '', false);
+    const bookingsBadge = buildBookingsBadge(bookingsForProfile, isAdmin, lastSeenMap);
 
     const weeklySeenMs = lastSeenMap.weekly_data ? Date.parse(lastSeenMap.weekly_data) : 0;
     const weeklyHasNewBadge =
@@ -1034,6 +1122,7 @@ exports.handler = async function (event) {
       claimed: claimedBadge,
       completed: completedBadge,
       cancelled: cancelledBadge,
+      bookings: bookingsBadge,
       weekly_data: weeklyDataBadge
     };
   }
@@ -1153,18 +1242,20 @@ exports.handler = async function (event) {
         method: 'DELETE'
       }).catch(() => {});
 
-      const [rows, drivers] = await Promise.all([
+      const [rows, drivers, allCalendarBookings] = await Promise.all([
         sbRequest(
           `instant_orders?created_at=gte.${encodeURIComponent(sevenDaysAgoIso)}&order=created_at.desc&limit=300`
         ).catch(() => sbRequest('instant_orders?order=created_at.desc&limit=200')),
-        fetchDriversList().catch(() => [])
+        fetchDriversList().catch(() => []),
+        listCalendarBookings({ daysAhead: Number(params.daysAhead) || 7 }).catch(() => [])
       ]);
 
       const list = Array.isArray(rows) ? rows : [];
       const openRowsAll = list.filter((r) => normalizeOrderStatusBucket(r.status) === 'open');
+      const isAdmin = String(profile.role || '').toLowerCase() === 'admin';
 
       let filteredRows = list;
-      if (profile.role !== 'admin') {
+      if (!isAdmin) {
         filteredRows = list.filter((r) => {
           if (r.status === 'open') return true;
           return r.claimed_by_profile_id === profile.id;
@@ -1180,17 +1271,8 @@ exports.handler = async function (event) {
         }
       }
 
-      const orderBadges = buildOrderBadges(filteredRows, openRowsAll, lastSeenMap);
-
-      let bookings = [];
-      let bookingsError = '';
-      if (profile.role === 'admin') {
-        try {
-          bookings = await listCalendarBookings({ daysAhead: Number(params.daysAhead) || 7 });
-        } catch (calErr) {
-          bookingsError = calErr?.message || '讀取預約日曆失敗';
-        }
-      }
+      const bookings = filterBookingsForProfile(allCalendarBookings, profile);
+      const orderBadges = buildOrderBadges(filteredRows, openRowsAll, bookings, isAdmin, lastSeenMap);
 
       return {
         statusCode: 200,
@@ -1199,9 +1281,8 @@ exports.handler = async function (event) {
           success: true,
           drivers,
           badges: orderBadges,
-          ...(profile.role === 'admin' ? { adminBadges: orderBadges } : {}),
+          ...(isAdmin ? { adminBadges: orderBadges } : {}),
           bookings,
-          ...(bookingsError ? { bookingsError } : {}),
           orders: filteredRows.map((r) => formatOrderForRole(r, profile.role))
         })
       };
@@ -1859,7 +1940,8 @@ exports.handler = async function (event) {
       }
 
       if (action === 'list_bookings') {
-        const bookings = await listCalendarBookings({ daysAhead: Number(body.daysAhead) || 7 });
+        const rawBookings = await listCalendarBookings({ daysAhead: Number(body.daysAhead) || 7 });
+        const bookings = filterBookingsForProfile(rawBookings, adminAuth.adminUser);
         return {
           statusCode: 200,
           headers,
