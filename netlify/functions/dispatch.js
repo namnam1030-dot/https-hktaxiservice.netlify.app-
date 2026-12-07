@@ -180,6 +180,26 @@ function formatTimeHK(isoStr) {
   }
 }
 
+function parseBookingStartMs(ev, priv = {}) {
+  const startRaw = ev?.start?.dateTime || ev?.start?.date || '';
+  if (startRaw) {
+    const parsed = Date.parse(startRaw);
+    if (!Number.isNaN(parsed)) return parsed;
+  }
+
+  const dateStr = String(priv.date || '').trim();
+  const timeStr = String(priv.time || '').trim();
+  if (dateStr) {
+    const isoCandidate = timeStr
+      ? `${dateStr}T${timeStr.length === 5 ? `${timeStr}:00` : timeStr}+08:00`
+      : `${dateStr}T23:59:59+08:00`;
+    const parsedLocal = Date.parse(isoCandidate);
+    if (!Number.isNaN(parsedLocal)) return parsedLocal;
+  }
+
+  return null;
+}
+
 function formatCalendarBookingEvent(ev) {
   const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
   const startRaw = ev.start?.dateTime || ev.start?.date || '';
@@ -299,6 +319,42 @@ function formatCalendarBookingEvent(ev) {
   };
 }
 
+async function autoCompleteExpiredCalendarBookings(items, nowMs = Date.now()) {
+  const list = Array.isArray(items) ? items : [];
+  const nextItems = [];
+
+  for (const ev of list) {
+    const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
+    const currentStatus = String(priv.dispatchStatus || '').trim().toLowerCase();
+    const alreadyDone = currentStatus === 'contacted' || currentStatus === 'completed';
+    const startMs = parseBookingStartMs(ev, priv);
+
+    if (!alreadyDone && startMs !== null && startMs < nowMs) {
+      try {
+        const updatedEv = await updateCalendarBookingDispatch({
+          eventId: ev.id,
+          patch: {
+            dispatchStatus: 'contacted',
+            contactedAt: new Date(nowMs).toISOString(),
+            contactedByName: '系統自動完成'
+          }
+        });
+        nextItems.push(updatedEv);
+        continue;
+      } catch (err) {
+        console.warn('[AUTO COMPLETE EXPIRED BOOKING FAILED]', {
+          eventId: ev.id,
+          message: err?.message || String(err)
+        });
+      }
+    }
+
+    nextItems.push(ev);
+  }
+
+  return nextItems;
+}
+
 async function listCalendarBookings({ daysAhead = 7 } = {}) {
   const calendar = getCalendarClientSafe();
   const now = new Date();
@@ -315,18 +371,21 @@ async function listCalendarBookings({ daysAhead = 7 } = {}) {
   });
 
   const items = Array.isArray(res.data?.items) ? res.data.items : [];
-  return items
-    .filter((ev) => {
-      if (!ev || ev.status === 'cancelled') return false;
-      const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
-      const desc = String(ev.description || '');
-      return (
-        priv.orderType === 'booking' ||
-        Boolean(priv.bookingId) ||
-        desc.includes('[網站預約]') ||
-        String(ev.summary || '').startsWith('🚕')
-      );
-    })
+  const bookingEvents = items.filter((ev) => {
+    if (!ev || ev.status === 'cancelled') return false;
+    const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
+    const desc = String(ev.description || '');
+    return (
+      priv.orderType === 'booking' ||
+      Boolean(priv.bookingId) ||
+      desc.includes('[網站預約]') ||
+      String(ev.summary || '').startsWith('🚕')
+    );
+  });
+
+  await autoCompleteExpiredCalendarBookings(bookingEvents, now.getTime());
+
+  return bookingEvents
     .map(formatCalendarBookingEvent)
     .sort((a, b) => {
       const aMs = Date.parse(a.createdAtIso || a.startIso || '') || 0;
@@ -390,6 +449,7 @@ async function findCalendarBookingEvent({ eventId, bookingId }) {
 async function getSingleCalendarBooking({ eventId, bookingId }) {
   const targetEvent = await findCalendarBookingEvent({ eventId, bookingId });
   if (!targetEvent) return null;
+  await autoCompleteExpiredCalendarBookings([targetEvent], Date.now());
   return formatCalendarBookingEvent(targetEvent);
 }
 
@@ -440,6 +500,9 @@ async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {} })
     },
     sendUpdates: 'none'
   });
+
+  targetEvent.description = patchRes.data?.description ?? nextDescription;
+  targetEvent.extendedProperties = patchRes.data?.extendedProperties ?? { private: mergedPriv };
 
   return formatCalendarBookingEvent(patchRes.data);
 }
