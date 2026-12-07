@@ -462,26 +462,42 @@ async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {} })
   }
 
   const existingPriv = (targetEvent.extendedProperties && targetEvent.extendedProperties.private) || {};
-  const mergedPriv = {
-    ...existingPriv,
-    ...(patch.dispatchStatus !== undefined ? { dispatchStatus: String(patch.dispatchStatus) } : {}),
-    ...(patch.assignedDriverId !== undefined ? { assignedDriverId: String(patch.assignedDriverId) } : {}),
-    ...(patch.assignedDriverLoginCode !== undefined ? { assignedDriverLoginCode: String(patch.assignedDriverLoginCode) } : {}),
-    ...(patch.assignedDriverName !== undefined ? { assignedDriverName: String(patch.assignedDriverName) } : {}),
-    ...(patch.assignedDriverPhone !== undefined ? { assignedDriverPhone: String(patch.assignedDriverPhone) } : {}),
-    ...(patch.assignedDriverPlate !== undefined ? { assignedDriverPlate: String(patch.assignedDriverPlate) } : {}),
-    ...(patch.contactedAt !== undefined ? { contactedAt: String(patch.contactedAt) } : {}),
-    ...(patch.contactedByName !== undefined ? { contactedByName: String(patch.contactedByName) } : {})
-  };
+  const isRelease = patch.dispatchStatus === 'pending';
+
+  const mergedPriv = isRelease
+    ? {
+        ...existingPriv,
+        dispatchStatus: 'pending',
+        assignedDriverId: null,
+        assignedDriverLoginCode: null,
+        assignedDriverName: null,
+        assignedDriverPhone: null,
+        assignedDriverPlate: null,
+        contactedAt: null,
+        contactedByName: null,
+        releasedAt: new Date().toISOString()
+      }
+    : {
+        ...existingPriv,
+        ...(patch.dispatchStatus !== undefined ? { dispatchStatus: String(patch.dispatchStatus) } : {}),
+        ...(patch.assignedDriverId !== undefined ? { assignedDriverId: String(patch.assignedDriverId) } : {}),
+        ...(patch.assignedDriverLoginCode !== undefined ? { assignedDriverLoginCode: String(patch.assignedDriverLoginCode) } : {}),
+        ...(patch.assignedDriverName !== undefined ? { assignedDriverName: String(patch.assignedDriverName) } : {}),
+        ...(patch.assignedDriverPhone !== undefined ? { assignedDriverPhone: String(patch.assignedDriverPhone) } : {}),
+        ...(patch.assignedDriverPlate !== undefined ? { assignedDriverPlate: String(patch.assignedDriverPlate) } : {}),
+        ...(patch.contactedAt !== undefined ? { contactedAt: String(patch.contactedAt) } : {}),
+        ...(patch.contactedByName !== undefined ? { contactedByName: String(patch.contactedByName) } : {})
+      };
 
   let nextDescription = targetEvent.description || '';
   if (patch.dispatchStatus === 'assigned' && patch.assignedDriverName) {
     const noteLine = `[已指派：${patch.assignedDriverName}${patch.assignedDriverPlate ? ' · ' + patch.assignedDriverPlate : ''}]`;
     nextDescription = nextDescription.replace(/\n?\[(?:已指派司機|已指派)：[^\]]*\]/g, '') + `\n${noteLine}`;
-  } else if (patch.dispatchStatus === 'pending') {
+  } else if (isRelease) {
     nextDescription = nextDescription
       .replace(/\n?\[(?:已指派司機|已指派)：[^\]]*\]/g, '')
-      .replace(/\n?\[(?:已聯絡|預約已完成)[^\]]*\]/g, '');
+      .replace(/\n?\[(?:已聯絡|預約已完成)[^\]]*\]/g, '')
+      .trim();
   } else if (patch.dispatchStatus === 'contacted' || patch.dispatchStatus === 'completed') {
     const timeLabel = formatTimeHK(patch.contactedAt || new Date().toISOString()) || '';
     const actorLabel = patch.contactedByName || existingPriv.contactedByName || '同事';
