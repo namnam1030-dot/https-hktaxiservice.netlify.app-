@@ -32,11 +32,11 @@ let bookingsError = '';
 let availableDrivers = [];
 let activeDispatchBookingId = '';
 let activeDispatchEventId = '';
-let activeDispatchTargetKind = 'instant'; // 'instant' | 'booking'
+let activeDispatchTargetKind = 'instant';
 let activeDispatchMode = 'assign';
 let activeManageBookingId = '';
 let activeManageBookingEventId = '';
-let activeManageTargetKind = 'instant'; // 'instant' | 'booking'
+let activeManageTargetKind = 'instant';
 let pollTimer = null;
 let isVerifyingDriverAdminPin = false;
 let isLoggingIn = false;
@@ -410,7 +410,7 @@ function compareBookingsNewestPlaced(a, b) {
   return getBookingPlacedTimeMs(b) - getBookingPlacedTimeMs(a);
 }
 
-/* ===== 狀態按鍵新訊息標記（即時單 / 預約單 / 進行中 / 已完成 / 一週數據 -> 已取消） ===== */
+/* ===== 狀態按鍵新訊息標記（防止輪詢重覆閃爍） ===== */
 function getAdminBadgeStorageKey() {
   return ADMIN_BADGE_SEEN_PREFIX + String(currentUser?.id || 'default');
 }
@@ -465,12 +465,20 @@ function getOrderStatusEventIso(order, bucketKey) {
 function setBadgeElementState(elId, hasNew, count) {
   const el = document.getElementById(elId);
   if (!el) return;
-  if (hasNew) {
-    el.textContent = count > 99 ? '99+' : (count > 0 ? String(count) : '新');
+  const nextText = hasNew ? (count > 99 ? '99+' : (count > 0 ? String(count) : '新')) : '';
+  const isCurrentlyHidden = el.classList.contains('hidden');
+
+  if (!hasNew) {
+    if (!isCurrentlyHidden || el.textContent !== '') {
+      el.textContent = '';
+      el.classList.add('hidden');
+    }
+    return;
+  }
+
+  if (isCurrentlyHidden || el.textContent !== nextText) {
+    el.textContent = nextText;
     el.classList.remove('hidden');
-  } else {
-    el.textContent = '';
-    el.classList.add('hidden');
   }
 }
 
@@ -483,14 +491,19 @@ function applyBackendBadgeIfPresent(elId, badgeObj) {
 }
 
 function updateAdminStatusBadges(serverBadges = null) {
+  if (!currentUser) {
+    ['badge-open', 'badge-bookings', 'badge-claimed', 'badge-completed', 'badge-cancelled', 'badge-weekly-data']
+      .forEach(id => setBadgeElementState(id, false, 0));
+    return;
+  }
+
   const seenMap = loadAdminBadgeSeenMap();
-  const fallbackCutoffMs = Date.now() - 24 * 60 * 60 * 1000;
   const isAdmin = isCurrentUserAdmin();
 
-  function evalOrderBucket(bucketKey, predicateFn, includeAllWhenNoSeen = false) {
-    const seenMs = seenMap[bucketKey] ? Date.parse(seenMap[bucketKey]) : 0;
+  function evalOrderBucket(bucketKey, predicateFn) {
+    const seenIso = String(seenMap[bucketKey] || '').trim();
+    const seenMs = seenIso ? Date.parse(normalize24HourTimeStr(seenIso)) : 0;
     const hasSeen = !Number.isNaN(seenMs) && seenMs > 0;
-    const cutoffMs = hasSeen ? seenMs : fallbackCutoffMs;
 
     let count = 0;
     let latestMs = 0;
@@ -499,17 +512,17 @@ function updateAdminStatusBadges(serverBadges = null) {
     (Array.isArray(orders) ? orders : []).forEach(o => {
       if (!predicateFn(o)) return;
       const iso = String(getOrderStatusEventIso(o, bucketKey) || '').trim();
-      const ms = iso ? Date.parse(normalize24HourTimeStr(iso)) : Date.now();
-      const validMs = Number.isNaN(ms) ? Date.now() : ms;
+      const parsedMs = iso ? Date.parse(normalize24HourTimeStr(iso)) : 0;
+      const validMs = !Number.isNaN(parsedMs) && parsedMs > 0 ? parsedMs : 0;
+
       if (validMs > latestMs) {
         latestMs = validMs;
-        latestIso = iso || new Date(validMs).toISOString();
+        latestIso = iso;
       }
-      if (hasSeen) {
-        if (validMs > cutoffMs) {
-          count += 1;
-        }
-      } else if (includeAllWhenNoSeen || validMs > cutoffMs) {
+
+      if (!hasSeen) {
+        count += 1;
+      } else if (validMs > seenMs) {
         count += 1;
       }
     });
@@ -523,16 +536,17 @@ function updateAdminStatusBadges(serverBadges = null) {
 
   const openInfo = evalOrderBucket(
     'open',
-    o => !isOrderCancelled(o) && String(o.status || '').toLowerCase() === 'open',
-    true
+    o => !isOrderCancelled(o) && String(o.status || '').toLowerCase() === 'open'
   );
   latestBadgeTimestamps.open = openInfo.latestIso;
   if (!applyBackendBadgeIfPresent('badge-open', serverBadges?.open)) {
-    setBadgeElementState('badge-open', openInfo.hasNew, openInfo.count);
+    setBadgeElementState('badge-open', currentTab !== 'open' && openInfo.hasNew, openInfo.count);
   }
 
-  const bookingsSeenMs = seenMap.bookings ? Date.parse(seenMap.bookings) : 0;
-  const bookingsCutoffMs = !Number.isNaN(bookingsSeenMs) && bookingsSeenMs > 0 ? bookingsSeenMs : fallbackCutoffMs;
+  const bookingsSeenIso = String(seenMap.bookings || '').trim();
+  const bookingsSeenMs = bookingsSeenIso ? Date.parse(normalize24HourTimeStr(bookingsSeenIso)) : 0;
+  const hasBookingsSeen = !Number.isNaN(bookingsSeenMs) && bookingsSeenMs > 0;
+
   let newBookingsCount = 0;
   let latestBookingMs = 0;
   let latestBookingIso = '';
@@ -547,22 +561,27 @@ function updateAdminStatusBadges(serverBadges = null) {
 
   targetBookings.forEach(bk => {
     const isUnreadModified = Boolean(bk.modifiedUnread);
-    const modMs = bk.modifiedAtIso ? Date.parse(normalize24HourTimeStr(bk.modifiedAtIso)) : Date.now();
+    const modMs = bk.modifiedAtIso ? Date.parse(normalize24HourTimeStr(bk.modifiedAtIso)) : 0;
     const baseMs = isAdmin
-      ? (getBookingPlacedTimeMs(bk) || Date.now())
-      : (getBookingAssignedTimeMs(bk) || Date.now());
-    const ms = isUnreadModified ? Math.max(modMs || Date.now(), baseMs) : baseMs;
+      ? (getBookingPlacedTimeMs(bk) || 0)
+      : (getBookingAssignedTimeMs(bk) || 0);
+    const ms = isUnreadModified ? Math.max(modMs || 0, baseMs) : baseMs;
     const iso = isUnreadModified
-      ? (bk.modifiedAtIso || new Date(ms).toISOString())
+      ? (bk.modifiedAtIso || '')
       : (isAdmin
-          ? (bk.createdAtIso || bk.created_at || bk.startIso || new Date(ms).toISOString())
-          : (bk.assignedAtIso || bk.createdAtIso || bk.startIso || new Date(ms).toISOString()));
+          ? (bk.createdAtIso || bk.created_at || bk.startIso || '')
+          : (bk.assignedAtIso || bk.createdAtIso || bk.startIso || ''));
 
     if (ms > latestBookingMs) {
       latestBookingMs = ms;
       latestBookingIso = iso;
     }
-    if (isUnreadModified || ms > bookingsCutoffMs) {
+
+    if (isUnreadModified) {
+      newBookingsCount += 1;
+    } else if (!hasBookingsSeen) {
+      newBookingsCount += 1;
+    } else if (ms > bookingsSeenMs) {
       newBookingsCount += 1;
     }
   });
@@ -572,11 +591,11 @@ function updateAdminStatusBadges(serverBadges = null) {
   const backendBookingsBadge = serverBadges?.bookings;
   if (backendBookingsBadge && typeof backendBookingsBadge.hasNewBadge === 'boolean') {
     const serverCount = Number(backendBookingsBadge.newCount) || 0;
-    const finalHasNew = backendBookingsBadge.hasNewBadge || newBookingsCount > 0;
+    const finalHasNew = currentTab !== 'bookings' && (backendBookingsBadge.hasNewBadge || newBookingsCount > 0);
     const finalCount = Math.max(serverCount, newBookingsCount);
     setBadgeElementState('badge-bookings', finalHasNew, finalCount);
   } else {
-    setBadgeElementState('badge-bookings', newBookingsCount > 0, newBookingsCount);
+    setBadgeElementState('badge-bookings', currentTab !== 'bookings' && newBookingsCount > 0, newBookingsCount);
   }
 
   const claimedInfo = evalOrderBucket(
@@ -585,8 +604,7 @@ function updateAdminStatusBadges(serverBadges = null) {
       if (isOrderCancelled(o) || String(o.status || '').toLowerCase() !== 'claimed') return false;
       if (isAdmin) return true;
       return Boolean(o.claimedBy && currentUser && String(o.claimedBy.id) === String(currentUser.id));
-    },
-    false
+    }
   );
 
   const completedInfo = evalOrderBucket(
@@ -595,18 +613,17 @@ function updateAdminStatusBadges(serverBadges = null) {
       if (isOrderCancelled(o) || String(o.status || '').toLowerCase() !== 'completed') return false;
       if (isAdmin) return true;
       return Boolean(o.claimedBy && currentUser && String(o.claimedBy.id) === String(currentUser.id));
-    },
-    false
+    }
   );
 
   latestBadgeTimestamps.claimed = claimedInfo.latestIso;
   latestBadgeTimestamps.completed = completedInfo.latestIso;
 
   if (!applyBackendBadgeIfPresent('badge-claimed', serverBadges?.claimed)) {
-    setBadgeElementState('badge-claimed', claimedInfo.hasNew, claimedInfo.count);
+    setBadgeElementState('badge-claimed', currentTab !== 'claimed' && claimedInfo.hasNew, claimedInfo.count);
   }
   if (!applyBackendBadgeIfPresent('badge-completed', serverBadges?.completed)) {
-    setBadgeElementState('badge-completed', completedInfo.hasNew, completedInfo.count);
+    setBadgeElementState('badge-completed', currentTab !== 'completed' && completedInfo.hasNew, completedInfo.count);
   }
 
   if (!isAdmin) {
@@ -617,16 +634,17 @@ function updateAdminStatusBadges(serverBadges = null) {
 
   const cancelledInfo = evalOrderBucket(
     'cancelled',
-    o => isOrderCancelled(o),
-    false
+    o => isOrderCancelled(o)
   );
 
-  const weeklySeenMs = seenMap.weekly_data ? Date.parse(seenMap.weekly_data) : 0;
+  const weeklySeenIso = String(seenMap.weekly_data || '').trim();
+  const weeklySeenMs = weeklySeenIso ? Date.parse(normalize24HourTimeStr(weeklySeenIso)) : 0;
+  const hasWeeklySeen = !Number.isNaN(weeklySeenMs) && weeklySeenMs > 0;
   const cancelledLatestMs = cancelledInfo.latestIso ? Date.parse(normalize24HourTimeStr(cancelledInfo.latestIso)) : 0;
   const weeklyHasNew =
+    currentTab !== 'weekly' &&
     cancelledInfo.hasNew &&
-    (!weeklySeenMs ||
-      Number.isNaN(weeklySeenMs) ||
+    (!hasWeeklySeen ||
       !cancelledLatestMs ||
       cancelledLatestMs > weeklySeenMs);
 
@@ -634,7 +652,7 @@ function updateAdminStatusBadges(serverBadges = null) {
   latestBadgeTimestamps.weekly_data = cancelledInfo.latestIso;
 
   if (!applyBackendBadgeIfPresent('badge-cancelled', serverBadges?.cancelled)) {
-    setBadgeElementState('badge-cancelled', cancelledInfo.hasNew, cancelledInfo.count);
+    setBadgeElementState('badge-cancelled', !(currentTab === 'weekly' && weeklyFilter === 'cancelled') && cancelledInfo.hasNew, cancelledInfo.count);
   }
   if (!applyBackendBadgeIfPresent('badge-weekly-data', serverBadges?.weekly_data)) {
     setBadgeElementState('badge-weekly-data', weeklyHasNew, weeklyHasNew ? cancelledInfo.count : 0);
@@ -645,9 +663,18 @@ function markAdminBadgeSeen(bucketKey) {
   if (!currentUser || !bucketKey) return;
   if (!['open', 'bookings', 'claimed', 'completed'].includes(bucketKey) && !isCurrentUserAdmin()) return;
   const seenMap = loadAdminBadgeSeenMap();
-  const latestIso = latestBadgeTimestamps[bucketKey] || '';
+  const latestIso = String(latestBadgeTimestamps[bucketKey] || '').trim();
+  const prevIso = String(seenMap[bucketKey] || '').trim();
+  const prevMs = prevIso ? Date.parse(normalize24HourTimeStr(prevIso)) : 0;
+  const latestMs = latestIso ? Date.parse(normalize24HourTimeStr(latestIso)) : 0;
   const nowIso = new Date().toISOString();
-  seenMap[bucketKey] = latestIso && Date.parse(normalize24HourTimeStr(latestIso)) > Date.parse(nowIso) ? latestIso : nowIso;
+
+  if (latestMs > 0 && latestMs >= prevMs) {
+    seenMap[bucketKey] = latestIso;
+  } else if (!prevMs) {
+    seenMap[bucketKey] = nowIso;
+  }
+
   saveAdminBadgeSeenMap(seenMap);
   updateAdminStatusBadges();
 }
