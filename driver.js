@@ -520,7 +520,6 @@ function updateAdminStatusBadges() {
     const keys = getCurrentBucketKeys(bucketKey);
     const saved = state[bucketKey];
 
-    // 首次未建立已看紀錄時，先記低現有清單，唔直接彈全數 72 / 33 紅點
     if (!saved || !Array.isArray(saved.seenKeys)) {
       state[bucketKey] = {
         seenKeys: keys,
@@ -1882,7 +1881,7 @@ function enterDashboard() {
   syncPushSubscriptionForCurrentUser();
   refreshOrders();
   if (pollTimer) clearInterval(pollTimer);
-  pollTimer = setInterval(refreshOrders, 5000);
+  pollTimer = setInterval(refreshOrders, 3000);
 }
 
 function switchTab(tab) {
@@ -2141,6 +2140,15 @@ function extractFareMode(order) {
   return '正價';
 }
 
+function formatEstimatedFareDisplay(rawFare) {
+  if (rawFare === undefined || rawFare === null) return '-';
+  const str = String(rawFare).trim();
+  if (!str) return '-';
+  const numeric = Number(str.replace(/[^\d.]/g, ''));
+  if (!Number.isFinite(numeric) || numeric <= 0) return '-';
+  return `HK$ ${str}`;
+}
+
 function extractRemarks(order) {
   const raw = order.remarks ?? order.remark ?? order.note ?? '';
   const text = String(raw || '').trim();
@@ -2165,7 +2173,7 @@ function isMeaninglessValue(val) {
 }
 
 function extractCustomerDisplayName(order) {
-  if (!order || typeof order !== 'object') return '客人';
+  if (!order || typeof order !== 'object') return '';
 
   const surname = String(order.contactSurname ?? order.contact_surname ?? order.surname ?? '').trim();
   const title = String(order.contactTitle ?? order.contact_title ?? order.title ?? order.salutation ?? '').trim();
@@ -2188,7 +2196,32 @@ function extractCustomerDisplayName(order) {
 
   const withTitle = candidates.find(c => /(?:先生|小姐|女士|生|太|太太|Mr\.?|Ms\.?|Mrs\.?)$/i.test(c));
   if (withTitle) return withTitle;
-  return candidates[0] || '客人';
+  const picked = candidates[0] || '';
+  if (!picked || /^客人$/i.test(picked)) return '';
+  return picked;
+}
+
+function buildCustomerInfoBoxHtml(order, canViewCustomerInfo) {
+  if (!canViewCustomerInfo || !order) return '';
+  const cleanPhone = cleanHkPhoneDigits(order.customerPhone ?? order.phone);
+  const displayName = extractCustomerDisplayName(order);
+  const rawPhoneText = String(order.customerPhone ?? order.phone ?? '').trim();
+
+  if (!displayName && !cleanPhone) return '';
+
+  const namePart = displayName ? escapeDriverHtml(displayName) : '';
+  const phonePart = cleanPhone
+    ? `<span class="customer-phone">${escapeDriverHtml(rawPhoneText || cleanPhone)}</span>`
+    : '';
+  const joiner = namePart && phonePart ? ' · ' : '';
+
+  return `
+    <div class="customer-box">
+      <div style="font-weight:800;">
+        <i class="fa-solid fa-user"></i> ${namePart}${joiner}${phonePart}
+      </div>
+    </div>
+  `;
 }
 
 function normalizeCanonicalFieldKey(label) {
@@ -2480,7 +2513,7 @@ function buildBookingCardHtml(bk) {
   ).join('');
 
   const fareMode = extractFareMode(bk);
-  const fareVal = bk.estimatedFare ?? bk.estimated_fare ?? '-';
+  const fareDisplay = formatEstimatedFareDisplay(bk.estimatedFare ?? bk.estimated_fare);
   const remarks = extractRemarks(bk);
   const remarksRowHtml = remarks
     ? `<div class="info-row">
@@ -2490,15 +2523,7 @@ function buildBookingCardHtml(bk) {
     : '';
 
   const extraDetailsSection = buildExtraDetailsSection(bk);
-
-  const customerDisplayName = extractCustomerDisplayName(bk);
-  const customerSection = canViewCustomerInfo
-    ? `<div class="customer-box">
-         <div style="font-weight:800;">
-           <i class="fa-solid fa-user"></i> ${escapeDriverHtml(customerDisplayName)}${cleanPhone ? ` · <span class="customer-phone">${escapeDriverHtml(bk.phone)}</span>` : ''}
-         </div>
-       </div>`
-    : '';
+  const customerSection = buildCustomerInfoBoxHtml(bk, canViewCustomerInfo);
 
   let actionsHtml = '';
   if (!isCompleted && !isClaimed) {
@@ -2575,7 +2600,7 @@ function buildBookingCardHtml(bk) {
           </div>
           <div class="split-part">
             <span class="info-label">預計車費：</span>
-            <span class="fare-highlight">${bk.estimatedFare ? `HK$ ${escapeDriverHtml(fareVal)}` : '-'}</span>
+            <span class="fare-highlight">${escapeDriverHtml(fareDisplay)}</span>
           </div>
         </div>
         ${remarksRowHtml}
@@ -2733,9 +2758,8 @@ function buildOrderCardHtml(order, isAdmin) {
   const stops = extractStops(order);
   const dropoffDisplay = formatDropoffDisplay(order);
   const fareMode = extractFareMode(order);
-  const fareVal = order.estimatedFare ?? order.estimated_fare ?? '-';
+  const fareDisplay = formatEstimatedFareDisplay(order.estimatedFare ?? order.estimated_fare);
   const remarks = extractRemarks(order);
-  const customerDisplayName = extractCustomerDisplayName(order);
 
   let statusHtml = '';
   if (isCancelled) {
@@ -2797,16 +2821,7 @@ function buildOrderCardHtml(order, isAdmin) {
        </div>`
     : '';
 
-  let customerSection = '';
-  if (canViewCustomerInfo) {
-    customerSection = `
-      <div class="customer-box">
-        <div style="font-weight:800;">
-          <i class="fa-solid fa-user"></i> ${escapeDriverHtml(customerDisplayName)}${cleanCustomerPhone ? ` · <span class="customer-phone">${escapeDriverHtml(order.customerPhone)}</span>` : ''}
-        </div>
-      </div>
-    `;
-  }
+  const customerSection = buildCustomerInfoBoxHtml(order, canViewCustomerInfo);
 
   let driverTrackSection = '';
   if (order.status !== 'open' && order.claimedBy) {
@@ -2894,7 +2909,7 @@ function buildOrderCardHtml(order, isAdmin) {
           </div>
           <div class="split-part">
             <span class="info-label">預計車費：</span>
-            <span class="fare-highlight">HK$ ${escapeDriverHtml(fareVal)}</span>
+            <span class="fare-highlight">${escapeDriverHtml(fareDisplay)}</span>
           </div>
         </div>
         ${remarksRowHtml}
