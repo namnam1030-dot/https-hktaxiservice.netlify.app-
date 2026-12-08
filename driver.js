@@ -32,11 +32,9 @@ let bookingsError = '';
 let availableDrivers = [];
 let activeDispatchBookingId = '';
 let activeDispatchEventId = '';
-let activeDispatchTargetKind = 'instant';
+let activeDispatchTargetKind = 'instant'; // 'instant' | 'booking'
 let activeDispatchMode = 'assign';
 let activeManageBookingId = '';
-let activeManageBookingEventId = '';
-let activeManageTargetKind = 'instant';
 let pollTimer = null;
 let isVerifyingDriverAdminPin = false;
 let isLoggingIn = false;
@@ -410,7 +408,7 @@ function compareBookingsNewestPlaced(a, b) {
   return getBookingPlacedTimeMs(b) - getBookingPlacedTimeMs(a);
 }
 
-/* ===== 狀態按鍵新訊息標記（穩定基準線，防止輪詢閃爍） ===== */
+/* ===== 狀態按鍵新訊息標記（即時單 / 預約單 / 進行中 / 已完成 / 一週數據 -> 已取消） ===== */
 function getAdminBadgeStorageKey() {
   return ADMIN_BADGE_SEEN_PREFIX + String(currentUser?.id || 'default');
 }
@@ -465,22 +463,12 @@ function getOrderStatusEventIso(order, bucketKey) {
 function setBadgeElementState(elId, hasNew, count) {
   const el = document.getElementById(elId);
   if (!el) return;
-  const nextText = hasNew ? (count > 99 ? '99+' : (count > 0 ? String(count) : '新')) : '';
-  const currentlyHidden = el.classList.contains('hidden');
-
-  if (!hasNew) {
-    if (!currentlyHidden) {
-      el.classList.add('hidden');
-      el.textContent = '';
-    }
-    return;
-  }
-
-  if (el.textContent !== nextText) {
-    el.textContent = nextText;
-  }
-  if (currentlyHidden) {
+  if (hasNew) {
+    el.textContent = count > 99 ? '99+' : (count > 0 ? String(count) : '新');
     el.classList.remove('hidden');
+  } else {
+    el.textContent = '';
+    el.classList.add('hidden');
   }
 }
 
@@ -493,19 +481,14 @@ function applyBackendBadgeIfPresent(elId, badgeObj) {
 }
 
 function updateAdminStatusBadges(serverBadges = null) {
-  if (!currentUser) {
-    ['badge-open', 'badge-bookings', 'badge-claimed', 'badge-completed', 'badge-cancelled', 'badge-weekly-data']
-      .forEach(id => setBadgeElementState(id, false, 0));
-    return;
-  }
-
   const seenMap = loadAdminBadgeSeenMap();
+  const fallbackCutoffMs = Date.now() - 24 * 60 * 60 * 1000;
   const isAdmin = isCurrentUserAdmin();
 
-  function evalOrderBucket(bucketKey, predicateFn) {
-    const seenIso = String(seenMap[bucketKey] || '').trim();
-    const seenMs = seenIso ? Date.parse(normalize24HourTimeStr(seenIso)) : 0;
+  function evalOrderBucket(bucketKey, predicateFn, includeAllWhenNoSeen = false) {
+    const seenMs = seenMap[bucketKey] ? Date.parse(seenMap[bucketKey]) : 0;
     const hasSeen = !Number.isNaN(seenMs) && seenMs > 0;
+    const cutoffMs = hasSeen ? seenMs : fallbackCutoffMs;
 
     let count = 0;
     let latestMs = 0;
@@ -514,17 +497,17 @@ function updateAdminStatusBadges(serverBadges = null) {
     (Array.isArray(orders) ? orders : []).forEach(o => {
       if (!predicateFn(o)) return;
       const iso = String(getOrderStatusEventIso(o, bucketKey) || '').trim();
-      const parsedMs = iso ? Date.parse(normalize24HourTimeStr(iso)) : 0;
-      const validMs = !Number.isNaN(parsedMs) && parsedMs > 0 ? parsedMs : 0;
-
+      const ms = iso ? Date.parse(normalize24HourTimeStr(iso)) : Date.now();
+      const validMs = Number.isNaN(ms) ? Date.now() : ms;
       if (validMs > latestMs) {
         latestMs = validMs;
-        latestIso = iso;
+        latestIso = iso || new Date(validMs).toISOString();
       }
-
-      if (!hasSeen) {
-        count += 1;
-      } else if (validMs > seenMs) {
+      if (hasSeen) {
+        if (validMs > cutoffMs) {
+          count += 1;
+        }
+      } else if (includeAllWhenNoSeen || validMs > cutoffMs) {
         count += 1;
       }
     });
@@ -538,17 +521,16 @@ function updateAdminStatusBadges(serverBadges = null) {
 
   const openInfo = evalOrderBucket(
     'open',
-    o => !isOrderCancelled(o) && String(o.status || '').toLowerCase() === 'open'
+    o => !isOrderCancelled(o) && String(o.status || '').toLowerCase() === 'open',
+    true
   );
   latestBadgeTimestamps.open = openInfo.latestIso;
   if (!applyBackendBadgeIfPresent('badge-open', serverBadges?.open)) {
-    setBadgeElementState('badge-open', currentTab !== 'open' && openInfo.hasNew, openInfo.count);
+    setBadgeElementState('badge-open', openInfo.hasNew, openInfo.count);
   }
 
-  const bookingsSeenIso = String(seenMap.bookings || '').trim();
-  const bookingsSeenMs = bookingsSeenIso ? Date.parse(normalize24HourTimeStr(bookingsSeenIso)) : 0;
-  const hasBookingsSeen = !Number.isNaN(bookingsSeenMs) && bookingsSeenMs > 0;
-
+  const bookingsSeenMs = seenMap.bookings ? Date.parse(seenMap.bookings) : 0;
+  const bookingsCutoffMs = !Number.isNaN(bookingsSeenMs) && bookingsSeenMs > 0 ? bookingsSeenMs : fallbackCutoffMs;
   let newBookingsCount = 0;
   let latestBookingMs = 0;
   let latestBookingIso = '';
@@ -563,27 +545,22 @@ function updateAdminStatusBadges(serverBadges = null) {
 
   targetBookings.forEach(bk => {
     const isUnreadModified = Boolean(bk.modifiedUnread);
-    const modMs = bk.modifiedAtIso ? Date.parse(normalize24HourTimeStr(bk.modifiedAtIso)) : 0;
+    const modMs = bk.modifiedAtIso ? Date.parse(normalize24HourTimeStr(bk.modifiedAtIso)) : Date.now();
     const baseMs = isAdmin
-      ? (getBookingPlacedTimeMs(bk) || 0)
-      : (getBookingAssignedTimeMs(bk) || 0);
-    const ms = isUnreadModified ? Math.max(modMs || 0, baseMs) : baseMs;
+      ? (getBookingPlacedTimeMs(bk) || Date.now())
+      : (getBookingAssignedTimeMs(bk) || Date.now());
+    const ms = isUnreadModified ? Math.max(modMs || Date.now(), baseMs) : baseMs;
     const iso = isUnreadModified
-      ? (bk.modifiedAtIso || '')
+      ? (bk.modifiedAtIso || new Date(ms).toISOString())
       : (isAdmin
-          ? (bk.createdAtIso || bk.created_at || bk.startIso || '')
-          : (bk.assignedAtIso || bk.createdAtIso || bk.startIso || ''));
+          ? (bk.createdAtIso || bk.created_at || bk.startIso || new Date(ms).toISOString())
+          : (bk.assignedAtIso || bk.createdAtIso || bk.startIso || new Date(ms).toISOString()));
 
     if (ms > latestBookingMs) {
       latestBookingMs = ms;
       latestBookingIso = iso;
     }
-
-    if (isUnreadModified) {
-      newBookingsCount += 1;
-    } else if (!hasBookingsSeen) {
-      newBookingsCount += 1;
-    } else if (ms > bookingsSeenMs) {
+    if (isUnreadModified || ms > bookingsCutoffMs) {
       newBookingsCount += 1;
     }
   });
@@ -593,11 +570,11 @@ function updateAdminStatusBadges(serverBadges = null) {
   const backendBookingsBadge = serverBadges?.bookings;
   if (backendBookingsBadge && typeof backendBookingsBadge.hasNewBadge === 'boolean') {
     const serverCount = Number(backendBookingsBadge.newCount) || 0;
-    const finalHasNew = currentTab !== 'bookings' && (backendBookingsBadge.hasNewBadge || newBookingsCount > 0);
+    const finalHasNew = backendBookingsBadge.hasNewBadge || newBookingsCount > 0;
     const finalCount = Math.max(serverCount, newBookingsCount);
     setBadgeElementState('badge-bookings', finalHasNew, finalCount);
   } else {
-    setBadgeElementState('badge-bookings', currentTab !== 'bookings' && newBookingsCount > 0, newBookingsCount);
+    setBadgeElementState('badge-bookings', newBookingsCount > 0, newBookingsCount);
   }
 
   const claimedInfo = evalOrderBucket(
@@ -606,7 +583,8 @@ function updateAdminStatusBadges(serverBadges = null) {
       if (isOrderCancelled(o) || String(o.status || '').toLowerCase() !== 'claimed') return false;
       if (isAdmin) return true;
       return Boolean(o.claimedBy && currentUser && String(o.claimedBy.id) === String(currentUser.id));
-    }
+    },
+    false
   );
 
   const completedInfo = evalOrderBucket(
@@ -615,17 +593,18 @@ function updateAdminStatusBadges(serverBadges = null) {
       if (isOrderCancelled(o) || String(o.status || '').toLowerCase() !== 'completed') return false;
       if (isAdmin) return true;
       return Boolean(o.claimedBy && currentUser && String(o.claimedBy.id) === String(currentUser.id));
-    }
+    },
+    false
   );
 
   latestBadgeTimestamps.claimed = claimedInfo.latestIso;
   latestBadgeTimestamps.completed = completedInfo.latestIso;
 
   if (!applyBackendBadgeIfPresent('badge-claimed', serverBadges?.claimed)) {
-    setBadgeElementState('badge-claimed', currentTab !== 'claimed' && claimedInfo.hasNew, claimedInfo.count);
+    setBadgeElementState('badge-claimed', claimedInfo.hasNew, claimedInfo.count);
   }
   if (!applyBackendBadgeIfPresent('badge-completed', serverBadges?.completed)) {
-    setBadgeElementState('badge-completed', currentTab !== 'completed' && completedInfo.hasNew, completedInfo.count);
+    setBadgeElementState('badge-completed', completedInfo.hasNew, completedInfo.count);
   }
 
   if (!isAdmin) {
@@ -636,17 +615,16 @@ function updateAdminStatusBadges(serverBadges = null) {
 
   const cancelledInfo = evalOrderBucket(
     'cancelled',
-    o => isOrderCancelled(o)
+    o => isOrderCancelled(o),
+    false
   );
 
-  const weeklySeenIso = String(seenMap.weekly_data || '').trim();
-  const weeklySeenMs = weeklySeenIso ? Date.parse(normalize24HourTimeStr(weeklySeenIso)) : 0;
-  const hasWeeklySeen = !Number.isNaN(weeklySeenMs) && weeklySeenMs > 0;
+  const weeklySeenMs = seenMap.weekly_data ? Date.parse(seenMap.weekly_data) : 0;
   const cancelledLatestMs = cancelledInfo.latestIso ? Date.parse(normalize24HourTimeStr(cancelledInfo.latestIso)) : 0;
   const weeklyHasNew =
-    currentTab !== 'weekly' &&
     cancelledInfo.hasNew &&
-    (!hasWeeklySeen ||
+    (!weeklySeenMs ||
+      Number.isNaN(weeklySeenMs) ||
       !cancelledLatestMs ||
       cancelledLatestMs > weeklySeenMs);
 
@@ -654,7 +632,7 @@ function updateAdminStatusBadges(serverBadges = null) {
   latestBadgeTimestamps.weekly_data = cancelledInfo.latestIso;
 
   if (!applyBackendBadgeIfPresent('badge-cancelled', serverBadges?.cancelled)) {
-    setBadgeElementState('badge-cancelled', !(currentTab === 'weekly' && weeklyFilter === 'cancelled') && cancelledInfo.hasNew, cancelledInfo.count);
+    setBadgeElementState('badge-cancelled', cancelledInfo.hasNew, cancelledInfo.count);
   }
   if (!applyBackendBadgeIfPresent('badge-weekly-data', serverBadges?.weekly_data)) {
     setBadgeElementState('badge-weekly-data', weeklyHasNew, weeklyHasNew ? cancelledInfo.count : 0);
@@ -665,18 +643,9 @@ function markAdminBadgeSeen(bucketKey) {
   if (!currentUser || !bucketKey) return;
   if (!['open', 'bookings', 'claimed', 'completed'].includes(bucketKey) && !isCurrentUserAdmin()) return;
   const seenMap = loadAdminBadgeSeenMap();
-  const latestIso = String(latestBadgeTimestamps[bucketKey] || '').trim();
-  const prevIso = String(seenMap[bucketKey] || '').trim();
-  const prevMs = prevIso ? Date.parse(normalize24HourTimeStr(prevIso)) : 0;
-  const latestMs = latestIso ? Date.parse(normalize24HourTimeStr(latestIso)) : 0;
+  const latestIso = latestBadgeTimestamps[bucketKey] || '';
   const nowIso = new Date().toISOString();
-
-  if (latestMs > 0 && latestMs > prevMs) {
-    seenMap[bucketKey] = latestIso;
-  } else if (!prevMs) {
-    seenMap[bucketKey] = latestMs > 0 ? latestIso : nowIso;
-  }
-
+  seenMap[bucketKey] = latestIso && Date.parse(normalize24HourTimeStr(latestIso)) > Date.parse(nowIso) ? latestIso : nowIso;
   saveAdminBadgeSeenMap(seenMap);
   updateAdminStatusBadges();
 }
@@ -1332,27 +1301,19 @@ function matchesWeeklyOrderQuery(order, rawQuery) {
   return hay.includes(qLower);
 }
 
-/* ===== 「管理」彈窗（支援即時單及預約單） ===== */
-function openManageModal(bookingId, targetKind = 'instant', eventId = '') {
+/* ===== 「管理」彈窗 ===== */
+function openManageModal(bookingId) {
   if (!isCurrentUserAdmin()) return;
   activeManageBookingId = String(bookingId || '');
-  activeManageBookingEventId = String(eventId || '');
-  activeManageTargetKind = targetKind === 'booking' ? 'booking' : 'instant';
-
   const backdrop = document.getElementById('manage-modal-backdrop');
   const idEl = document.getElementById('manage-target-order-id');
   if (!backdrop) return;
-  if (idEl) {
-    const prefix = activeManageTargetKind === 'booking' ? '預約 #' : '#';
-    idEl.textContent = activeManageBookingId ? `${prefix}${activeManageBookingId}` : '';
-  }
+  if (idEl) idEl.textContent = activeManageBookingId ? `#${activeManageBookingId}` : '';
   backdrop.classList.remove('hidden');
 }
 
 function closeManageModal() {
   activeManageBookingId = '';
-  activeManageBookingEventId = '';
-  activeManageTargetKind = 'instant';
   const backdrop = document.getElementById('manage-modal-backdrop');
   if (backdrop) backdrop.classList.add('hidden');
 }
@@ -1365,48 +1326,25 @@ function handleManageBackdropClick(event) {
 
 async function manageTriggerComplete() {
   const id = activeManageBookingId;
-  const evId = activeManageBookingEventId;
-  const kind = activeManageTargetKind;
   closeManageModal();
-  if (kind === 'booking') {
-    if (id || evId) await adminUpdateBooking(id, evId, 'contacted');
-  } else {
-    if (id) await completeOrder(id);
-  }
+  if (id) await completeOrder(id);
 }
 
 async function manageTriggerRelease() {
   const id = activeManageBookingId;
-  const evId = activeManageBookingEventId;
-  const kind = activeManageTargetKind;
   closeManageModal();
-  if (kind === 'booking') {
-    if (id || evId) await adminUpdateBooking(id, evId, 'release');
-  } else {
-    if (id) await releaseOrder(id);
-  }
+  if (id) await releaseOrder(id);
 }
 
 async function manageTriggerReassign() {
   const id = activeManageBookingId;
-  const evId = activeManageBookingEventId;
-  const kind = activeManageTargetKind;
   closeManageModal();
-  if (kind === 'booking') {
-    if (id || evId) await openDispatchModal(id, 'reassign', 'booking', evId);
-  } else {
-    if (id) await openDispatchModal(id, 'reassign', 'instant', '');
-  }
+  if (id) await openDispatchModal(id, 'reassign', 'instant', '');
 }
 
 async function manageTriggerCancel() {
   const id = activeManageBookingId;
-  const kind = activeManageTargetKind;
   closeManageModal();
-  if (kind === 'booking') {
-    alert('預約單請於預約日曆或系統後台取消');
-    return;
-  }
   if (id) await cancelOrder(id);
 }
 
@@ -1994,8 +1932,6 @@ function logout() {
   activeDispatchEventId = '';
   activeDispatchTargetKind = 'instant';
   activeManageBookingId = '';
-  activeManageBookingEventId = '';
-  activeManageTargetKind = 'instant';
   closeDispatchModal();
   closeManageModal();
   closeDriverAdminPinModal();
@@ -2527,7 +2463,7 @@ function buildExtraDetailsSection(order) {
   `;
 }
 
-/* ===== 預約單卡片渲染（跟足即時單排版、狀態顏色、跟進框、客人聯絡框與管理按鍵） ===== */
+/* ===== 預約單卡片渲染（跟足即時單卡片結構與操作；支援客人修改提示與「已知悉」） ===== */
 function buildBookingCardHtml(bk) {
   if (!bk) return '';
   const isAdmin = isCurrentUserAdmin();
@@ -2550,7 +2486,6 @@ function buildBookingCardHtml(bk) {
   const isCompleted = status === 'completed';
   const isContacted = status === 'contacted' || Boolean(contactedByName || contactedAt);
   const isClaimed = !isCompleted && (inProgress || Boolean(assignedName) || isContacted);
-
   const visualStatus = isCompleted ? 'completed' : (isClaimed ? 'claimed' : 'open');
   const canViewCustomerInfo = isAdmin || (isAssignedToMe && isClaimed);
 
@@ -2569,22 +2504,25 @@ function buildBookingCardHtml(bk) {
     : '';
 
   const headerActionsHtml = [];
-  if (!isCompleted && !isClaimed) {
+  if (!isCompleted && !isClaimed && isAdmin) {
+    headerActionsHtml.push(
+      `<button type="button" class="btn-header-mini btn-header-dispatch" onclick="openDispatchModal('${escapeDriverHtml(bookingCode)}', 'assign', 'booking', '${escapeDriverHtml(eventId)}')" title="派單">
+         <i class="fa-solid fa-paper-plane"></i> 派單
+       </button>`
+    );
+  }
+  if (!isCompleted && isClaimed) {
     if (isAdmin) {
       headerActionsHtml.push(
-        `<button type="button" class="btn-header-mini btn-header-dispatch" onclick="openDispatchModal('${escapeDriverHtml(bookingCode)}', 'assign', 'booking', '${escapeDriverHtml(eventId)}')" title="派單">
-           <i class="fa-solid fa-paper-plane"></i> 派單
+        `<button type="button" class="btn-header-mini btn-header-manage" onclick="openDispatchModal('${escapeDriverHtml(bookingCode)}', 'reassign', 'booking', '${escapeDriverHtml(eventId)}')" title="改派司機">
+           <i class="fa-solid fa-paper-plane"></i> 改派
          </button>`
+      );
+      headerActionsHtml.push(
+        `<button type="button" class="btn-secondary btn-header-mini" onclick="adminUpdateBooking('${escapeDriverHtml(bookingCode)}', '${escapeDriverHtml(eventId)}', 'release')" title="放出">放出</button>`
       );
     }
-  } else if (!isCompleted && isClaimed) {
-    if (isAdmin) {
-      headerActionsHtml.push(
-        `<button type="button" class="btn-header-mini btn-header-manage" onclick="openManageModal('${escapeDriverHtml(bookingCode)}', 'booking', '${escapeDriverHtml(eventId)}')" title="管理">
-           <i class="fa-solid fa-wrench"></i> 管理
-         </button>`
-      );
-    } else if (isAssignedToMe && !isContacted) {
+    if (isAdmin || isAssignedToMe) {
       headerActionsHtml.push(
         `<button type="button" class="btn-secondary btn-header-mini" onclick="adminUpdateBooking('${escapeDriverHtml(bookingCode)}', '${escapeDriverHtml(eventId)}', 'contacted')" title="已聯絡">已聯絡</button>`
       );
@@ -2621,7 +2559,7 @@ function buildBookingCardHtml(bk) {
     ? `<div class="driver-track-box">
          ${assignedName
            ? `<div style="font-weight:900;">
-                <i class="fa-solid fa-id-badge"></i> ${escapeDriverHtml(assignedName)}（${escapeDriverHtml(assignedPlate || '無車牌')}）·
+                <i class="fa-solid fa-id-badge"></i> ${escapeDriverHtml(assignedName)}${assignedPlate ? `（${escapeDriverHtml(assignedPlate)}）` : ''}·
                 ${assignedPhoneDigits
                   ? `<a href="tel:+852${escapeDriverHtml(assignedPhoneDigits)}" style="color:inherit; font-weight:900; text-decoration:underline;">${escapeDriverHtml(assignedPhone)}</a>`
                   : '<span>無電話</span>'}
@@ -2636,19 +2574,23 @@ function buildBookingCardHtml(bk) {
   );
 
   const pickupText = bk.pickup || bk.summary || '（請查看日曆行程詳情）';
-  const dropoffText = bk.dropoff || '-';
-  const stopsList = extractStops(Object.assign({}, bk, { stopovers: bk.stopovers }));
-  const stopsHtml = stopsList.map(st =>
+  const dropoffDisplay = formatDropoffDisplay(Object.assign({}, bk, { dropoff: bk.dropoff || '-' }));
+  const stops = extractStops(Object.assign({}, bk, { stopovers: bk.stopovers }));
+  const stopsHtml = stops.map(st =>
     `<div class="route-row"><span class="dot-stop">途</span><span>${escapeDriverHtml(st)}</span></div>`
   ).join('');
 
-  const remarksText = extractRemarks(bk);
-  const remarksRowHtml = remarksText
+  const fareMode = extractFareMode(bk);
+  const fareVal = bk.estimatedFare ?? bk.estimated_fare ?? '-';
+  const remarks = extractRemarks(bk);
+  const remarksRowHtml = remarks
     ? `<div class="info-row">
          <span class="info-label">備註</span>
-         <span class="info-val">${escapeDriverHtml(remarksText)}</span>
+         <span class="info-val">${escapeDriverHtml(remarks)}</span>
        </div>`
     : '';
+
+  const extraDetailsSection = buildExtraDetailsSection(bk);
 
   const customerDisplayName = extractCustomerDisplayName(bk);
   const customerSection = canViewCustomerInfo
@@ -2719,7 +2661,7 @@ function buildBookingCardHtml(bk) {
       <div class="route-box">
         <div class="route-row"><span class="dot-start">起</span><span>${escapeDriverHtml(pickupText)}</span></div>
         ${stopsHtml}
-        <div class="route-row"><span class="dot-end">終</span><span>${escapeDriverHtml(dropoffText)}</span></div>
+        <div class="route-row"><span class="dot-end">終</span><span>${escapeDriverHtml(dropoffDisplay)}</span></div>
       </div>
 
       <div class="info-list">
@@ -2730,16 +2672,17 @@ function buildBookingCardHtml(bk) {
         <div class="info-row-split">
           <div class="split-part">
             <span class="info-label">收費模式：</span>
-            <span class="info-val">${escapeDriverHtml(bk.fareMode || '正價')}</span>
+            <span class="info-val">${escapeDriverHtml(fareMode)}</span>
           </div>
           <div class="split-part">
             <span class="info-label">預計車費：</span>
-            <span class="fare-highlight">${bk.estimatedFare ? `HK$ ${escapeDriverHtml(bk.estimatedFare)}` : '-'}</span>
+            <span class="fare-highlight">${bk.estimatedFare ? `HK$ ${escapeDriverHtml(fareVal)}` : '-'}</span>
           </div>
         </div>
         ${remarksRowHtml}
       </div>
 
+      ${extraDetailsSection}
       ${customerSection}
       ${actionsHtml}
     </div>
