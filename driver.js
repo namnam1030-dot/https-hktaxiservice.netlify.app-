@@ -410,7 +410,7 @@ function compareBookingsNewestPlaced(a, b) {
   return getBookingPlacedTimeMs(b) - getBookingPlacedTimeMs(a);
 }
 
-/* ===== 狀態按鍵新訊息標記（防止輪詢重覆閃爍） ===== */
+/* ===== 狀態按鍵新訊息標記（穩定基準線，防止輪詢閃爍） ===== */
 function getAdminBadgeStorageKey() {
   return ADMIN_BADGE_SEEN_PREFIX + String(currentUser?.id || 'default');
 }
@@ -466,18 +466,20 @@ function setBadgeElementState(elId, hasNew, count) {
   const el = document.getElementById(elId);
   if (!el) return;
   const nextText = hasNew ? (count > 99 ? '99+' : (count > 0 ? String(count) : '新')) : '';
-  const isCurrentlyHidden = el.classList.contains('hidden');
+  const currentlyHidden = el.classList.contains('hidden');
 
   if (!hasNew) {
-    if (!isCurrentlyHidden || el.textContent !== '') {
-      el.textContent = '';
+    if (!currentlyHidden) {
       el.classList.add('hidden');
+      el.textContent = '';
     }
     return;
   }
 
-  if (isCurrentlyHidden || el.textContent !== nextText) {
+  if (el.textContent !== nextText) {
     el.textContent = nextText;
+  }
+  if (currentlyHidden) {
     el.classList.remove('hidden');
   }
 }
@@ -669,10 +671,10 @@ function markAdminBadgeSeen(bucketKey) {
   const latestMs = latestIso ? Date.parse(normalize24HourTimeStr(latestIso)) : 0;
   const nowIso = new Date().toISOString();
 
-  if (latestMs > 0 && latestMs >= prevMs) {
+  if (latestMs > 0 && latestMs > prevMs) {
     seenMap[bucketKey] = latestIso;
   } else if (!prevMs) {
-    seenMap[bucketKey] = nowIso;
+    seenMap[bucketKey] = latestMs > 0 ? latestIso : nowIso;
   }
 
   saveAdminBadgeSeenMap(seenMap);
