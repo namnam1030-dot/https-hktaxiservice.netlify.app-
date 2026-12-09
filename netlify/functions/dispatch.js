@@ -237,6 +237,7 @@ function mapCompletedBookingToOrderItem(bk) {
     reassignedTo: null,
     reassignedAt: null,
     reassignmentNote: null,
+    reassignmentLogs: [],
     completedAt: bk.contactedAt || (doneAtIso ? formatTimeHK(doneAtIso) : '已完成'),
     completedAtIso: doneAtIso,
     completedBy: bk.contactedByName || bk.claimedBy?.name || '已聯絡／完成',
@@ -833,87 +834,125 @@ exports.handler = async function (event) {
     }
   }
 
+  // 移除備註欄內舊有已改派標籤，不再將已改派寫入備註
   function stripReassignmentTag(remarksText) {
     return String(remarksText || '')
       .replace(/\s*\n?\[(?:已改派|改派|已指派)[：:][^\]]*\]/g, '')
       .trim();
   }
 
-  function appendReassignmentTag(remarksText, actorName, targetName) {
-    const cleanBase = stripReassignmentTag(remarksText);
-    const note = `已改派 · ${actorName} → ${targetName}`;
-    return cleanBase ? `${cleanBase}\n[${note}]` : `[${note}]`;
+  function formatReassignLineText(actorName, targetName) {
+    return `已改派 · ${actorName} → ${targetName}`;
   }
 
-  function parseReassignmentInfoFromRow(row) {
-    if (!row || typeof row !== 'object') {
-      return {
-        reassignedBy: null,
-        reassignedFrom: null,
-        reassignedTo: null,
-        reassignedAt: null,
-        reassignmentNote: null
-      };
-    }
-
+  function parseReassignmentLogsFromRow(row) {
+    if (!row || typeof row !== 'object') return [];
     const statusBucket = normalizeOrderStatusBucket(row.status);
-    if (statusBucket === 'open' || statusBucket === 'cancelled') {
-      return {
-        reassignedBy: null,
-        reassignedFrom: null,
-        reassignedTo: null,
-        reassignedAt: null,
-        reassignmentNote: null
-      };
+    if (statusBucket === 'open' || statusBucket === 'cancelled') return [];
+
+    const logs = [];
+    const pushLog = (item) => {
+      if (!item || !item.text) return;
+      const key = `${item.text}__${item.at || item.timeLabel || ''}`;
+      if (!logs.some((x) => `${x.text}__${x.at || x.timeLabel || ''}` === key)) {
+        logs.push(item);
+      }
+    };
+
+    if (Array.isArray(row.reassignment_logs)) {
+      row.reassignment_logs.forEach((entry) => {
+        if (!entry) return;
+        if (typeof entry === 'string') {
+          pushLog({
+            text: entry.trim(),
+            at: row.reassigned_at || null,
+            timeLabel: row.reassigned_at ? formatTimeHK(row.reassigned_at) : ''
+          });
+        } else if (typeof entry === 'object') {
+          const text = String(
+            entry.text ||
+            entry.note ||
+            (entry.by && entry.to ? formatReassignLineText(entry.by, entry.to) : '')
+          ).trim();
+          const at = entry.at || entry.reassigned_at || null;
+          pushLog({
+            by: entry.by || null,
+            from: entry.from || null,
+            to: entry.to || null,
+            at,
+            timeLabel: entry.timeLabel || (at ? formatTimeHK(at) : ''),
+            text
+          });
+        }
+      });
     }
 
+    const remarksStr = String(row.remarks || '');
+    const remarkMatches = remarksStr.match(/\[(?:已改派|改派|已指派)[：:][^\]]*\]/g) || [];
+    remarkMatches.forEach((tag) => {
+      const inner = tag.slice(1, -1).trim();
+      const m = inner.match(/^(?:已改派|改派|已指派)\s*[·：:]\s*([^→\n]+?)\s*→\s*(.+)$/);
+      pushLog({
+        by: m ? m[1].trim() : null,
+        from: null,
+        to: m ? m[2].trim() : null,
+        at: row.reassigned_at || null,
+        timeLabel: row.reassigned_at ? formatTimeHK(row.reassigned_at) : '',
+        text: m ? formatReassignLineText(m[1].trim(), m[2].trim()) : inner
+      });
+    });
+
+    const rawNote = String(row.reassignment_note || '').trim();
     const byVal = String(row.reassigned_by || row.assigned_by_name || '').trim();
     const fromVal = String(row.reassigned_from || row.previous_claimed_by_name || '').trim();
     const toVal = String(row.reassigned_to || row.claimed_by_name || '').trim();
     const atVal = row.reassigned_at || null;
-    const rawNote = String(row.reassignment_note || '').trim();
 
     if (rawNote) {
-      const parsedMatch = rawNote.match(/^(?:已改派|改派|已指派)\s*[·：:]\s*([^→\n]+?)\s*→\s*(.+)$/);
-      return {
-        reassignedBy: byVal || (parsedMatch ? parsedMatch[1].trim() : null),
-        reassignedFrom: fromVal || null,
-        reassignedTo: toVal || (parsedMatch ? parsedMatch[2].trim() : (row.claimed_by_name || null)),
-        reassignedAt: atVal,
-        reassignmentNote: rawNote
-      };
+      const m = rawNote.match(/^(?:已改派|改派|已指派)\s*[·：:]\s*([^→\n]+?)\s*→\s*(.+)$/);
+      pushLog({
+        by: byVal || (m ? m[1].trim() : null),
+        from: fromVal || null,
+        to: toVal || (m ? m[2].trim() : null),
+        at: atVal,
+        timeLabel: atVal ? formatTimeHK(atVal) : '',
+        text: m ? formatReassignLineText(m[1].trim(), m[2].trim()) : rawNote
+      });
+    } else if (byVal && toVal && row.assigned_by_admin) {
+      pushLog({
+        by: byVal,
+        from: fromVal || null,
+        to: toVal,
+        at: atVal,
+        timeLabel: atVal ? formatTimeHK(atVal) : '',
+        text: formatReassignLineText(byVal, toVal)
+      });
     }
 
-    const remarksStr = String(row.remarks || '');
-    const remarkMatch = remarksStr.match(/\[(?:已改派|改派|已指派)[：:][^\]]*\]/);
-    if (remarkMatch) {
-      const inner = remarkMatch[0].slice(1, -1).trim();
-      const parsedMatch = inner.match(/^(?:已改派|改派|已指派)\s*[·：:]\s*([^→\n]+?)\s*→\s*(.+)$/);
-      return {
-        reassignedBy: byVal || (parsedMatch ? parsedMatch[1].trim() : null),
-        reassignedFrom: fromVal || null,
-        reassignedTo: toVal || (parsedMatch ? parsedMatch[2].trim() : (row.claimed_by_name || null)),
-        reassignedAt: atVal,
-        reassignmentNote: inner
-      };
-    }
+    return logs;
+  }
 
-    if (byVal && toVal && row.assigned_by_admin) {
+  function parseReassignmentInfoFromRow(row) {
+    const logs = parseReassignmentLogsFromRow(row);
+    const latest = logs.length > 0 ? logs[logs.length - 1] : null;
+    if (!latest) {
       return {
-        reassignedBy: byVal,
-        reassignedFrom: fromVal || null,
-        reassignedTo: toVal,
-        reassignedAt: atVal,
-        reassignmentNote: `已改派 · ${byVal} → ${toVal}`
+        reassignedBy: null,
+        reassignedFrom: null,
+        reassignedTo: null,
+        reassignedAt: null,
+        reassignmentNote: null,
+        reassignmentLogs: []
       };
     }
 
     return {
-      reassignedBy: byVal || null,
-      reassignedFrom: fromVal || null,
-      reassignedTo: toVal || null,
-      reassignedAt: atVal,
-      reassignmentNote: null
+      reassignedBy: latest.by || null,
+      reassignedFrom: latest.from || null,
+      reassignedTo: latest.to || row?.claimed_by_name || null,
+      reassignedAt: latest.at || row?.reassigned_at || null,
+      reassignmentNote: latest.text,
+      reassignmentLogs: logs
     };
   }
 
@@ -1401,7 +1440,8 @@ exports.handler = async function (event) {
           reassignedFrom: null,
           reassignedTo: null,
           reassignedAt: null,
-          reassignmentNote: null
+          reassignmentNote: null,
+          reassignmentLogs: []
         };
 
     const fareMode = resolveFareModeFromRow(row);
@@ -1433,7 +1473,7 @@ exports.handler = async function (event) {
       tunnelNote: row.tunnel_note || '無',
       passengers: row.passengers || '-',
       luggages: row.luggages || '-',
-      remarks: isAdmin ? stripReassignmentTag(row.remarks || '') : (row.remarks || ''),
+      remarks: stripReassignmentTag(row.remarks || ''),
       customerName: row.customer_name || '客人',
       customerPhone: isAdmin || row.status !== 'open' ? row.customer_phone : null,
       claimedBy,
@@ -1445,6 +1485,7 @@ exports.handler = async function (event) {
       reassignedTo: reassignInfo.reassignedTo,
       reassignedAt: reassignInfo.reassignedAt,
       reassignmentNote: reassignInfo.reassignmentNote,
+      reassignmentLogs: reassignInfo.reassignmentLogs,
       completedAt: completedAtDisplay,
       completedAtIso: row.completed_at || null,
       completedBy: row.status === 'completed' ? (claimedBy?.name || '系統') : null,
@@ -2393,8 +2434,20 @@ exports.handler = async function (event) {
           '管理員';
         const prevDriverName = currentOrder?.claimed_by_name || null;
         const targetDriverName = dUser.display_name || dUser.login_code || '已指派司機';
-        const nextReassignNote = `已改派 · ${actorName} → ${targetDriverName}`;
-        const nextRemarks = appendReassignmentTag(currentOrder?.remarks || '', actorName, targetDriverName);
+        const nextReassignNote = formatReassignLineText(actorName, targetDriverName);
+        const cleanedRemarks = stripReassignmentTag(currentOrder?.remarks || '');
+        const prevLogs = parseReassignmentLogsFromRow(currentOrder);
+        const nextLogs = [
+          ...prevLogs,
+          {
+            by: actorName,
+            from: prevDriverName,
+            to: targetDriverName,
+            at: nowIso,
+            timeLabel: formatTimeHK(nowIso),
+            text: nextReassignNote
+          }
+        ];
 
         const fullPatch = {
           status: 'claimed',
@@ -2409,7 +2462,8 @@ exports.handler = async function (event) {
           reassigned_to: targetDriverName,
           reassigned_at: nowIso,
           reassignment_note: nextReassignNote,
-          remarks: nextRemarks
+          reassignment_logs: nextLogs,
+          remarks: cleanedRemarks
         };
 
         const fallbackPatch = {
@@ -2420,7 +2474,12 @@ exports.handler = async function (event) {
           claimed_by_plate: dUser.plate_no || '',
           assigned_by_admin: true,
           claimed_at: nowIso,
-          remarks: nextRemarks
+          reassigned_by: actorName,
+          reassigned_from: prevDriverName,
+          reassigned_to: targetDriverName,
+          reassigned_at: nowIso,
+          reassignment_note: nextReassignNote,
+          remarks: cleanedRemarks
         };
 
         const updated = await patchOrderSafe(
@@ -2449,7 +2508,10 @@ exports.handler = async function (event) {
           reassigned_to: updated[0].reassigned_to || targetDriverName,
           reassigned_at: updated[0].reassigned_at || nowIso,
           reassignment_note: updated[0].reassignment_note || nextReassignNote,
-          remarks: updated[0].remarks || nextRemarks
+          reassignment_logs: Array.isArray(updated[0].reassignment_logs) && updated[0].reassignment_logs.length > 0
+            ? updated[0].reassignment_logs
+            : nextLogs,
+          remarks: stripReassignmentTag(updated[0].remarks ?? cleanedRemarks)
         };
 
         return {
@@ -2482,6 +2544,7 @@ exports.handler = async function (event) {
           reassigned_to: null,
           reassigned_at: null,
           reassignment_note: null,
+          reassignment_logs: [],
           remarks: cleanedRemarks
         };
 
@@ -2493,6 +2556,11 @@ exports.handler = async function (event) {
           claimed_by_plate: null,
           assigned_by_admin: false,
           claimed_at: null,
+          reassigned_by: null,
+          reassigned_from: null,
+          reassigned_to: null,
+          reassigned_at: null,
+          reassignment_note: null,
           remarks: cleanedRemarks
         };
 
