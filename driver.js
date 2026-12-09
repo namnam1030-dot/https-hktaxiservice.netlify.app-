@@ -945,7 +945,7 @@ function syncAvailableDriversFromData(data) {
   }
 }
 
-/* ===== 狀態時間與經手人紀錄（以伺服器改派歷程為主，避免跨裝置／重覆疊加） ===== */
+/* ===== 狀態時間與經手人紀錄（以伺服器指派／改派歷程為主，避免跨裝置／重覆疊加） ===== */
 function readAuditLogs() {
   try {
     const raw = localStorage.getItem(AUDIT_LOG_STORAGE_KEY);
@@ -1091,15 +1091,15 @@ function getOrderAuditEntries(order) {
     : (Array.isArray(order?.reassignment_logs) ? order.reassignment_logs : []);
 
   const seenReassignKeys = new Set();
-  const pushReassignEntry = (actorText, timeText) => {
+  const pushReassignEntry = (actorText, timeText, label = '已改派') => {
     const cleanActor = String(actorText || '').trim();
     const cleanTime = formatAnyTimestamp(timeText);
     if (!cleanActor && !cleanTime) return;
-    const dedupeKey = `${cleanActor}|${cleanTime}`;
+    const dedupeKey = `${label}|${cleanActor}|${cleanTime}`;
     if (seenReassignKeys.has(dedupeKey)) return;
     seenReassignKeys.add(dedupeKey);
     entries.push({
-      label: '已改派',
+      label,
       actor: cleanActor,
       time: cleanTime
     });
@@ -1108,13 +1108,18 @@ function getOrderAuditEntries(order) {
   serverLogs.forEach(item => {
     if (!item) return;
     if (typeof item === 'string') {
-      const stripped = item.replace(/^已改派\s*[·：:]\s*/, '').trim();
-      pushReassignEntry(stripped, order.reassignedAt || order.reassigned_at || '');
+      const m = item.match(/^(已指派|已改派)\s*[·：:]\s*(.+)$/);
+      const label = m ? m[1] : '已改派';
+      const actorPart = m ? m[2].trim() : item.trim();
+      pushReassignEntry(actorPart, order.reassignedAt || order.reassigned_at || '', label);
     } else if (typeof item === 'object') {
+      const rawText = String(item.text || item.note || '').trim();
+      const m = rawText.match(/^(已指派|已改派)\s*[·：:]\s*(.+)$/);
+      const label = m ? m[1] : (item.kind === 'assign' ? '已指派' : '已改派');
       const actorPart = item.by && item.to
         ? `${item.by} → ${item.to}`
-        : String(item.text || item.note || '').replace(/^已改派\s*[·：:]\s*/, '').trim();
-      pushReassignEntry(actorPart, item.at || item.reassigned_at || item.timeLabel || '');
+        : (m ? m[2].trim() : rawText);
+      pushReassignEntry(actorPart, item.at || item.reassigned_at || item.timeLabel || '', label);
     }
   });
 
@@ -1125,7 +1130,8 @@ function getOrderAuditEntries(order) {
     if (reassignedTime || reassignedActor) {
       pushReassignEntry(
         reassignedActor + (reassignedTarget ? ` → ${reassignedTarget}` : ''),
-        reassignedTime
+        reassignedTime,
+        order.assignedByAdmin ? '已指派' : '已改派'
       );
     }
   }
@@ -2465,7 +2471,7 @@ function buildExtraDetailsSection(order) {
   `;
 }
 
-/* ===== 預約單卡片渲染（跟足即時單卡片結構與操作；支援客人修改提示與「已知悉」） ===== */
+/* ===== 預約單卡片渲染 ===== */
 function buildBookingCardHtml(bk) {
   if (!bk) return '';
   const isAdmin = isCurrentUserAdmin();
