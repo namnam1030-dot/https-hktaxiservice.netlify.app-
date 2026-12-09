@@ -945,7 +945,7 @@ function syncAvailableDriversFromData(data) {
   }
 }
 
-/* ===== 狀態時間與經手人紀錄（自動只保留一週內，支援多次改派逐行記錄） ===== */
+/* ===== 狀態時間與經手人紀錄（以伺服器改派歷程為主，避免跨裝置／重覆疊加） ===== */
 function readAuditLogs() {
   try {
     const raw = localStorage.getItem(AUDIT_LOG_STORAGE_KEY);
@@ -957,10 +957,7 @@ function readAuditLogs() {
     let changed = false;
     Object.keys(parsed).forEach(orderKey => {
       const entry = parsed[orderKey];
-      const historyList = Array.isArray(entry?.reassignedHistory) ? entry.reassignedHistory : [];
-      const historyMax = Math.max(0, ...historyList.map(h => Number(h?.ts) || 0));
       const latestTs = Math.max(
-        historyMax,
         0,
         ...Object.entries(entry || {})
           .filter(([k]) => k !== 'reassignedHistory')
@@ -1004,26 +1001,13 @@ function formatAnyTimestamp(rawTs) {
 }
 
 function recordLocalOrderAudit(bookingId, statusKey, actorName, detailNote) {
-  if (!bookingId) return;
+  if (!bookingId || statusKey === 'reassigned') return;
   const map = readAuditLogs();
   const key = String(bookingId);
   if (!map[key]) map[key] = {};
   const nowShort = formatNowHkShort();
   const nowTs = Date.now();
   const cleanActor = actorName || currentUser?.name || '系統';
-
-  if (statusKey === 'reassigned') {
-    const prevHistory = Array.isArray(map[key].reassignedHistory) ? map[key].reassignedHistory : [];
-    const lineText = detailNote ? `${cleanActor} → ${detailNote}` : cleanActor;
-    prevHistory.push({
-      actor: cleanActor,
-      target: detailNote || '',
-      lineText,
-      time: nowShort,
-      ts: nowTs
-    });
-    map[key].reassignedHistory = prevHistory;
-  }
 
   map[key][statusKey] = {
     actor: cleanActor,
@@ -1105,7 +1089,6 @@ function getOrderAuditEntries(order) {
   const serverLogs = Array.isArray(order?.reassignmentLogs)
     ? order.reassignmentLogs
     : (Array.isArray(order?.reassignment_logs) ? order.reassignment_logs : []);
-  const localHistory = Array.isArray(localMap.reassignedHistory) ? localMap.reassignedHistory : [];
 
   const seenReassignKeys = new Set();
   const pushReassignEntry = (actorText, timeText) => {
@@ -1135,16 +1118,10 @@ function getOrderAuditEntries(order) {
     }
   });
 
-  localHistory.forEach(item => {
-    if (!item) return;
-    const actorPart = item.lineText || (item.actor + (item.target ? ` → ${item.target}` : ''));
-    pushReassignEntry(actorPart, item.time || item.ts || '');
-  });
-
   if (entries.length === 0) {
-    const reassignedTime = formatAnyTimestamp(order.reassignedAt || order.reassigned_at || localMap.reassigned?.time);
-    const reassignedActor = order.reassignedBy || order.reassigned_by || localMap.reassigned?.actor || '';
-    const reassignedTarget = order.reassignedTo || order.reassigned_to || localMap.reassigned?.note || '';
+    const reassignedTime = formatAnyTimestamp(order.reassignedAt || order.reassigned_at || '');
+    const reassignedActor = order.reassignedBy || order.reassigned_by || '';
+    const reassignedTarget = order.reassignedTo || order.reassigned_to || '';
     if (reassignedTime || reassignedActor) {
       pushReassignEntry(
         reassignedActor + (reassignedTarget ? ` → ${reassignedTarget}` : ''),
@@ -3112,9 +3089,6 @@ async function adminAssignOrder(bookingId, targetDriverLoginCode, mode = 'assign
     if (!res.ok || !data.success) {
       alert(data.error || '指派失敗');
       return;
-    }
-    if (mode === 'reassign') {
-      recordLocalOrderAudit(bookingId, 'reassigned', currentUser.name, driver?.name || targetDriverLoginCode);
     }
     recordLocalOrderAudit(bookingId, 'claimed', driver?.name || targetDriverLoginCode);
     await refreshOrders();
