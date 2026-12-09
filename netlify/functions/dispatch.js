@@ -166,8 +166,13 @@ function getCalendarClientSafe() {
 
 function formatTimeHK(isoStr) {
   if (!isoStr) return null;
-  const d = new Date(isoStr);
-  if (Number.isNaN(d.getTime())) return String(isoStr);
+  const raw = String(isoStr).trim();
+  const hasTimezone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw);
+  const candidate = !hasTimezone && /^\d{4}-\d{2}-\d{2}[T\s]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(raw)
+    ? `${raw.replace(' ', 'T')}+08:00`
+    : raw;
+  const d = new Date(candidate);
+  if (Number.isNaN(d.getTime())) return raw;
   try {
     const parts = new Intl.DateTimeFormat('en-GB', {
       timeZone: 'Asia/Hong_Kong',
@@ -184,7 +189,7 @@ function formatTimeHK(isoStr) {
     const mo = String(map.month || '01').padStart(2, '0');
     return `${mo}/${dd} ${hh}:${mm}`;
   } catch {
-    return isoStr;
+    return raw;
   }
 }
 
