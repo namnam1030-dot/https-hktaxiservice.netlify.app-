@@ -1,7 +1,7 @@
-// ✅ HTML：網絡優先（確保反閃黑邏輯最新）
-// ✅ CSS / JS：緩存優先（加快載入，靠 CACHE_NAME 把關更新）
+// ✅ HTML：網絡優先（確保反閃黑及最新頁面邏輯）
+// ✅ CSS / JS：網絡優先（確保主畫面 App 即時同步最新代碼，離線時 fallback cache）
 // ✅ 圖片 / 字體：緩存優先
-const CACHE_NAME = 'taxi-service-__BUILD_VERSION__';
+const CACHE_NAME = 'taxi-service-20261209-v1';
 const urlsToCache = [
   '/',
   '/index.html',
@@ -80,10 +80,13 @@ self.addEventListener('fetch', event => {
   // 只處理同源請求
   if (url.origin !== self.location.origin) return;
 
+  // 永不攔截或快取 Netlify Functions API 請求
+  if (url.pathname.startsWith('/.netlify/functions/')) return;
+
   // 只處理 GET
   if (event.request.method !== 'GET') return;
 
-  // ── 1) HTML：網絡優先（確保反閃黑邏輯最新）──
+  // ── 1) HTML：網絡優先（確保反閃黑及最新介面）──
   if (isHTML(event.request)) {
     event.respondWith(
       fetchFresh(event.request)
@@ -101,19 +104,18 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // ── 2) CSS / JS：緩存優先（加快載入）──
+  // ── 2) CSS / JS：網絡優先（確保主畫面 App 同步最新腳本與樣式）──
   if (isCSSorJS(url)) {
     event.respondWith(
-      caches.match(event.request).then(cached => {
-        if (cached) return cached;
-        return fetchFresh(event.request).then(response => {
+      fetchFresh(event.request)
+        .then(response => {
           if (response && response.ok) {
             const copy = response.clone();
             caches.open(CACHE_NAME).then(cache => cache.put(event.request, copy));
           }
           return response;
-        });
-      })
+        })
+        .catch(() => caches.match(event.request))
     );
     return;
   }
