@@ -853,9 +853,18 @@ exports.handler = async function (event) {
     const logs = [];
     const pushLog = (item) => {
       if (!item || !item.text) return;
-      const key = `${item.text}__${item.at || item.timeLabel || ''}`;
-      if (!logs.some((x) => `${x.text}__${x.at || x.timeLabel || ''}` === key)) {
-        logs.push(item);
+      const ms = item.at ? Date.parse(item.at) : NaN;
+      const timeKey = !Number.isNaN(ms) ? String(ms) : String(item.timeLabel || '');
+      const key = `${item.text}__${timeKey}`;
+      if (!logs.some((x) => {
+        const xMs = x.at ? Date.parse(x.at) : NaN;
+        const xTimeKey = !Number.isNaN(xMs) ? String(xMs) : String(x.timeLabel || '');
+        return `${x.text}__${xTimeKey}` === key;
+      })) {
+        logs.push({
+          ...item,
+          _sortMs: !Number.isNaN(ms) ? ms : Number.MAX_SAFE_INTEGER
+        });
       }
     };
 
@@ -929,7 +938,9 @@ exports.handler = async function (event) {
       });
     }
 
-    return logs;
+    return logs
+      .sort((a, b) => a._sortMs - b._sortMs)
+      .map(({ _sortMs, ...rest }) => rest);
   }
 
   function parseReassignmentInfoFromRow(row) {
