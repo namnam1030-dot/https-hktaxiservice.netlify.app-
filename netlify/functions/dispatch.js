@@ -824,7 +824,7 @@ exports.handler = async function (event) {
       });
     } catch (err) {
       const msg = String(err?.message || '');
-      if (fallbackPatch && /column|does not exist|schema cache/i.test(msg)) {
+      if (fallbackPatch && /schema cache|column|does not exist|could not find/i.test(msg)) {
         return await sbRequest(`instant_orders?${filterQuery}`, {
           method: 'PATCH',
           body: JSON.stringify(fallbackPatch)
@@ -2449,7 +2449,7 @@ exports.handler = async function (event) {
           }
         ];
 
-        const fullPatch = {
+        const baseAssignPatch = {
           status: 'claimed',
           claimed_by_profile_id: dUser.id,
           claimed_by_name: dUser.display_name,
@@ -2457,30 +2457,20 @@ exports.handler = async function (event) {
           claimed_by_plate: dUser.plate_no || '',
           assigned_by_admin: true,
           claimed_at: nowIso,
-          reassigned_by: actorName,
-          reassigned_from: prevDriverName,
-          reassigned_to: targetDriverName,
-          reassigned_at: nowIso,
-          reassignment_note: nextReassignNote,
-          reassignment_logs: nextLogs,
           remarks: cleanedRemarks
         };
 
-        const fallbackPatch = {
-          status: 'claimed',
-          claimed_by_profile_id: dUser.id,
-          claimed_by_name: dUser.display_name,
-          claimed_by_phone: dUser.phone,
-          claimed_by_plate: dUser.plate_no || '',
-          assigned_by_admin: true,
-          claimed_at: nowIso,
+        const fullPatch = {
+          ...baseAssignPatch,
           reassigned_by: actorName,
           reassigned_from: prevDriverName,
           reassigned_to: targetDriverName,
           reassigned_at: nowIso,
           reassignment_note: nextReassignNote,
-          remarks: cleanedRemarks
+          reassignment_logs: nextLogs
         };
+
+        const fallbackPatch = { ...baseAssignPatch };
 
         const updated = await patchOrderSafe(
           `booking_id=eq.${encodeURIComponent(bookingId)}&${statusFilter}`,
@@ -2531,7 +2521,7 @@ exports.handler = async function (event) {
         const currentOrder = Array.isArray(currentRows) ? currentRows[0] : null;
         const cleanedRemarks = stripReassignmentTag(currentOrder?.remarks || '');
 
-        const fullReleasePatch = {
+        const baseReleasePatch = {
           status: 'open',
           claimed_by_profile_id: null,
           claimed_by_name: null,
@@ -2539,30 +2529,20 @@ exports.handler = async function (event) {
           claimed_by_plate: null,
           assigned_by_admin: false,
           claimed_at: null,
-          reassigned_by: null,
-          reassigned_from: null,
-          reassigned_to: null,
-          reassigned_at: null,
-          reassignment_note: null,
-          reassignment_logs: [],
           remarks: cleanedRemarks
         };
 
-        const fallbackReleasePatch = {
-          status: 'open',
-          claimed_by_profile_id: null,
-          claimed_by_name: null,
-          claimed_by_phone: null,
-          claimed_by_plate: null,
-          assigned_by_admin: false,
-          claimed_at: null,
+        const fullReleasePatch = {
+          ...baseReleasePatch,
           reassigned_by: null,
           reassigned_from: null,
           reassigned_to: null,
           reassigned_at: null,
           reassignment_note: null,
-          remarks: cleanedRemarks
+          reassignment_logs: []
         };
+
+        const fallbackReleasePatch = { ...baseReleasePatch };
 
         const updated = await patchOrderSafe(
           `booking_id=eq.${encodeURIComponent(bookingId)}`,
