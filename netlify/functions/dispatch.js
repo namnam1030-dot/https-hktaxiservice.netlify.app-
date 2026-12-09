@@ -854,13 +854,26 @@ exports.handler = async function (event) {
   }
 
   function formatAssignLineText(prefixLabel, actorName, targetName) {
-    return `${prefixLabel} · ${actorName} → ${targetName}`;
+    return targetName ? `${prefixLabel} · ${actorName} → ${targetName}` : `${prefixLabel} · ${actorName}`;
+  }
+
+  function inferLogKind(kind, text) {
+    const k = String(kind || '').trim().toLowerCase();
+    if (k === 'claim' || k === 'claimed') return 'claim';
+    if (k === 'release' || k === 'released') return 'release';
+    if (k === 'reassign' || k === 'reassigned') return 'reassign';
+    if (k === 'assign' || k === 'assigned') return 'assign';
+    if (k === 'cancel' || k === 'cancelled') return 'cancel';
+    if (/^已接單/.test(text)) return 'claim';
+    if (/^已放出/.test(text)) return 'release';
+    if (/^已改派/.test(text)) return 'reassign';
+    if (/^已指派/.test(text)) return 'assign';
+    if (/^已取消/.test(text)) return 'cancel';
+    return 'reassign';
   }
 
   function parseReassignmentLogsFromRow(row) {
     if (!row || typeof row !== 'object') return [];
-    const statusBucket = normalizeOrderStatusBucket(row.status);
-    if (statusBucket === 'open' || statusBucket === 'cancelled') return [];
 
     const logs = [];
     const pushLog = (item) => {
@@ -886,21 +899,31 @@ exports.handler = async function (event) {
       row.reassignment_logs.forEach((entry) => {
         if (!entry) return;
         if (typeof entry === 'string') {
+          const cleanText = entry.trim();
+          const at = row.reassigned_at || row.claimed_at || null;
           pushLog({
-            text: entry.trim(),
-            at: row.reassigned_at || null,
-            timeLabel: row.reassigned_at ? formatTimeHK(row.reassigned_at) : ''
+            kind: inferLogKind('', cleanText),
+            text: cleanText,
+            at,
+            timeLabel: at ? formatTimeHK(at) : ''
           });
         } else if (typeof entry === 'object') {
-          const prefix = entry.kind === 'assign' ? '已指派' : '已改派';
-          const text = String(
+          const rawText = String(
             entry.text ||
             entry.note ||
-            (entry.by && entry.to ? formatAssignLineText(prefix, entry.by, entry.to) : '')
+            (entry.by && entry.to ? formatAssignLineText(entry.kind === 'assign' ? '已指派' : '已改派', entry.by, entry.to) : '') ||
+            (entry.by ? `${entry.by}` : '')
           ).trim();
+          const kind = inferLogKind(entry.kind, rawText);
           const at = entry.at || entry.reassigned_at || null;
+          let text = rawText;
+          if (kind === 'claim' && !/^已接單/.test(text) && (entry.by || entry.to)) {
+            text = `已接單 · ${entry.by || entry.to}`;
+          } else if (kind === 'release' && !/^已放出/.test(text) && entry.by) {
+            text = entry.from ? `已放出 · ${entry.by}（${entry.from}）` : `已放出 · ${entry.by}`;
+          }
           pushLog({
-            kind: entry.kind || (/^已指派/.test(text) ? 'assign' : 'reassign'),
+            kind,
             by: entry.by || null,
             from: entry.from || null,
             to: entry.to || null,
@@ -913,34 +936,52 @@ exports.handler = async function (event) {
     }
 
     if (logs.length === 0) {
+      const statusBucket = normalizeOrderStatusBucket(row.status);
       const rawNote = String(row.reassignment_note || '').trim();
       const byVal = String(row.reassigned_by || row.assigned_by_name || '').trim();
       const fromVal = String(row.reassigned_from || row.previous_claimed_by_name || '').trim();
       const toVal = String(row.reassigned_to || row.claimed_by_name || '').trim();
-      const atVal = row.reassigned_at || null;
+      const atVal = row.reassigned_at || row.claimed_at || null;
 
-      if (rawNote) {
-        const m = rawNote.match(/^(已指派|已改派|改派)\s*[·：:]\s*([^→\n]+?)\s*→\s*(.+)$/);
-        const prefix = m ? (m[1] === '已指派' ? '已指派' : '已改派') : '已改派';
+      if (rawNote && statusBucket !== 'open') {
+        const m = rawNote.match(/^(已指派|已改派|改派|已接單|已放出)\s*[·：:]\s*(.+)$/);
+        const kind = inferLogKind('', m ? m[1] : rawNote);
+        const prefix =
+          kind === 'assign' ? '已指派' :
+          kind === 'claim' ? '已接單' :
+          kind === 'release' ? '已放出' : '已改派';
+        const restPart = m ? m[2].trim() : rawNote;
         pushLog({
-          kind: prefix === '已指派' ? 'assign' : 'reassign',
-          by: byVal || (m ? m[2].trim() : null),
+          kind,
+          by: byVal || null,
           from: fromVal || null,
-          to: toVal || (m ? m[3].trim() : null),
+          to: toVal || null,
           at: atVal,
           timeLabel: atVal ? formatTimeHK(atVal) : '',
-          text: m ? formatAssignLineText(prefix, m[2].trim(), m[3].trim()) : rawNote
+          text: m ? `${prefix} · ${restPart}` : rawNote
         });
-      } else if (byVal && toVal && row.assigned_by_admin) {
-        pushLog({
-          kind: 'assign',
-          by: byVal,
-          from: fromVal || null,
-          to: toVal,
-          at: atVal,
-          timeLabel: atVal ? formatTimeHK(atVal) : '',
-          text: formatAssignLineText('已指派', byVal, toVal)
-        });
+      } else if (row.claimed_by_name && row.claimed_at && statusBucket !== 'open') {
+        if (row.assigned_by_admin && byVal) {
+          pushLog({
+            kind: 'assign',
+            by: byVal,
+            from: fromVal || null,
+            to: row.claimed_by_name,
+            at: atVal,
+            timeLabel: atVal ? formatTimeHK(atVal) : '',
+            text: formatAssignLineText('已指派', byVal, row.claimed_by_name)
+          });
+        } else {
+          pushLog({
+            kind: 'claim',
+            by: row.claimed_by_name,
+            from: null,
+            to: row.claimed_by_name,
+            at: row.claimed_at,
+            timeLabel: formatTimeHK(row.claimed_at),
+            text: `已接單 · ${row.claimed_by_name}`
+          });
+        }
       }
     }
 
@@ -2105,20 +2146,49 @@ exports.handler = async function (event) {
           };
         }
 
-        const updated = await sbRequest(
-          `instant_orders?booking_id=eq.${encodeURIComponent(bookingId)}&status=eq.open`,
+        const nowIso = new Date().toISOString();
+        const actorName = driver.display_name || driver.login_code || '司機';
+        const claimLogText = `已接單 · ${actorName}`;
+        const prevLogs = Array.isArray(targetOrder?.reassignment_logs)
+          ? targetOrder.reassignment_logs
+          : parseReassignmentLogsFromRow(targetOrder);
+        const nextLogs = [
+          ...prevLogs,
           {
-            method: 'PATCH',
-            body: JSON.stringify({
-              status: 'claimed',
-              claimed_by_profile_id: driver.id,
-              claimed_by_name: driver.display_name,
-              claimed_by_phone: driver.phone,
-              claimed_by_plate: driver.plate_no || '',
-              assigned_by_admin: false,
-              claimed_at: new Date().toISOString()
-            })
+            kind: 'claim',
+            by: actorName,
+            from: null,
+            to: actorName,
+            at: nowIso,
+            timeLabel: formatTimeHK(nowIso),
+            text: claimLogText
           }
+        ];
+
+        const baseClaimPatch = {
+          status: 'claimed',
+          claimed_by_profile_id: driver.id,
+          claimed_by_name: driver.display_name,
+          claimed_by_phone: driver.phone,
+          claimed_by_plate: driver.plate_no || '',
+          assigned_by_admin: false,
+          claimed_at: nowIso
+        };
+
+        const fullClaimPatch = {
+          ...baseClaimPatch,
+          reassigned_by: actorName,
+          reassigned_from: null,
+          reassigned_to: actorName,
+          reassigned_at: nowIso,
+          reassignment_note: claimLogText,
+          reassignment_logs: nextLogs
+        };
+
+        const updated = await patchOrderSafe(
+          `booking_id=eq.${encodeURIComponent(bookingId)}&status=eq.open`,
+          fullClaimPatch,
+          baseClaimPatch
         );
 
         if (!Array.isArray(updated) || updated.length === 0) {
@@ -2129,12 +2199,19 @@ exports.handler = async function (event) {
           };
         }
 
+        const mergedClaimRow = {
+          ...updated[0],
+          reassignment_logs: Array.isArray(updated[0].reassignment_logs) && updated[0].reassignment_logs.length > 0
+            ? updated[0].reassignment_logs
+            : nextLogs
+        };
+
         return {
           statusCode: 200,
           headers,
           body: JSON.stringify({
             success: true,
-            order: formatOrderForRole(updated[0], 'driver')
+            order: formatOrderForRole(mergedClaimRow, 'driver')
           })
         };
       }
@@ -2542,6 +2619,30 @@ exports.handler = async function (event) {
         ).catch(() => []);
         const currentOrder = Array.isArray(currentRows) ? currentRows[0] : null;
         const cleanedRemarks = stripReassignmentTag(currentOrder?.remarks || '');
+        const nowIso = new Date().toISOString();
+        const actorName =
+          adminAuth.adminUser?.display_name ||
+          adminAuth.adminUser?.login_code ||
+          '管理員';
+        const prevDriverName = currentOrder?.claimed_by_name || null;
+        const releaseText = prevDriverName
+          ? `已放出 · ${actorName}（${prevDriverName}）`
+          : `已放出 · ${actorName}`;
+        const prevLogs = Array.isArray(currentOrder?.reassignment_logs)
+          ? currentOrder.reassignment_logs
+          : parseReassignmentLogsFromRow(currentOrder);
+        const nextLogs = [
+          ...prevLogs,
+          {
+            kind: 'release',
+            by: actorName,
+            from: prevDriverName,
+            to: null,
+            at: nowIso,
+            timeLabel: formatTimeHK(nowIso),
+            text: releaseText
+          }
+        ];
 
         const baseReleasePatch = {
           status: 'open',
@@ -2556,12 +2657,12 @@ exports.handler = async function (event) {
 
         const fullReleasePatch = {
           ...baseReleasePatch,
-          reassigned_by: null,
-          reassigned_from: null,
+          reassigned_by: actorName,
+          reassigned_from: prevDriverName,
           reassigned_to: null,
-          reassigned_at: null,
-          reassignment_note: null,
-          reassignment_logs: []
+          reassigned_at: nowIso,
+          reassignment_note: releaseText,
+          reassignment_logs: nextLogs
         };
 
         const fallbackReleasePatch = { ...baseReleasePatch };
@@ -2572,7 +2673,16 @@ exports.handler = async function (event) {
           fallbackReleasePatch
         );
 
-        const releasedOrder = Array.isArray(updated) ? updated[0] : null;
+        const rawReleased = Array.isArray(updated) && updated[0] ? updated[0] : null;
+        const releasedOrder = rawReleased
+          ? {
+              ...rawReleased,
+              reassignment_logs: Array.isArray(rawReleased.reassignment_logs) && rawReleased.reassignment_logs.length > 0
+                ? rawReleased.reassignment_logs
+                : nextLogs
+            }
+          : null;
+
         if (releasedOrder) {
           await broadcastNewOrderPush(releasedOrder).catch(() => {});
         }
