@@ -232,6 +232,11 @@ function mapCompletedBookingToOrderItem(bk) {
     claimedAt: bk.claimedAt || null,
     claimedAtIso: bk.claimedAtIso || null,
     assignedByAdmin: Boolean(bk.assignedByAdmin),
+    reassignedBy: null,
+    reassignedFrom: null,
+    reassignedTo: null,
+    reassignedAt: null,
+    reassignmentNote: null,
     completedAt: bk.contactedAt || (doneAtIso ? formatTimeHK(doneAtIso) : '已完成'),
     completedAtIso: doneAtIso,
     completedBy: bk.contactedByName || bk.claimedBy?.name || '已聯絡／完成',
@@ -828,6 +833,90 @@ exports.handler = async function (event) {
     }
   }
 
+  function stripReassignmentTag(remarksText) {
+    return String(remarksText || '')
+      .replace(/\s*\n?\[(?:已改派|改派|已指派)[：:][^\]]*\]/g, '')
+      .trim();
+  }
+
+  function appendReassignmentTag(remarksText, actorName, targetName) {
+    const cleanBase = stripReassignmentTag(remarksText);
+    const note = `已改派 · ${actorName} → ${targetName}`;
+    return cleanBase ? `${cleanBase}\n[${note}]` : `[${note}]`;
+  }
+
+  function parseReassignmentInfoFromRow(row) {
+    if (!row || typeof row !== 'object') {
+      return {
+        reassignedBy: null,
+        reassignedFrom: null,
+        reassignedTo: null,
+        reassignedAt: null,
+        reassignmentNote: null
+      };
+    }
+
+    const statusBucket = normalizeOrderStatusBucket(row.status);
+    if (statusBucket === 'open' || statusBucket === 'cancelled') {
+      return {
+        reassignedBy: null,
+        reassignedFrom: null,
+        reassignedTo: null,
+        reassignedAt: null,
+        reassignmentNote: null
+      };
+    }
+
+    const byVal = String(row.reassigned_by || row.assigned_by_name || '').trim();
+    const fromVal = String(row.reassigned_from || row.previous_claimed_by_name || '').trim();
+    const toVal = String(row.reassigned_to || row.claimed_by_name || '').trim();
+    const atVal = row.reassigned_at || null;
+    const rawNote = String(row.reassignment_note || '').trim();
+
+    if (rawNote) {
+      const parsedMatch = rawNote.match(/^(?:已改派|改派|已指派)\s*[·：:]\s*([^→\n]+?)\s*→\s*(.+)$/);
+      return {
+        reassignedBy: byVal || (parsedMatch ? parsedMatch[1].trim() : null),
+        reassignedFrom: fromVal || null,
+        reassignedTo: toVal || (parsedMatch ? parsedMatch[2].trim() : (row.claimed_by_name || null)),
+        reassignedAt: atVal,
+        reassignmentNote: rawNote
+      };
+    }
+
+    const remarksStr = String(row.remarks || '');
+    const remarkMatch = remarksStr.match(/\[(?:已改派|改派|已指派)[：:][^\]]*\]/);
+    if (remarkMatch) {
+      const inner = remarkMatch[0].slice(1, -1).trim();
+      const parsedMatch = inner.match(/^(?:已改派|改派|已指派)\s*[·：:]\s*([^→\n]+?)\s*→\s*(.+)$/);
+      return {
+        reassignedBy: byVal || (parsedMatch ? parsedMatch[1].trim() : null),
+        reassignedFrom: fromVal || null,
+        reassignedTo: toVal || (parsedMatch ? parsedMatch[2].trim() : (row.claimed_by_name || null)),
+        reassignedAt: atVal,
+        reassignmentNote: inner
+      };
+    }
+
+    if (byVal && toVal && row.assigned_by_admin) {
+      return {
+        reassignedBy: byVal,
+        reassignedFrom: fromVal || null,
+        reassignedTo: toVal,
+        reassignedAt: atVal,
+        reassignmentNote: `已改派 · ${byVal} → ${toVal}`
+      };
+    }
+
+    return {
+      reassignedBy: byVal || null,
+      reassignedFrom: fromVal || null,
+      reassignedTo: toVal || null,
+      reassignedAt: atVal,
+      reassignmentNote: null
+    };
+  }
+
   function isUuid(val) {
     return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
       String(val || '').trim()
@@ -1289,7 +1378,7 @@ exports.handler = async function (event) {
 
   function formatOrderForRole(row, role) {
     if (!row) return null;
-    const isAdmin = role === 'admin';
+    const isAdmin = String(role || '').toLowerCase() === 'admin';
     const claimedBy = row.claimed_by_profile_id
       ? {
           id: row.claimed_by_profile_id,
@@ -1305,6 +1394,15 @@ exports.handler = async function (event) {
     const cancelledByLabel = resolveCancelledByFromRow(row);
     const statusBucket = normalizeOrderStatusBucket(row.status);
     const eventMs = getOrderEventTimeMs(row, statusBucket);
+    const reassignInfo = isAdmin
+      ? parseReassignmentInfoFromRow(row)
+      : {
+          reassignedBy: null,
+          reassignedFrom: null,
+          reassignedTo: null,
+          reassignedAt: null,
+          reassignmentNote: null
+        };
 
     const fareMode = resolveFareModeFromRow(row);
     const customerMessage =
@@ -1335,13 +1433,18 @@ exports.handler = async function (event) {
       tunnelNote: row.tunnel_note || '無',
       passengers: row.passengers || '-',
       luggages: row.luggages || '-',
-      remarks: row.remarks || '',
+      remarks: isAdmin ? stripReassignmentTag(row.remarks || '') : (row.remarks || ''),
       customerName: row.customer_name || '客人',
       customerPhone: isAdmin || row.status !== 'open' ? row.customer_phone : null,
       claimedBy,
       claimedAt: claimedAtDisplay,
       claimedAtIso: row.claimed_at || null,
       assignedByAdmin: Boolean(row.assigned_by_admin),
+      reassignedBy: reassignInfo.reassignedBy,
+      reassignedFrom: reassignInfo.reassignedFrom,
+      reassignedTo: reassignInfo.reassignedTo,
+      reassignedAt: reassignInfo.reassignedAt,
+      reassignmentNote: reassignInfo.reassignmentNote,
       completedAt: completedAtDisplay,
       completedAtIso: row.completed_at || null,
       completedBy: row.status === 'completed' ? (claimedBy?.name || '系統') : null,
@@ -2277,21 +2380,53 @@ exports.handler = async function (event) {
           };
         }
 
+        const currentRows = await sbRequest(
+          `instant_orders?booking_id=eq.${encodeURIComponent(bookingId)}&limit=1`
+        ).catch(() => []);
+        const currentOrder = Array.isArray(currentRows) ? currentRows[0] : null;
+
         const statusFilter = action === 'reassign' ? 'status=eq.claimed' : 'status=eq.open';
-        const updated = await sbRequest(
-          `instant_orders?booking_id=eq.${encodeURIComponent(bookingId)}&${statusFilter}`,
-          {
-            method: 'PATCH',
-            body: JSON.stringify({
-              status: 'claimed',
-              claimed_by_profile_id: dUser.id,
-              claimed_by_name: dUser.display_name,
-              claimed_by_phone: dUser.phone,
-              claimed_by_plate: dUser.plate_no || '',
-              assigned_by_admin: true,
-              claimed_at: new Date().toISOString()
-            })
-          }
+        const nowIso = new Date().toISOString();
+        const actorName =
+          adminAuth.adminUser?.display_name ||
+          adminAuth.adminUser?.login_code ||
+          '管理員';
+        const prevDriverName = currentOrder?.claimed_by_name || null;
+        const targetDriverName = dUser.display_name || dUser.login_code || '已指派司機';
+        const nextReassignNote = `已改派 · ${actorName} → ${targetDriverName}`;
+        const nextRemarks = appendReassignmentTag(currentOrder?.remarks || '', actorName, targetDriverName);
+
+        const fullPatch = {
+          status: 'claimed',
+          claimed_by_profile_id: dUser.id,
+          claimed_by_name: dUser.display_name,
+          claimed_by_phone: dUser.phone,
+          claimed_by_plate: dUser.plate_no || '',
+          assigned_by_admin: true,
+          claimed_at: nowIso,
+          reassigned_by: actorName,
+          reassigned_from: prevDriverName,
+          reassigned_to: targetDriverName,
+          reassigned_at: nowIso,
+          reassignment_note: nextReassignNote,
+          remarks: nextRemarks
+        };
+
+        const fallbackPatch = {
+          status: 'claimed',
+          claimed_by_profile_id: dUser.id,
+          claimed_by_name: dUser.display_name,
+          claimed_by_phone: dUser.phone,
+          claimed_by_plate: dUser.plate_no || '',
+          assigned_by_admin: true,
+          claimed_at: nowIso,
+          remarks: nextRemarks
+        };
+
+        const updated = await patchOrderSafe(
+          `booking_id=eq.${encodeURIComponent(bookingId)}&${statusFilter}`,
+          fullPatch,
+          fallbackPatch
         );
 
         if (!Array.isArray(updated) || updated.length === 0) {
@@ -2307,31 +2442,64 @@ exports.handler = async function (event) {
           };
         }
 
+        const mergedUpdatedRow = {
+          ...updated[0],
+          reassigned_by: updated[0].reassigned_by || actorName,
+          reassigned_from: updated[0].reassigned_from ?? prevDriverName,
+          reassigned_to: updated[0].reassigned_to || targetDriverName,
+          reassigned_at: updated[0].reassigned_at || nowIso,
+          reassignment_note: updated[0].reassignment_note || nextReassignNote,
+          remarks: updated[0].remarks || nextRemarks
+        };
+
         return {
           statusCode: 200,
           headers,
           body: JSON.stringify({
             success: true,
-            order: formatOrderForRole(updated[0], 'admin')
+            order: formatOrderForRole(mergedUpdatedRow, 'admin')
           })
         };
       }
 
       if (action === 'release') {
-        const updated = await sbRequest(
-          `instant_orders?booking_id=eq.${encodeURIComponent(bookingId)}`,
-          {
-            method: 'PATCH',
-            body: JSON.stringify({
-              status: 'open',
-              claimed_by_profile_id: null,
-              claimed_by_name: null,
-              claimed_by_phone: null,
-              claimed_by_plate: null,
-              assigned_by_admin: false,
-              claimed_at: null
-            })
-          }
+        const currentRows = await sbRequest(
+          `instant_orders?booking_id=eq.${encodeURIComponent(bookingId)}&limit=1`
+        ).catch(() => []);
+        const currentOrder = Array.isArray(currentRows) ? currentRows[0] : null;
+        const cleanedRemarks = stripReassignmentTag(currentOrder?.remarks || '');
+
+        const fullReleasePatch = {
+          status: 'open',
+          claimed_by_profile_id: null,
+          claimed_by_name: null,
+          claimed_by_phone: null,
+          claimed_by_plate: null,
+          assigned_by_admin: false,
+          claimed_at: null,
+          reassigned_by: null,
+          reassigned_from: null,
+          reassigned_to: null,
+          reassigned_at: null,
+          reassignment_note: null,
+          remarks: cleanedRemarks
+        };
+
+        const fallbackReleasePatch = {
+          status: 'open',
+          claimed_by_profile_id: null,
+          claimed_by_name: null,
+          claimed_by_phone: null,
+          claimed_by_plate: null,
+          assigned_by_admin: false,
+          claimed_at: null,
+          remarks: cleanedRemarks
+        };
+
+        const updated = await patchOrderSafe(
+          `booking_id=eq.${encodeURIComponent(bookingId)}`,
+          fullReleasePatch,
+          fallbackReleasePatch
         );
 
         const releasedOrder = Array.isArray(updated) ? updated[0] : null;
