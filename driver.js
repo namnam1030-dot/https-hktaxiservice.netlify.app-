@@ -988,15 +988,22 @@ function formatNowHkShort() {
 function formatAnyTimestamp(rawTs) {
   if (!rawTs) return '';
   const str = normalize24HourTimeStr(String(rawTs).trim());
-  const isoMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})[T\s](\d{1,2}):(\d{2})/);
-  if (isoMatch) {
-    const hh = normalizeHour24(isoMatch[4]);
-    return `${isoMatch[2]}/${isoMatch[3]} ${hh}:${isoMatch[5]}`;
+
+  const shortMatch = str.match(/^(\d{2}\/\d{2})\s+(\d{1,2}):(\d{2})$/);
+  if (shortMatch) {
+    return `${shortMatch[1]} ${normalizeHour24(shortMatch[2])}:${shortMatch[3]}`;
   }
-  const d = new Date(str);
+
+  const hasTimezone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(str);
+  const normalizedIso = !hasTimezone && /^\d{4}-\d{2}-\d{2}[T\s]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(str)
+    ? `${str.replace(' ', 'T')}+08:00`
+    : str;
+
+  const d = new Date(normalizedIso);
   if (!Number.isNaN(d.getTime())) {
     return formatDateParts24Hk(d, false);
   }
+
   return normalize24HourTimeStr(str);
 }
 
