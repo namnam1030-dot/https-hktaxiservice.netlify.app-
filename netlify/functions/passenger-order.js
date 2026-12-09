@@ -73,6 +73,102 @@ exports.handler = async function (event) {
     }
   }
 
+  function parseDiscordWebhook(url) {
+    if (!url) return null;
+    const match = String(url).match(/\/webhooks\/(\d+)\/([^/?#]+)/);
+    return match ? { id: match[1], token: match[2] } : null;
+  }
+
+  async function cleanupExternalMessagesOnCancel(row = {}) {
+    if (process.env.SKIP_EXTERNAL_NOTIFY === 'true' || !row) return;
+
+    const tasks = [];
+
+    const tgToken = process.env.TELEGRAM_BOT_TOKEN;
+    const tgChatId =
+      row.telegram_chat_id ||
+      row.tg_chat_id ||
+      process.env.TELEGRAM_CHAT_ID_INSTANT ||
+      process.env.TELEGRAM_CHAT_ID_BOOKING ||
+      '';
+    const tgMsgIdRaw = row.telegram_message_id || row.tg_message_id || '';
+    const parsedTgMsgId = parseInt(String(tgMsgIdRaw).trim(), 10);
+
+    if (tgToken && tgChatId && Number.isFinite(parsedTgMsgId)) {
+      tasks.push(
+        fetch(`https://api.telegram.org/bot${tgToken}/deleteMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: String(tgChatId).trim(),
+            message_id: parsedTgMsgId
+          })
+        })
+          .then(async (res) => {
+            const json = await res.json().catch(() => null);
+            if (!res.ok || !json?.ok) {
+              console.warn('[Passenger Cancel Telegram Delete]', json?.description || res.status);
+            }
+          })
+          .catch((e) => {
+            console.warn('[Passenger Cancel Telegram Delete Error]', e?.message || e);
+          })
+      );
+    }
+
+    const dcMsgId = String(row.discord_message_id || row.dc_message_id || '').trim();
+    const dcBotToken = process.env.DISCORD_BOT_TOKEN;
+    const dcChannelId = String(row.discord_channel_id || row.dc_channel_id || '').trim();
+    const dcWebhook =
+      process.env.DISCORD_WEBHOOK_INSTANT ||
+      process.env.DISCORD_WEBHOOK_BOOKING ||
+      '';
+
+    if (dcMsgId) {
+      if (dcBotToken && dcChannelId) {
+        tasks.push(
+          fetch(
+            `https://discord.com/api/v10/channels/${encodeURIComponent(dcChannelId)}/messages/${encodeURIComponent(dcMsgId)}`,
+            {
+              method: 'DELETE',
+              headers: { Authorization: `Bot ${dcBotToken}` }
+            }
+          )
+            .then((res) => {
+              if (!res.ok && res.status !== 404) {
+                console.warn('[Passenger Cancel Discord Bot Delete]', res.status);
+              }
+            })
+            .catch((e) => {
+              console.warn('[Passenger Cancel Discord Bot Delete Error]', e?.message || e);
+            })
+        );
+      } else {
+        const wh = parseDiscordWebhook(dcWebhook);
+        if (wh) {
+          tasks.push(
+            fetch(
+              `https://discord.com/api/webhooks/${wh.id}/${wh.token}/messages/${encodeURIComponent(dcMsgId)}`,
+              { method: 'DELETE' }
+            )
+              .then((res) => {
+                if (!res.ok && res.status !== 404) {
+                  console.warn('[Passenger Cancel Discord Webhook Delete]', res.status);
+                }
+              })
+              .catch((e) => {
+                console.warn('[Passenger Cancel Discord Webhook Delete Error]', e?.message || e);
+              })
+          );
+        }
+      }
+    }
+
+    if (tasks.length > 0) {
+      await Promise.allSettled(tasks);
+    }
+  }
+
   function normalizeDigits(phone) {
     const digits = String(phone || '').replace(/\D/g, '');
     if (digits.length > 8 && digits.startsWith('852')) {
@@ -320,7 +416,7 @@ exports.handler = async function (event) {
 
       const nowIso = new Date().toISOString();
       const cancelled = await patchOrderSafe(
-        `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&status=eq.open`,
+        `booking_id=eq.${encodeURIComponent(cleanBookingId)}&status=eq.open`,
         {
           status: 'cancelled',
           cancelled_at: nowIso,
@@ -347,10 +443,20 @@ exports.handler = async function (event) {
         };
       }
 
+      const cancelledRow = {
+        ...order,
+        ...cancelled[0],
+        status: 'cancelled',
+        cancelled_at: cancelled[0].cancelled_at || nowIso,
+        cancelled_by: cancelled[0].cancelled_by || '客人自行取消'
+      };
+
+      await cleanupExternalMessagesOnCancel(cancelledRow);
+
       return {
         statusCode: 200,
         headers,
-        body: JSON.stringify({ success: true, order: formatSafeOrder(cancelled[0]) })
+        body: JSON.stringify({ success: true, order: formatSafeOrder(cancelledRow) })
       };
     }
 
