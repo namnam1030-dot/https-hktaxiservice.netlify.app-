@@ -45,6 +45,7 @@ let activeDispatchTargetKind = 'instant'; // 'instant' | 'booking'
 let activeDispatchMode = 'assign';
 let activeManageBookingId = '';
 let pollTimer = null;
+let isRefreshingOrders = false;
 let isVerifyingDriverAdminPin = false;
 let isLoggingIn = false;
 let swRegistration = null;
@@ -667,6 +668,20 @@ async function registerAppServiceWorker() {
   try {
     const reg = await navigator.serviceWorker.register('/sw.js');
     swRegistration = reg;
+    reg.addEventListener('updatefound', () => {
+      const installing = reg.installing;
+      if (!installing) return;
+      installing.addEventListener('statechange', () => {
+        if (installing.state === 'installed' && navigator.serviceWorker.controller && currentUser) {
+          refreshOrders();
+        }
+      });
+    });
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (currentUser) {
+        refreshOrders();
+      }
+    });
     return reg;
   } catch (e) {
     return null;
@@ -930,7 +945,7 @@ function syncAvailableDriversFromData(data) {
   }
 }
 
-/* ===== 狀態時間與經手人紀錄（自動只保留一週內） ===== */
+/* ===== 狀態時間與經手人紀錄（自動只保留一週內，支援多次改派逐行記錄） ===== */
 function readAuditLogs() {
   try {
     const raw = localStorage.getItem(AUDIT_LOG_STORAGE_KEY);
@@ -942,9 +957,14 @@ function readAuditLogs() {
     let changed = false;
     Object.keys(parsed).forEach(orderKey => {
       const entry = parsed[orderKey];
+      const historyList = Array.isArray(entry?.reassignedHistory) ? entry.reassignedHistory : [];
+      const historyMax = Math.max(0, ...historyList.map(h => Number(h?.ts) || 0));
       const latestTs = Math.max(
+        historyMax,
         0,
-        ...Object.values(entry || {}).map(v => Number(v?.ts) || 0)
+        ...Object.entries(entry || {})
+          .filter(([k]) => k !== 'reassignedHistory')
+          .map(([, v]) => Number(v?.ts) || 0)
       );
       if (latestTs > 0 && latestTs < cutoff) {
         delete parsed[orderKey];
@@ -988,12 +1008,39 @@ function recordLocalOrderAudit(bookingId, statusKey, actorName, detailNote) {
   const map = readAuditLogs();
   const key = String(bookingId);
   if (!map[key]) map[key] = {};
+  const nowShort = formatNowHkShort();
+  const nowTs = Date.now();
+  const cleanActor = actorName || currentUser?.name || '系統';
+
+  if (statusKey === 'reassigned') {
+    const prevHistory = Array.isArray(map[key].reassignedHistory) ? map[key].reassignedHistory : [];
+    const lineText = detailNote ? `${cleanActor} → ${detailNote}` : cleanActor;
+    prevHistory.push({
+      actor: cleanActor,
+      target: detailNote || '',
+      lineText,
+      time: nowShort,
+      ts: nowTs
+    });
+    map[key].reassignedHistory = prevHistory;
+  }
+
   map[key][statusKey] = {
-    actor: actorName || currentUser?.name || '系統',
-    time: formatNowHkShort(),
-    ts: Date.now(),
+    actor: cleanActor,
+    time: nowShort,
+    ts: nowTs,
     note: detailNote || ''
   };
+  saveAuditLogs(map);
+}
+
+function clearLocalOrderReassignAudit(bookingId) {
+  if (!bookingId) return;
+  const map = readAuditLogs();
+  const key = String(bookingId);
+  if (!map[key]) return;
+  delete map[key].reassigned;
+  delete map[key].reassignedHistory;
   saveAuditLogs(map);
 }
 
@@ -1055,15 +1102,55 @@ function getOrderAuditEntries(order) {
   const localMap = readAuditLogs()[oid] || {};
   const entries = [];
 
-  const reassignedTime = formatAnyTimestamp(order.reassignedAt || order.reassigned_at || localMap.reassigned?.time);
-  const reassignedActor = order.reassignedBy || order.reassigned_by || localMap.reassigned?.actor || '';
-  const reassignedTarget = order.reassignedTo || order.reassigned_to || localMap.reassigned?.note || '';
-  if (reassignedTime || reassignedActor) {
+  const serverLogs = Array.isArray(order?.reassignmentLogs)
+    ? order.reassignmentLogs
+    : (Array.isArray(order?.reassignment_logs) ? order.reassignment_logs : []);
+  const localHistory = Array.isArray(localMap.reassignedHistory) ? localMap.reassignedHistory : [];
+
+  const seenReassignKeys = new Set();
+  const pushReassignEntry = (actorText, timeText) => {
+    const cleanActor = String(actorText || '').trim();
+    const cleanTime = formatAnyTimestamp(timeText);
+    if (!cleanActor && !cleanTime) return;
+    const dedupeKey = `${cleanActor}|${cleanTime}`;
+    if (seenReassignKeys.has(dedupeKey)) return;
+    seenReassignKeys.add(dedupeKey);
     entries.push({
       label: '已改派',
-      actor: reassignedActor + (reassignedTarget ? ` → ${reassignedTarget}` : ''),
-      time: reassignedTime
+      actor: cleanActor,
+      time: cleanTime
     });
+  };
+
+  serverLogs.forEach(item => {
+    if (!item) return;
+    if (typeof item === 'string') {
+      const stripped = item.replace(/^已改派\s*[·：:]\s*/, '').trim();
+      pushReassignEntry(stripped, order.reassignedAt || order.reassigned_at || '');
+    } else if (typeof item === 'object') {
+      const actorPart = item.by && item.to
+        ? `${item.by} → ${item.to}`
+        : String(item.text || item.note || '').replace(/^已改派\s*[·：:]\s*/, '').trim();
+      pushReassignEntry(actorPart, item.at || item.reassigned_at || item.timeLabel || '');
+    }
+  });
+
+  localHistory.forEach(item => {
+    if (!item) return;
+    const actorPart = item.lineText || (item.actor + (item.target ? ` → ${item.target}` : ''));
+    pushReassignEntry(actorPart, item.time || item.ts || '');
+  });
+
+  if (entries.length === 0) {
+    const reassignedTime = formatAnyTimestamp(order.reassignedAt || order.reassigned_at || localMap.reassigned?.time);
+    const reassignedActor = order.reassignedBy || order.reassigned_by || localMap.reassigned?.actor || '';
+    const reassignedTarget = order.reassignedTo || order.reassigned_to || localMap.reassigned?.note || '';
+    if (reassignedTime || reassignedActor) {
+      pushReassignEntry(
+        reassignedActor + (reassignedTarget ? ` → ${reassignedTarget}` : ''),
+        reassignedTime
+      );
+    }
   }
 
   const isCancelled = isOrderCancelled(order);
@@ -1927,9 +2014,11 @@ function setWeeklyFilter(filterKey) {
 }
 
 async function refreshOrders() {
-  if (!currentUser) return;
+  if (!currentUser || isRefreshingOrders) return;
+  isRefreshingOrders = true;
   try {
-    const res = await fetch(`${DISPATCH_API_URL}?userId=${encodeURIComponent(currentUser.id)}`);
+    const url = `${DISPATCH_API_URL}?userId=${encodeURIComponent(currentUser.id)}&_t=${Date.now()}`;
+    const res = await fetch(url, { cache: 'no-store' });
     const data = await res.json();
     if (res.ok && data.success) {
       syncAvailableDriversFromData(data);
@@ -1949,6 +2038,8 @@ async function refreshOrders() {
     }
   } catch (e) {
     console.error('讀取訂單失敗', e);
+  } finally {
+    isRefreshingOrders = false;
   }
 }
 
@@ -2151,7 +2242,9 @@ function formatEstimatedFareDisplay(rawFare) {
 
 function extractRemarks(order) {
   const raw = order.remarks ?? order.remark ?? order.note ?? '';
-  const text = String(raw || '').trim();
+  const text = String(raw || '')
+    .replace(/\s*\n?\[(?:已改派|改派|已指派)[：:][^\]]*\]/g, '')
+    .trim();
   if (!text) return '';
   const lower = text.toLowerCase();
   if (['無', '沒有', '冇', 'none', 'nil', 'na', 'n/a', '-'].includes(lower)) return '';
@@ -2798,7 +2891,7 @@ function buildOrderCardHtml(order, isAdmin) {
     }
   }
 
-  const auditEntries = getOrderAuditEntries(order);
+  const auditEntries = isAdmin ? getOrderAuditEntries(order) : [];
   const auditSectionHtml = auditEntries.length > 0
     ? `<div class="status-audit-box">
          ${auditEntries.map(e => `
@@ -3115,6 +3208,7 @@ async function releaseOrder(bookingId) {
       alert(data.error || '放出訂單失敗');
       return;
     }
+    clearLocalOrderReassignAudit(bookingId);
     await refreshOrders();
   } catch (e) {
     alert('放出訂單請求失敗');
@@ -3199,6 +3293,12 @@ document.addEventListener('visibilitychange', function() {
   if (document.visibilityState === 'visible' && currentUser) {
     refreshOrders();
     syncPushSubscriptionForCurrentUser();
+  }
+});
+
+window.addEventListener('pageshow', function() {
+  if (currentUser) {
+    refreshOrders();
   }
 });
 
