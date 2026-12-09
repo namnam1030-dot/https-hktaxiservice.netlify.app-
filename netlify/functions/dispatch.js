@@ -166,15 +166,23 @@ function getCalendarClientSafe() {
 
 function formatTimeHK(isoStr) {
   if (!isoStr) return null;
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return String(isoStr);
   try {
-    return new Date(isoStr).toLocaleString('zh-HK', {
+    const parts = new Intl.DateTimeFormat('en-GB', {
       timeZone: 'Asia/Hong_Kong',
       month: '2-digit',
       day: '2-digit',
       hour: '2-digit',
       minute: '2-digit',
       hour12: false
-    });
+    }).formatToParts(d);
+    const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+    const hh = String(map.hour || '00').padStart(2, '0') === '24' ? '00' : String(map.hour || '00').padStart(2, '0');
+    const mm = String(map.minute || '00').padStart(2, '0');
+    const dd = String(map.day || '01').padStart(2, '0');
+    const mo = String(map.month || '01').padStart(2, '0');
+    return `${mo}/${dd} ${hh}:${mm}`;
   } catch {
     return isoStr;
   }
@@ -834,15 +842,14 @@ exports.handler = async function (event) {
     }
   }
 
-  // 移除備註欄內舊有已改派標籤，不再將已改派寫入備註
   function stripReassignmentTag(remarksText) {
     return String(remarksText || '')
       .replace(/\s*\n?\[(?:已改派|改派|已指派)[：:][^\]]*\]/g, '')
       .trim();
   }
 
-  function formatReassignLineText(actorName, targetName) {
-    return `已改派 · ${actorName} → ${targetName}`;
+  function formatAssignLineText(prefixLabel, actorName, targetName) {
+    return `${prefixLabel} · ${actorName} → ${targetName}`;
   }
 
   function parseReassignmentLogsFromRow(row) {
@@ -855,7 +862,6 @@ exports.handler = async function (event) {
       if (!item || !item.text) return;
       const ms = item.at ? Date.parse(item.at) : NaN;
       const sortMs = !Number.isNaN(ms) ? ms : Number.MAX_SAFE_INTEGER;
-      // 同一改派句子且時間相距 15 秒內視為重覆提交；不同時間點則保留
       const isDuplicate = logs.some((x) => {
         if (x.text !== item.text) return false;
         if (x._sortMs === Number.MAX_SAFE_INTEGER || sortMs === Number.MAX_SAFE_INTEGER) {
@@ -881,13 +887,15 @@ exports.handler = async function (event) {
             timeLabel: row.reassigned_at ? formatTimeHK(row.reassigned_at) : ''
           });
         } else if (typeof entry === 'object') {
+          const prefix = entry.kind === 'assign' ? '已指派' : '已改派';
           const text = String(
             entry.text ||
             entry.note ||
-            (entry.by && entry.to ? formatReassignLineText(entry.by, entry.to) : '')
+            (entry.by && entry.to ? formatAssignLineText(prefix, entry.by, entry.to) : '')
           ).trim();
           const at = entry.at || entry.reassigned_at || null;
           pushLog({
+            kind: entry.kind || (/^已指派/.test(text) ? 'assign' : 'reassign'),
             by: entry.by || null,
             from: entry.from || null,
             to: entry.to || null,
@@ -907,23 +915,26 @@ exports.handler = async function (event) {
       const atVal = row.reassigned_at || null;
 
       if (rawNote) {
-        const m = rawNote.match(/^(?:已改派|改派|已指派)\s*[·：:]\s*([^→\n]+?)\s*→\s*(.+)$/);
+        const m = rawNote.match(/^(已指派|已改派|改派)\s*[·：:]\s*([^→\n]+?)\s*→\s*(.+)$/);
+        const prefix = m ? (m[1] === '已指派' ? '已指派' : '已改派') : '已改派';
         pushLog({
-          by: byVal || (m ? m[1].trim() : null),
+          kind: prefix === '已指派' ? 'assign' : 'reassign',
+          by: byVal || (m ? m[2].trim() : null),
           from: fromVal || null,
-          to: toVal || (m ? m[2].trim() : null),
+          to: toVal || (m ? m[3].trim() : null),
           at: atVal,
           timeLabel: atVal ? formatTimeHK(atVal) : '',
-          text: m ? formatReassignLineText(m[1].trim(), m[2].trim()) : rawNote
+          text: m ? formatAssignLineText(prefix, m[2].trim(), m[3].trim()) : rawNote
         });
       } else if (byVal && toVal && row.assigned_by_admin) {
         pushLog({
+          kind: 'assign',
           by: byVal,
           from: fromVal || null,
           to: toVal,
           at: atVal,
           timeLabel: atVal ? formatTimeHK(atVal) : '',
-          text: formatReassignLineText(byVal, toVal)
+          text: formatAssignLineText('已指派', byVal, toVal)
         });
       }
     }
@@ -2427,7 +2438,9 @@ exports.handler = async function (event) {
         ).catch(() => []);
         const currentOrder = Array.isArray(currentRows) ? currentRows[0] : null;
 
-        const statusFilter = action === 'reassign' ? 'status=eq.claimed' : 'status=eq.open';
+        const isReassign = action === 'reassign';
+        const linePrefix = isReassign ? '已改派' : '已指派';
+        const statusFilter = isReassign ? 'status=eq.claimed' : 'status=eq.open';
         const nowIso = new Date().toISOString();
         const actorName =
           adminAuth.adminUser?.display_name ||
@@ -2435,24 +2448,23 @@ exports.handler = async function (event) {
           '管理員';
         const prevDriverName = currentOrder?.claimed_by_name || null;
         const targetDriverName = dUser.display_name || dUser.login_code || '已指派司機';
-        const nextReassignNote = formatReassignLineText(actorName, targetDriverName);
+        const nextReassignNote = formatAssignLineText(linePrefix, actorName, targetDriverName);
         const cleanedRemarks = stripReassignmentTag(currentOrder?.remarks || '');
         const prevLogs = Array.isArray(currentOrder?.reassignment_logs)
           ? currentOrder.reassignment_logs
           : parseReassignmentLogsFromRow(currentOrder);
-        const nextLogs = action === 'reassign'
-          ? [
-              ...prevLogs,
-              {
-                by: actorName,
-                from: prevDriverName,
-                to: targetDriverName,
-                at: nowIso,
-                timeLabel: formatTimeHK(nowIso),
-                text: nextReassignNote
-              }
-            ]
-          : prevLogs;
+        const nextLogs = [
+          ...prevLogs,
+          {
+            kind: isReassign ? 'reassign' : 'assign',
+            by: actorName,
+            from: prevDriverName,
+            to: targetDriverName,
+            at: nowIso,
+            timeLabel: formatTimeHK(nowIso),
+            text: nextReassignNote
+          }
+        ];
 
         const baseAssignPatch = {
           status: 'claimed',
@@ -2467,16 +2479,12 @@ exports.handler = async function (event) {
 
         const fullPatch = {
           ...baseAssignPatch,
-          ...(action === 'reassign'
-            ? {
-                reassigned_by: actorName,
-                reassigned_from: prevDriverName,
-                reassigned_to: targetDriverName,
-                reassigned_at: nowIso,
-                reassignment_note: nextReassignNote,
-                reassignment_logs: nextLogs
-              }
-            : {})
+          reassigned_by: actorName,
+          reassigned_from: prevDriverName,
+          reassigned_to: targetDriverName,
+          reassigned_at: nowIso,
+          reassignment_note: nextReassignNote,
+          reassignment_logs: nextLogs
         };
 
         const fallbackPatch = { ...baseAssignPatch };
@@ -2493,7 +2501,7 @@ exports.handler = async function (event) {
             headers,
             body: JSON.stringify({
               success: false,
-              error: action === 'reassign'
+              error: isReassign
                 ? '只可改派進行中（已接單）嘅訂單'
                 : '訂單已被接走、已完成或已取消，未能指派'
             })
@@ -2502,18 +2510,14 @@ exports.handler = async function (event) {
 
         const mergedUpdatedRow = {
           ...updated[0],
-          ...(action === 'reassign'
-            ? {
-                reassigned_by: updated[0].reassigned_by || actorName,
-                reassigned_from: updated[0].reassigned_from ?? prevDriverName,
-                reassigned_to: updated[0].reassigned_to || targetDriverName,
-                reassigned_at: updated[0].reassigned_at || nowIso,
-                reassignment_note: updated[0].reassignment_note || nextReassignNote,
-                reassignment_logs: Array.isArray(updated[0].reassignment_logs) && updated[0].reassignment_logs.length > 0
-                  ? updated[0].reassignment_logs
-                  : nextLogs
-              }
-            : {}),
+          reassigned_by: updated[0].reassigned_by || actorName,
+          reassigned_from: updated[0].reassigned_from ?? prevDriverName,
+          reassigned_to: updated[0].reassigned_to || targetDriverName,
+          reassigned_at: updated[0].reassigned_at || nowIso,
+          reassignment_note: updated[0].reassignment_note || nextReassignNote,
+          reassignment_logs: Array.isArray(updated[0].reassignment_logs) && updated[0].reassignment_logs.length > 0
+            ? updated[0].reassignment_logs
+            : nextLogs,
           remarks: stripReassignmentTag(updated[0].remarks ?? cleanedRemarks)
         };
 
