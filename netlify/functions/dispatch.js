@@ -863,11 +863,13 @@ exports.handler = async function (event) {
     if (k === 'release' || k === 'released') return 'release';
     if (k === 'reassign' || k === 'reassigned') return 'reassign';
     if (k === 'assign' || k === 'assigned') return 'assign';
+    if (k === 'complete' || k === 'completed') return 'complete';
     if (k === 'cancel' || k === 'cancelled') return 'cancel';
     if (/^已接單/.test(text)) return 'claim';
     if (/^已放出/.test(text)) return 'release';
     if (/^已改派/.test(text)) return 'reassign';
     if (/^已指派/.test(text)) return 'assign';
+    if (/^已完成/.test(text)) return 'complete';
     if (/^已取消/.test(text)) return 'cancel';
     return 'reassign';
   }
@@ -900,7 +902,7 @@ exports.handler = async function (event) {
         if (!entry) return;
         if (typeof entry === 'string') {
           const cleanText = entry.trim();
-          const at = row.reassigned_at || row.claimed_at || null;
+          const at = row.completed_at || row.reassigned_at || row.claimed_at || null;
           pushLog({
             kind: inferLogKind('', cleanText),
             text: cleanText,
@@ -915,12 +917,14 @@ exports.handler = async function (event) {
             (entry.by ? `${entry.by}` : '')
           ).trim();
           const kind = inferLogKind(entry.kind, rawText);
-          const at = entry.at || entry.reassigned_at || null;
+          const at = entry.at || entry.completed_at || entry.reassigned_at || null;
           let text = rawText;
           if (kind === 'claim' && !/^已接單/.test(text) && (entry.by || entry.to)) {
             text = `已接單 · ${entry.by || entry.to}`;
           } else if (kind === 'release' && !/^已放出/.test(text) && entry.by) {
             text = entry.from ? `已放出 · ${entry.by}（${entry.from}）` : `已放出 · ${entry.by}`;
+          } else if (kind === 'complete' && !/^已完成/.test(text) && entry.by) {
+            text = `已完成 · ${entry.by}`;
           }
           pushLog({
             kind,
@@ -944,12 +948,13 @@ exports.handler = async function (event) {
       const atVal = row.reassigned_at || row.claimed_at || null;
 
       if (rawNote && statusBucket !== 'open') {
-        const m = rawNote.match(/^(已指派|已改派|改派|已接單|已放出)\s*[·：:]\s*(.+)$/);
+        const m = rawNote.match(/^(已指派|已改派|改派|已接單|已放出|已完成)\s*[·：:]\s*(.+)$/);
         const kind = inferLogKind('', m ? m[1] : rawNote);
         const prefix =
           kind === 'assign' ? '已指派' :
           kind === 'claim' ? '已接單' :
-          kind === 'release' ? '已放出' : '已改派';
+          kind === 'release' ? '已放出' :
+          kind === 'complete' ? '已完成' : '已改派';
         const restPart = m ? m[2].trim() : rawNote;
         pushLog({
           kind,
@@ -985,9 +990,28 @@ exports.handler = async function (event) {
       }
     }
 
+    if (statusBucketMatchesCompleted(row) && (row.completed_at || row.completed_by)) {
+      const doneActor = String(row.completed_by || row.claimed_by_name || '已完成').trim();
+      const doneAt = row.completed_at || null;
+      const doneText = `已完成 · ${doneActor}`;
+      pushLog({
+        kind: 'complete',
+        by: doneActor,
+        from: null,
+        to: null,
+        at: doneAt,
+        timeLabel: doneAt ? formatTimeHK(doneAt) : '',
+        text: doneText
+      });
+    }
+
     return logs
       .sort((a, b) => a._sortMs - b._sortMs)
       .map(({ _sortMs, ...rest }) => rest);
+  }
+
+  function statusBucketMatchesCompleted(row) {
+    return normalizeOrderStatusBucket(row?.status) === 'completed';
   }
 
   function parseReassignmentInfoFromRow(row) {
@@ -1546,7 +1570,7 @@ exports.handler = async function (event) {
       reassignmentLogs: reassignInfo.reassignmentLogs,
       completedAt: completedAtDisplay,
       completedAtIso: row.completed_at || null,
-      completedBy: row.status === 'completed' ? (claimedBy?.name || '系統') : null,
+      completedBy: row.status === 'completed' ? (row.completed_by || claimedBy?.name || '系統') : null,
       cancelledAt: cancelledAtDisplay,
       cancelledAtIso: row.cancelled_at || null,
       cancelledBy: cancelledByLabel,
@@ -2258,18 +2282,58 @@ exports.handler = async function (event) {
         }
 
         const nowIso = new Date().toISOString();
+        const doneActorName = actor.display_name || actor.login_code || targetOrder.claimed_by_name || '已完成';
+        const completeLogText = `已完成 · ${doneActorName}`;
+        const prevLogs = Array.isArray(targetOrder?.reassignment_logs)
+          ? targetOrder.reassignment_logs
+          : parseReassignmentLogsFromRow(targetOrder);
+        const nextLogs = [
+          ...prevLogs,
+          {
+            kind: 'complete',
+            by: doneActorName,
+            from: null,
+            to: null,
+            at: nowIso,
+            timeLabel: formatTimeHK(nowIso),
+            text: completeLogText
+          }
+        ];
+
+        const baseCompletePatch = {
+          status: 'completed',
+          completed_at: nowIso
+        };
+
+        const fullCompletePatch = {
+          ...baseCompletePatch,
+          completed_by: doneActorName,
+          reassignment_logs: nextLogs
+        };
+
         const updated = await patchOrderSafe(
           `booking_id=eq.${encodeURIComponent(bookingId)}`,
-          { status: 'completed', completed_at: nowIso },
-          { status: 'completed' }
+          fullCompletePatch,
+          baseCompletePatch
         );
+
+        const mergedCompleteRow = {
+          ...(updated?.[0] || targetOrder),
+          status: 'completed',
+          completed_at: updated?.[0]?.completed_at || nowIso,
+          completed_by: updated?.[0]?.completed_by || doneActorName,
+          reassignment_logs:
+            Array.isArray(updated?.[0]?.reassignment_logs) && updated[0].reassignment_logs.length > 0
+              ? updated[0].reassignment_logs
+              : nextLogs
+        };
 
         return {
           statusCode: 200,
           headers,
           body: JSON.stringify({
             success: true,
-            order: formatOrderForRole(updated?.[0] || null, actor.role)
+            order: formatOrderForRole(mergedCompleteRow, actor.role)
           })
         };
       }
