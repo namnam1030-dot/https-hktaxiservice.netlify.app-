@@ -924,10 +924,8 @@ function computeChangedFields(carDisplayText) {
         var routeData = loadRouteDataFromLocalStorage() || {};
         var payments = [];
         document.querySelectorAll('input[name="payment_method"]').forEach(function(el) { if (el.checked) payments.push(el.value); });
-        var curPaymentStr = payments.join(' / ');
-        if (curPaymentStr === '現金' || curPaymentStr.trim() === '') {
-            curPaymentStr = '';
-        }
+        var curPaymentStr = payments.length > 0 ? payments.join(' / ') : '現金';
+        var oldPaymentStr = String(old.payments || '').trim() || '現金';
 
         var cur = {
             pickup: routeData.pickup || '', dropoff: routeData.dropoff || '',
@@ -948,6 +946,7 @@ function computeChangedFields(carDisplayText) {
             carDisplayText: carDisplayText || '', selectedFareMode: selectedFareMode || '',
             totalFare: calculateTotalFare()
         };
+        old.payments = oldPaymentStr;
 
         var labels = {
             pickup: '起點', dropoff: '終點', stopovers: '中途站', date: '日期', time: '時間',
@@ -957,6 +956,10 @@ function computeChangedFields(carDisplayText) {
             carDisplayText: '預約車款', selectedFareMode: '收費模式',
             totalFare: '預計參考車費'
         };
+        if (orderType === 'instant' || old.orderType === 'instant') {
+            delete labels.date;
+            delete labels.time;
+        }
 
         function fmt(val, key) {
             if (typeof val === 'boolean') return val ? '✅' : '❌';
