@@ -2552,6 +2552,124 @@ function buildExtraDetailsSection(order) {
 }
 
 /* ===== 預約單卡片渲染 ===== */
+function extractAdminAssignerName(record) {
+  if (!record || typeof record !== 'object') return '';
+
+  const directCandidates = [
+    record.assignedByAdminName,
+    record.assigned_by_admin_name,
+    record.assignedByName,
+    record.assigned_by_name,
+    record.dispatchedBy,
+    record.dispatched_by,
+    record.reassignedBy,
+    record.reassigned_by
+  ];
+
+  for (const val of directCandidates) {
+    if (typeof val === 'string' && val.trim()) {
+      const cleaned = val.trim().replace(/^(?:已指派|已改派|派單)[：:\s-]*/i, '').trim();
+      if (cleaned && !/^(?:admin|system|null|undefined)$/i.test(cleaned)) {
+        return cleaned;
+      }
+    } else if (val && typeof val === 'object') {
+      const n = String(val.name || val.displayName || val.display_name || val.username || '').trim();
+      if (n && !/^(?:admin|system|null|undefined)$/i.test(n)) {
+        return n;
+      }
+    }
+  }
+
+  const logs = Array.isArray(record.reassignmentLogs)
+    ? record.reassignmentLogs
+    : (Array.isArray(record.reassignment_logs) ? record.reassignment_logs : []);
+
+  for (let i = logs.length - 1; i >= 0; i -= 1) {
+    const item = logs[i];
+    if (!item) continue;
+    if (typeof item === 'string') {
+      const m = item.match(/^(?:已指派|已改派)\s*[·：:]\s*([^\s→（(]+)/);
+      if (m && m[1]) return m[1].trim();
+    } else if (typeof item === 'object') {
+      const kind = String(item.kind || '').trim().toLowerCase();
+      if (item.by && (kind === 'assign' || kind === 'reassign' || /已指派|已改派/.test(String(item.text || item.note || '')))) {
+        return String(item.by).trim();
+      }
+      const rawText = String(item.text || item.note || '').trim();
+      const m = rawText.match(/^(?:已指派|已改派)\s*[·：:]\s*([^\s→（(]+)/);
+      if (m && m[1]) return m[1].trim();
+    }
+  }
+
+  return '';
+}
+
+function isAssignedByAdminRecord(record) {
+  if (!record || typeof record !== 'object') return false;
+  if (
+    record.assignedByAdmin === true ||
+    record.assigned_by_admin === true ||
+    record.dispatchedByAdmin === true ||
+    record.dispatched_by_admin === true ||
+    String(record.assignSource || record.assign_source || record.dispatchType || record.dispatch_type || '').trim().toLowerCase() === 'admin'
+  ) {
+    return true;
+  }
+
+  const logs = Array.isArray(record.reassignmentLogs)
+    ? record.reassignmentLogs
+    : (Array.isArray(record.reassignment_logs) ? record.reassignment_logs : []);
+
+  return logs.some(item => {
+    if (!item) return false;
+    if (typeof item === 'string') return /^(?:已指派|已改派)/.test(item.trim());
+    if (typeof item === 'object') {
+      const kind = String(item.kind || '').trim().toLowerCase();
+      return kind === 'assign' || kind === 'reassign' || /^(?:已指派|已改派)/.test(String(item.text || item.note || '').trim());
+    }
+    return false;
+  });
+}
+
+function buildDriverTrackSectionHtml(record, kind, driverName, driverPlate, driverPhone, extraContactHtml) {
+  const isAdmin = isCurrentUserAdmin();
+  const cleanDriverPhone = cleanHkPhoneDigits(driverPhone);
+
+  if (isAdmin) {
+    if (!driverName && !extraContactHtml) return '';
+    return `
+      <div class="driver-track-box">
+        ${driverName
+          ? `<div style="font-weight:900;">
+               <i class="fa-solid fa-id-badge"></i> ${escapeDriverHtml(driverName)}${driverPlate ? `（${escapeDriverHtml(driverPlate)}）` : ''}·
+               ${cleanDriverPhone
+                 ? `<a href="tel:+852${escapeDriverHtml(cleanDriverPhone)}" style="color:inherit; font-weight:900; text-decoration:underline;">${escapeDriverHtml(driverPhone)}</a>`
+                 : '<span>無電話</span>'}
+             </div>`
+          : ''}
+        ${extraContactHtml || ''}
+      </div>
+    `;
+  }
+
+  // 司機帳號登入：唔顯示綠色框的接單司機本人資料；如由管理員指派，喺同一位置寫明由邊位管理員指派
+  const assignedByAdmin = isAssignedByAdminRecord(record);
+  const assignerName = extractAdminAssignerName(record);
+  if (!assignedByAdmin && !assignerName) return '';
+
+  const assignerText = assignerName
+    ? `此單由管理員「${escapeDriverHtml(assignerName)}」指派`
+    : '此單由管理員指派';
+
+  return `
+    <div class="driver-track-box">
+      <div style="font-weight:900;">
+        <i class="fa-solid fa-user-shield"></i> ${assignerText}
+      </div>
+    </div>
+  `;
+}
+
 function buildBookingCardHtml(bk) {
   if (!bk) return '';
   const isAdmin = isCurrentUserAdmin();
@@ -2643,19 +2761,14 @@ function buildBookingCardHtml(bk) {
        </div>`
     : '';
 
-  const driverTrackSection = (assignedName || contactedByName || contactedAt)
-    ? `<div class="driver-track-box">
-         ${assignedName
-           ? `<div style="font-weight:900;">
-                <i class="fa-solid fa-id-badge"></i> ${escapeDriverHtml(assignedName)}${assignedPlate ? `（${escapeDriverHtml(assignedPlate)}）` : ''}·
-                ${assignedPhoneDigits
-                  ? `<a href="tel:+852${escapeDriverHtml(assignedPhoneDigits)}" style="color:inherit; font-weight:900; text-decoration:underline;">${escapeDriverHtml(assignedPhone)}</a>`
-                  : '<span>無電話</span>'}
-              </div>`
-           : ''}
-         ${contactedLine}
-       </div>`
-    : '';
+  const driverTrackSection = buildDriverTrackSectionHtml(
+    bk,
+    'booking',
+    assignedName,
+    assignedPlate,
+    assignedPhone,
+    contactedLine
+  );
 
   const scheduledTimeStr = normalize24HourTimeStr(
     [bk.date, bk.time].filter(Boolean).join(' ') || bk.startDisplay || '-'
@@ -2982,17 +3095,14 @@ function buildOrderCardHtml(order, isAdmin) {
 
   let driverTrackSection = '';
   if (order.status !== 'open' && order.claimedBy) {
-    const cleanDriverPhone = cleanHkPhoneDigits(order.claimedBy.phone);
-    driverTrackSection = `
-      <div class="driver-track-box">
-        <div style="font-weight:900;">
-          <i class="fa-solid fa-id-badge"></i> ${escapeDriverHtml(order.claimedBy.name)}（${escapeDriverHtml(order.claimedBy.plate || '無車牌')}）·
-          ${cleanDriverPhone
-            ? `<a href="tel:+852${escapeDriverHtml(cleanDriverPhone)}" style="color:inherit; font-weight:900; text-decoration:underline;">${escapeDriverHtml(order.claimedBy.phone)}</a>`
-            : '<span>無電話</span>'}
-        </div>
-      </div>
-    `;
+    driverTrackSection = buildDriverTrackSectionHtml(
+      order,
+      'instant',
+      order.claimedBy.name,
+      order.claimedBy.plate || '無車牌',
+      order.claimedBy.phone,
+      ''
+    );
   }
 
   const extraDetailsSection = buildExtraDetailsSection(order);
