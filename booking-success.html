@@ -1002,14 +1002,20 @@ window.addEventListener('focus', function () {
 });
 
 async function cancelBookingOrderOnServer(bookingId, phone) {
+    const cleanId = String(bookingId || '').trim().replace(/^#/, '');
+    const cleanPhone = String(phone || '').trim();
     const endpoints = [
         {
+            url: '/.netlify/functions/passenger-order',
+            payload: { action: 'cancel', bookingId: cleanId, phone: cleanPhone }
+        },
+        {
             url: '/.netlify/functions/lookup-booking',
-            payload: { action: 'cancel', bookingId: bookingId, phone: phone, accessKey: phone }
+            payload: { action: 'cancel', bookingId: cleanId, phone: cleanPhone, accessKey: cleanPhone }
         },
         {
             url: '/.netlify/functions/booking',
-            payload: { action: 'cancel', bookingId: bookingId, phone: phone }
+            payload: { action: 'cancel', bookingId: cleanId, phone: cleanPhone }
         }
     ];
 
@@ -1027,7 +1033,11 @@ async function cancelBookingOrderOnServer(bookingId, phone) {
             if (res.ok && data && data.success !== false) {
                 return { ok: true, data: data };
             }
-            lastError = data.error || data.message || '';
+            const errMsg = String(data.error || data.message || '');
+            if (/notInstantOrder|not instant/i.test(errMsg)) {
+                continue;
+            }
+            lastError = errMsg;
             if (res.status === 401 || res.status === 403 || res.status === 409) {
                 return { ok: false, error: lastError || '取消預約失敗' };
             }
