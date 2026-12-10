@@ -512,8 +512,6 @@ function markAdminBadgeSeen(bucketKey) {
 
 function updateAdminStatusBadges() {
   clearAllBadgeElements();
-  setDriverAdminButtonHidden(true);
-  setDriverAdminButtonHidden(true);
   if (!currentUser) return;
 
   const state = loadCleanBadgeState();
@@ -744,20 +742,39 @@ function markDriverAdminUnlockedInSession(pinValue) {
 
 function setDriverAdminButtonHidden(hidden) {
   try {
+    const shouldHide = Boolean(hidden);
     const selectors = [
       '#driver-admin-btn',
       '#admin-drivers-btn',
       '.driver-admin-btn',
       '[data-action="driver-admin"]',
-      '[onclick*="openDriverAdminWithGuard"]'
+      '[onclick*="openDriverAdminWithGuard"]',
+      '[href*="database.html"]'
     ];
     document.querySelectorAll(selectors.join(',')).forEach(el => {
-      el.classList.toggle('hidden', Boolean(hidden));
+      el.classList.toggle('hidden', shouldHide);
+      if (shouldHide) {
+        el.setAttribute('hidden', '');
+      } else {
+        el.removeAttribute('hidden');
+      }
     });
-    document.querySelectorAll('button, a').forEach(el => {
-      const txt = String(el.textContent || '').trim();
-      if (txt === '司機管理') {
-        el.classList.toggle('hidden', Boolean(hidden));
+    document.querySelectorAll('button, a, [role="button"]').forEach(el => {
+      const txt = String(el.textContent || '').replace(/\s+/g, '').trim();
+      const onclickAttr = String(el.getAttribute('onclick') || '');
+      const hrefAttr = String(el.getAttribute('href') || '');
+      if (
+        txt === '司機管理' ||
+        onclickAttr.includes('openDriverAdminWithGuard') ||
+        onclickAttr.includes('database.html') ||
+        hrefAttr.includes('database.html')
+      ) {
+        el.classList.toggle('hidden', shouldHide);
+        if (shouldHide) {
+          el.setAttribute('hidden', '');
+        } else {
+          el.removeAttribute('hidden');
+        }
       }
     });
   } catch (e) {}
@@ -2031,6 +2048,7 @@ function switchTab(tab) {
   document.getElementById('tab-completed').classList.toggle('active', tab === 'completed');
   document.getElementById('weekly-top-btn').classList.toggle('active', tab === 'weekly');
   document.getElementById('weekly-stats-section').classList.toggle('hidden', tab !== 'weekly');
+  syncDriverAdminButtonVisibility();
 
   if (tab === 'open') {
     markAdminBadgeSeen('open');
@@ -2754,6 +2772,7 @@ function buildBookingCardHtml(bk) {
 /* ===== 渲染訂單與一週數據 ===== */
 function renderOrders() {
   const isAdmin = isCurrentUserAdmin();
+  syncDriverAdminButtonVisibility();
   updateWeeklyClearSearchBtn();
 
   const openOrders = orders
@@ -3349,8 +3368,14 @@ window.addEventListener('storage', function(event) {
   }
 });
 
+document.addEventListener('DOMContentLoaded', function() {
+  syncDriverAdminButtonVisibility();
+});
+
 registerAppServiceWorker();
 loadState();
 if (currentUser) {
   enterDashboard();
+} else {
+  setDriverAdminButtonHidden(true);
 }
