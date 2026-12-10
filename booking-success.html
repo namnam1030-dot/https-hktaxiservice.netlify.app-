@@ -429,6 +429,7 @@ let changedFields = null;
 let currentOrderStatus = 'pending';
 let assignedDriverName = '';
 let assignedDriverPhone = '';
+let cancelledByReason = '';
 let statusPollTimer = null;
 let statusEndpointUnsupported = false;
 let isConfirmedBookingOrder = !isInstantOrder;
@@ -466,6 +467,7 @@ const translations = {
         default_colleague_name: "跟進同事",
         status_completed: "✅ 狀態：已完成",
         status_cancelled: "❌ 狀態：已取消",
+        status_auto_cancelled_no_colleague: "❌ 狀態：暫時未有同事接手跟進，如有需要請直接致電",
         driver_contact_notice: "此訂單現由同事 {name} 跟進並安排司機；如需更改或取消訂單，請直接聯絡跟進同事：",
         btn_call_short: "致電",
         confirm_cancel_instant: "確定要取消呢張即時訂單嗎？取消後將無法復原。",
@@ -503,6 +505,7 @@ const translations = {
         default_colleague_name: "Assigned Colleague",
         status_completed: "✅ Status: Completed",
         status_cancelled: "❌ Status: Cancelled",
+        status_auto_cancelled_no_colleague: "❌ Status: No colleague is following up at the moment. Please call directly if needed.",
         driver_contact_notice: "This order is currently handled by {name} to arrange a driver. For changes or cancellation, please contact {name} directly:",
         btn_call_short: "Call",
         confirm_cancel_instant: "Are you sure you want to cancel this instant order? This cannot be undone.",
@@ -700,10 +703,19 @@ function hasAssignedColleagueInfo(normStatus) {
     return hasName || normStatus === 'accepted' || normStatus === 'completed';
 }
 
+function isAutoTimeoutCancelReason(reason) {
+    return /5分鐘|自動取消|逾時/i.test(String(reason || '').trim());
+}
+
 function getStatusDisplayText(statusVal) {
     const t = translations[currentLang] || translations.zh;
     const norm = normalizeOrderStatus(statusVal);
-    if (norm === 'cancelled') return t.status_cancelled;
+    if (norm === 'cancelled') {
+        if (isInstantOrder && isAutoTimeoutCancelReason(cancelledByReason)) {
+            return t.status_auto_cancelled_no_colleague;
+        }
+        return t.status_cancelled;
+    }
     if (norm === 'completed') return t.status_completed;
     if (norm === 'accepted') {
         return t.status_followed_by.replace('{name}', getColleagueDisplayName());
@@ -953,8 +965,15 @@ async function refreshInstantOrderStatus() {
             }
 
             const rawStatus = orderObj.status || orderObj.order_status || data.status || data.order_status || '';
+            const nextCancelledBy = orderObj.cancelledBy || orderObj.cancelled_by || data.cancelledBy || data.cancelled_by || '';
+            if (nextCancelledBy !== undefined && nextCancelledBy !== null) {
+                cancelledByReason = String(nextCancelledBy).trim();
+            }
             if (rawStatus) {
                 currentOrderStatus = normalizeOrderStatus(rawStatus);
+                if (currentOrderStatus !== 'cancelled') {
+                    cancelledByReason = '';
+                }
             }
             const nextDriver = orderObj.driverName || orderObj.driver_name || orderObj.claimed_by_name || orderObj.driver || data.driverName || data.driver_name || '';
             if (currentOrderStatus === 'pending') {
