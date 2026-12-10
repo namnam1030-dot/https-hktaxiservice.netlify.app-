@@ -345,10 +345,6 @@
                     <div id="booking-id-display" class="text-brand-yellow font-mono font-bold text-4xl tracking-widest">—</div>
 
                     <div id="action-buttons-container" class="mt-4 action-btn-row">
-                        <button type="button" id="edit-booking-btn" onclick="goEditBooking()" class="edit-order-btn">
-                            <i class="fa-solid fa-pen-to-square"></i>
-                            <span data-i18n="btn_edit_booking">修改訂單</span>
-                        </button>
                         <button type="button" id="cancel-instant-order-btn" onclick="cancelOrderAction()" class="cancel-order-btn">
                             <i class="fa-solid fa-ban"></i>
                             <span data-i18n="btn_cancel_order">取消訂單</span>
@@ -459,7 +455,6 @@ const translations = {
         modal_desc: "為了方便下次叫車，您可以將本服務加到手機主畫面：",
         btn_close_guide: "了解，關閉",
         booking_id_label: "你的預約編號",
-        btn_edit_booking: "修改訂單",
         btn_cancel_order: "取消訂單",
         btn_cancelling_order: "正在取消...",
         status_pending_sync: "⏳ 狀態：正等候同事跟進（自動同步中）",
@@ -497,7 +492,6 @@ const translations = {
         modal_desc: "For quick booking next time, add this service to your phone's home screen:",
         btn_close_guide: "Got it, Close",
         booking_id_label: "Your Booking ID",
-        btn_edit_booking: "Edit Order",
         btn_cancel_order: "Cancel Order",
         btn_cancelling_order: "Cancelling...",
         status_pending_sync: "⏳ Status: Awaiting colleague to follow up (Auto-syncing)",
@@ -635,8 +629,10 @@ function buildCompleteSummary(rawText) {
     const phone = (text.match(/(?:📞\s*(?:電話|Phone)[：:])\s*(.+)/)?.[1] || snapshot?.phone || '').trim();
     const carDisplayText = (text.match(/(?:🚘\s*(?:預約車款|Vehicle)[：:])\s*(.+)/)?.[1] || resolveCarRequirementFromSnapshot(snapshot, text)).trim();
     const payments = (text.match(/(?:💳\s*(?:付款方式|Payment)[：:])\s*(.+)/)?.[1] || snapshot?.payments || '').trim();
-    const fareModeLine = text.split('\n').find(l => l.trim().startsWith('💎') || l.includes('最低消費') || l.includes('Minimum charge')) || '';
-    const fareTotalLine = text.split('\n').find(l => l.includes('預計車費總額') || l.includes('Estimated Total') || l.includes('最低消費') || l.includes('Minimum charge')) || '';
+    const fareModeLine = text.split('
+').find(l => l.trim().startsWith('💎') || l.includes('最低消費') || l.includes('Minimum charge')) || '';
+    const fareTotalLine = text.split('
+').find(l => l.includes('預計車費總額') || l.includes('Estimated Total') || l.includes('最低消費') || l.includes('Minimum charge')) || '';
     const remarks = (text.match(/(?:📝\s*(?:備注|Remarks)[：:])\s*(.+)/)?.[1] || snapshot?.remarks || '').trim();
     const isWechatCustomer = text.includes('微訊客戶') || text.includes('WeChat Customer') || !!snapshot?.isWechatCustomer;
 
@@ -671,7 +667,8 @@ function buildCompleteSummary(rawText) {
     if (remarks) lines.push((isEn ? '📝 Remarks: ' : '📝 備注：') + remarks);
     if (isWechatCustomer) lines.push(isEn ? '💚 Note: WeChat Customer' : '💚 備注：微訊客戶');
 
-    return lines.join('\n');
+    return lines.join('
+');
 }
 
 customerMessage = buildCompleteSummary(customerMessage);
@@ -760,7 +757,6 @@ function syncInstantButtonsAndStatus() {
     const statusBar = document.getElementById('instant-status-bar');
     const statusTextEl = document.getElementById('instant-status-text');
     const btnContainer = document.getElementById('action-buttons-container');
-    const editBtn = document.getElementById('edit-booking-btn');
     const cancelBtn = document.getElementById('cancel-instant-order-btn');
 
     const norm = normalizeOrderStatus(currentOrderStatus);
@@ -786,14 +782,9 @@ function syncInstantButtonsAndStatus() {
 
     if (!hasBookingId || isFinal || isClaimedByColleague) {
         if (cancelBtn) cancelBtn.classList.add('hidden');
-        if (editBtn) editBtn.classList.add('hidden');
         if (btnContainer) btnContainer.classList.add('hidden');
     } else {
         if (btnContainer) btnContainer.classList.remove('hidden');
-        if (editBtn) {
-            editBtn.classList.remove('hidden');
-            editBtn.disabled = false;
-        }
         if (cancelBtn) {
             cancelBtn.classList.remove('hidden');
             cancelBtn.disabled = false;
@@ -833,7 +824,8 @@ function getOrderPhoneForCancel() {
             if (s.phone) return s.phone;
         }
     } catch(e) {}
-    const m = String(customerMessage || '').match(/(?:📞\s*(?:電話|Phone)[：:])\s*([^\n]+)/);
+    const m = String(customerMessage || '').match(/(?:📞\s*(?:電話|Phone)[：:])\s*([^
+]+)/);
     return m ? m[1].trim() : '';
 }
 
@@ -1226,7 +1218,8 @@ function renderBookingDetails(text, changedFields) {
             }
         }
     }
-    const lines = String(text || '').split('\n');
+    const lines = String(text || '').split('
+');
     const htmlLines = lines.map(line => {
         for (const prefix of changedPrefixes) {
             if (line.startsWith(prefix)) {
@@ -1236,7 +1229,8 @@ function renderBookingDetails(text, changedFields) {
         }
         return escapeHtml(line);
     });
-    el.innerHTML = htmlLines.join('\n');
+    el.innerHTML = htmlLines.join('
+');
 }
 
 updateSuccessDesc();
@@ -1301,229 +1295,6 @@ function goBackToHome() {
     if (display) display.textContent = bookingId;
     syncInstantButtonsAndStatus();
     startInstantStatusPolling();
-
-    function mapCarDisplayToSelectedName(carDisplayText, hasPet, hasWheelchair) {
-        const raw = String(carDisplayText || '').trim();
-        if (!raw) return '';
-        if (/混能以上任何車款|Any Hybrid or Above/i.test(raw)) return '豐田混能的士';
-        if (/任何五\s*\/\s*六人車款|Any 5\/6-Seater/i.test(raw)) return 'MAXUS MIFA 7';
-        if (raw.includes('混能')) return '豐田混能的士';
-        if (raw.includes('MIFA') || raw.includes('六人') || raw.includes('6人')) return 'MAXUS MIFA 7';
-        if (raw.includes('金豐') || raw.includes('四座') || raw.includes('4座')) return '金豐的士';
-        return raw;
-    }
-
-    function parseOrderFromSummaryText(summaryText, fallbackPhone, extraOrderObj) {
-        const text = String(summaryText || '').trim();
-        const extra = extraOrderObj || {};
-        if (!text && !extra.pickup && !extra.dropoff) return null;
-        const pick = (re) => {
-            const m = text.match(re);
-            return m ? String(m[1] || '').trim() : '';
-        };
-        const pickup = pick(/(?:📍\s*(?:起點|Pickup)[：:])\s*(.+)/) || String(extra.pickup || '').trim();
-        const dropoff = pick(/(?:🏁\s*(?:終點|Dropoff)[：:])\s*(.+)/) || String(extra.dropoff || '').trim();
-        const date = pick(/(?:📅\s*(?:日期|Date)[：:])\s*(.+)/);
-        const time = pick(/(?:⏰\s*(?:時間|降落時間|Time|Arrival Time)[：:])\s*(.+)/);
-        const flightNo = pick(/(?:✈️\s*(?:航班編號|Flight)[：:])\s*(.+)/);
-        const passengers = pick(/(?:👥\s*(?:人數|Passengers)[：:])\s*(.+)/) || String(extra.passengers || '1 人').trim();
-        const luggages = pick(/(?:🧳\s*(?:行李件數|Luggages)[：:])\s*(.+)/) || String(extra.luggages || '0 件').trim();
-        const contactRaw = pick(/(?:👤\s*(?:聯絡人|Contact)[：:])\s*(.+)/);
-        const phone = pick(/(?:📞\s*(?:電話|Phone)[：:])\s*(.+)/) || String(fallbackPhone || '').trim();
-        const carDisplayText = pick(/(?:🚘\s*(?:預約車款|Vehicle)[：:])\s*(.+)/) || String(extra.carType || '').trim();
-        const payments = pick(/(?:💳\s*(?:付款方式|Payment)[：:])\s*(.+)/) || '現金';
-        const remarks = pick(/(?:📝\s*(?:備注|Remarks)[：:])\s*(.+)/) || String(extra.remarks || '').trim();
-        const stopovers = Array.from(text.matchAll(/(?:🛑\s*(?:中途站\d*[：:]\s*)?)([^\n]+)/g))
-            .map(m => String(m[1] || '').trim())
-            .filter(Boolean)
-            .join('、');
-        const fareMatch = text.match(/\$(\d+)/);
-        const totalFare = (extra.estimatedFare !== undefined && extra.estimatedFare !== null && !Number.isNaN(Number(extra.estimatedFare)))
-            ? Number(extra.estimatedFare)
-            : (fareMatch ? (parseInt(fareMatch[1], 10) || 0) : 0);
-
-        if (!pickup && !dropoff && !date && !phone) return null;
-
-        const hasPet = text.includes('🐶');
-        const hasWheelchair = text.includes('♿');
-        const fareModeRaw = String(extra.fareMode || '').trim();
-        let selectedFareMode = 'normal';
-        if (/八五折|九折|discount|85折|9折/i.test(fareModeRaw) || /八五折|九折|discount|85折|9折/i.test(text)) {
-            selectedFareMode = 'discount';
-        }
-
-        const selectedCarName = mapCarDisplayToSelectedName(carDisplayText, hasPet, hasWheelchair);
-
-        return {
-            pickup: pickup,
-            dropoff: dropoff,
-            stopovers: stopovers,
-            date: isInstantOrder ? '' : date,
-            time: isInstantOrder ? '' : time,
-            flightNo: flightNo,
-            passengers: passengers,
-            luggages: luggages,
-            hasPet: hasPet,
-            hasWheelchair: hasWheelchair,
-            remarks: remarks,
-            payments: payments,
-            contactTitle: '',
-            contactSurname: contactRaw,
-            phone: phone,
-            isWechatCustomer: text.includes('微訊客戶') || text.includes('WeChat Customer'),
-            carDisplayText: carDisplayText,
-            selectedCarName: selectedCarName,
-            selectedFareMode: selectedFareMode,
-            feeMode: fareModeRaw || (text.includes('最低消費') ? '最低消費' : '正價'),
-            baseFare: totalFare,
-            totalFare: totalFare,
-            isInstantOrder: isInstantOrder,
-            orderType: isInstantOrder ? 'instant' : 'booking',
-            status: currentOrderStatus || 'pending'
-        };
-    }
-
-    function navigateToEditBooking(cleanId, prefillOrderData) {
-        try {
-            if (prefillOrderData) {
-                localStorage.setItem('taxiEditPrefillData', JSON.stringify(prefillOrderData));
-            }
-            sessionStorage.setItem('taxiEditingBookingId', cleanId);
-            sessionStorage.setItem('taxiEditVerified', '1');
-            sessionStorage.setItem('taxiFormOrderType', isInstantOrder ? 'instant' : 'booking');
-            sessionStorage.setItem('taxiEditingInstantOrder', isInstantOrder ? '1' : '0');
-            sessionStorage.removeItem('taxiInternalAccess');
-            const cleanUrl = new URL(location.href);
-            cleanUrl.searchParams.delete('updated');
-            sessionStorage.setItem('taxiLastSuccessUrl', cleanUrl.toString());
-            sessionStorage.removeItem('taxiChangedFields');
-        } catch (e) {}
-        const instantFlag = isInstantOrder ? '&instant=1' : '';
-        location.href = 'booking.html?edit=' + encodeURIComponent(cleanId) + '&verified=1' + instantFlag;
-    }
-
-    window.goEditBooking = async function () {
-        const cleanId = String(bookingId || '').trim().replace(/^#/, '');
-        if (!cleanId) return;
-
-        let phone = getOrderPhoneForCancel();
-        if (!phone || phone.replace(/\D/g, '').length < 4) {
-            const entered = prompt(
-                currentLang === 'en'
-                    ? 'Please enter your phone number (or last 4 digits) to edit order #' + cleanId + ':'
-                    : '請輸入落單電話（或最後 4 位）以修改訂單 #' + cleanId + '：'
-            );
-            if (!entered) return;
-            phone = entered.trim();
-            savedPhoneForOrder = phone;
-        }
-
-        const editBtn = document.getElementById('edit-booking-btn');
-        const btnTextSpan = editBtn ? editBtn.querySelector('span') : null;
-        const origLabel = btnTextSpan ? btnTextSpan.textContent : '';
-        if (editBtn) editBtn.disabled = true;
-        if (btnTextSpan) btnTextSpan.textContent = currentLang === 'en' ? 'Loading...' : '載入訂單中...';
-
-        try {
-            // 1. 即時單優先從 passenger-order 讀取最新狀態與資料，避免誤走預約單端點
-            if (isInstantOrder) {
-                try {
-                    const instRes = await fetch('/.netlify/functions/passenger-order', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                            action: 'status',
-                            bookingId: cleanId
-                        })
-                    });
-                    if (instRes.ok) {
-                        const instData = await instRes.json().catch(function () { return {}; });
-                        const orderObj = instData.order || instData.data || instData;
-                        const instStatus = normalizeOrderStatus(orderObj.status || currentOrderStatus);
-                        if (instStatus === 'cancelled') {
-                            currentOrderStatus = 'cancelled';
-                            syncInstantButtonsAndStatus();
-                            alert(currentLang === 'en' ? 'This order has already been cancelled.' : '此訂單已經取消，無法修改。');
-                            if (editBtn) editBtn.disabled = false;
-                            if (btnTextSpan && origLabel) btnTextSpan.textContent = origLabel;
-                            return;
-                        }
-                        if (instStatus === 'accepted' || hasAssignedColleagueInfo(instStatus)) {
-                            currentOrderStatus = instStatus;
-                            syncInstantButtonsAndStatus();
-                            alert(currentLang === 'en' ? 'A colleague has already taken this order and it can no longer be edited.' : '此訂單已有同事跟進，無法再修改。');
-                            if (editBtn) editBtn.disabled = false;
-                            if (btnTextSpan && origLabel) btnTextSpan.textContent = origLabel;
-                            return;
-                        }
-                        const parsedFromMsg = parseOrderFromSummaryText(
-                            customerMessage || orderObj.customerMessage || orderObj.customer_message,
-                            phone,
-                            orderObj
-                        );
-                        if (parsedFromMsg) {
-                            navigateToEditBooking(cleanId, parsedFromMsg);
-                            return;
-                        }
-                    }
-                } catch (e) {}
-
-                const localParsed = parseOrderFromSummaryText(customerMessage, phone, null);
-                if (localParsed) {
-                    navigateToEditBooking(cleanId, localParsed);
-                    return;
-                }
-            }
-
-            // 2. 預約單向 lookup-booking 驗證並讀取資料
-            const res = await fetch('/.netlify/functions/lookup-booking', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    bookingId: cleanId,
-                    phone: phone
-                })
-            });
-            const data = await res.json().catch(function () { return {}; });
-
-            if (res.ok && data.success && data.orderData) {
-                const od = data.orderData;
-                const latestNorm = normalizeOrderStatus(od.status || currentOrderStatus);
-                if (latestNorm === 'cancelled') {
-                    currentOrderStatus = 'cancelled';
-                    syncInstantButtonsAndStatus();
-                    alert(currentLang === 'en' ? 'This order has already been cancelled.' : '此預約訂單已經取消，無法修改。');
-                    if (editBtn) editBtn.disabled = false;
-                    if (btnTextSpan && origLabel) btnTextSpan.textContent = origLabel;
-                    return;
-                }
-                if (latestNorm === 'accepted' || hasAssignedColleagueInfo(latestNorm)) {
-                    currentOrderStatus = latestNorm;
-                    syncInstantButtonsAndStatus();
-                    alert(currentLang === 'en' ? 'A colleague has already taken this order and it can no longer be edited.' : '此訂單已有同事跟進，無法再修改。');
-                    if (editBtn) editBtn.disabled = false;
-                    if (btnTextSpan && origLabel) btnTextSpan.textContent = origLabel;
-                    return;
-                }
-                navigateToEditBooking(cleanId, od);
-                return;
-            }
-
-            if (res.status === 404) {
-                const localParsed = parseOrderFromSummaryText(customerMessage, phone, null);
-                if (localParsed) {
-                    navigateToEditBooking(cleanId, localParsed);
-                    return;
-                }
-            }
-
-            throw new Error(data.error || (currentLang === 'en' ? 'Failed to load booking details.' : '未能讀取預約資料，請重試'));
-        } catch (err) {
-            if (editBtn) editBtn.disabled = false;
-            if (btnTextSpan && origLabel) btnTextSpan.textContent = origLabel;
-            alert(err?.message || (currentLang === 'en' ? 'Failed to load booking.' : '載入訂單失敗，請重試'));
-        }
-    };
 })();
 
 (function () {
