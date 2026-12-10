@@ -629,8 +629,8 @@ function buildCompleteSummary(rawText) {
     const phone = (text.match(/(?:📞\s*(?:電話|Phone)[：:])\s*(.+)/)?.[1] || snapshot?.phone || '').trim();
     const carDisplayText = (text.match(/(?:🚘\s*(?:預約車款|Vehicle)[：:])\s*(.+)/)?.[1] || resolveCarRequirementFromSnapshot(snapshot, text)).trim();
     const payments = (text.match(/(?:💳\s*(?:付款方式|Payment)[：:])\s*(.+)/)?.[1] || snapshot?.payments || '').trim();
-    const fareModeLine = text.split('\\n').find(l => l.trim().startsWith('💎') || l.includes('最低消費') || l.includes('Minimum charge')) || '';
-    const fareTotalLine = text.split('\\n').find(l => l.includes('預計車費總額') || l.includes('Estimated Total') || l.includes('最低消費') || l.includes('Minimum charge')) || '';
+    const fareModeLine = text.split('\n').find(l => l.trim().startsWith('💎') || l.includes('最低消費') || l.includes('Minimum charge')) || '';
+    const fareTotalLine = text.split('\n').find(l => l.includes('預計車費總額') || l.includes('Estimated Total') || l.includes('最低消費') || l.includes('Minimum charge')) || '';
     const remarks = (text.match(/(?:📝\s*(?:備注|Remarks)[：:])\s*(.+)/)?.[1] || snapshot?.remarks || '').trim();
     const isWechatCustomer = text.includes('微訊客戶') || text.includes('WeChat Customer') || !!snapshot?.isWechatCustomer;
 
@@ -665,7 +665,7 @@ function buildCompleteSummary(rawText) {
     if (remarks) lines.push((isEn ? '📝 Remarks: ' : '📝 備注：') + remarks);
     if (isWechatCustomer) lines.push(isEn ? '💚 Note: WeChat Customer' : '💚 備注：微訊客戶');
 
-    return lines.join('\\n');
+    return lines.join('\n');
 }
 
 customerMessage = buildCompleteSummary(customerMessage);
@@ -821,8 +821,7 @@ function getOrderPhoneForCancel() {
             if (s.phone) return s.phone;
         }
     } catch(e) {}
-    const m = String(customerMessage || '').match(/(?:📞\s*(?:電話|Phone)[：:])\s*([^
-]+)/);
+    const m = String(customerMessage || '').match(/(?:📞\s*(?:電話|Phone)[：:])\s*([^\n]+)/);
     return m ? m[1].trim() : '';
 }
 
@@ -1215,7 +1214,7 @@ function renderBookingDetails(text, changedFields) {
             }
         }
     }
-    const lines = String(text || '').split('\\n');
+    const lines = String(text || '').split('\n');
     const htmlLines = lines.map(line => {
         for (const prefix of changedPrefixes) {
             if (line.startsWith(prefix)) {
@@ -1225,7 +1224,7 @@ function renderBookingDetails(text, changedFields) {
         }
         return escapeHtml(line);
     });
-    el.innerHTML = htmlLines.join('\\n');
+    el.innerHTML = htmlLines.join('\n');
 }
 
 updateSuccessDesc();
