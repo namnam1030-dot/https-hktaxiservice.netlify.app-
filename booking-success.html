@@ -1350,6 +1350,8 @@ function goBackToHome() {
             carDisplayText: carDisplayText,
             selectedCarName: carDisplayText,
             totalFare: totalFare,
+            isInstantOrder: isInstantOrder,
+            orderType: isInstantOrder ? 'instant' : 'booking',
             status: currentOrderStatus || 'pending'
         };
     }
@@ -1361,13 +1363,16 @@ function goBackToHome() {
             }
             sessionStorage.setItem('taxiEditingBookingId', cleanId);
             sessionStorage.setItem('taxiEditVerified', '1');
+            sessionStorage.setItem('taxiFormOrderType', isInstantOrder ? 'instant' : 'booking');
+            sessionStorage.setItem('taxiEditingInstantOrder', isInstantOrder ? '1' : '0');
             sessionStorage.removeItem('taxiInternalAccess');
             const cleanUrl = new URL(location.href);
             cleanUrl.searchParams.delete('updated');
             sessionStorage.setItem('taxiLastSuccessUrl', cleanUrl.toString());
             sessionStorage.removeItem('taxiChangedFields');
         } catch (e) {}
-        location.href = 'booking.html?edit=' + encodeURIComponent(cleanId) + '&verified=1';
+        const instantFlag = isInstantOrder ? '&instant=1' : '';
+        location.href = 'booking.html?edit=' + encodeURIComponent(cleanId) + '&verified=1' + instantFlag;
     }
 
     window.goEditBooking = async function () {
