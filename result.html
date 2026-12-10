@@ -514,11 +514,38 @@ function processRoutes(routes, isShenzhenBay) {
 }
 
 // ⭐ 中九龍繞道（劃一 HK$8；12月6日起收費）已加入 tunnelDatabase
+// 採用雙向配對點位（同一方向兩點按路線先後次序通過才算途經）
 const tunnelDatabase = [
     { name: "紅隧 (連回程)", nameEn: "Cross-Harbour Tunnel (Round Trip)", shortName: "紅隧", shortNameEn: "Cross-Harbour", fee: 50, discountFee: 25, lat: 22.2896118, lng: 114.1823943, radius: 300, entryA: { lat: 22.286083, lng: 114.182917 }, entryB: { lat: 22.298722, lng: 114.180889 } },
     { name: "東隧 (連回程)", nameEn: "Eastern Harbour Crossing (Round Trip)", shortName: "東隧", shortNameEn: "Eastern Harbour", fee: 50, discountFee: 25, lat: 22.294889, lng: 114.22223, radius: 300, entryA: { lat: 22.290806, lng: 114.214278 }, entryB: { lat: 22.298417, lng: 114.229306 } },
     { name: "西隧 (連回程)", nameEn: "Western Harbour Crossing (Round Trip)", shortName: "西隧", shortNameEn: "Western Harbour", fee: 50, discountFee: 25, lat: 22.2940599, lng: 114.150204, radius: 300, entryA: { lat: 22.290528, lng: 114.146694 }, entryB: { lat: 22.298694, lng: 114.154528 } },
-    { name: "中九龍繞道", nameEn: "Central Kowloon Bypass", shortName: "中九龍", shortNameEn: "Central Kowloon", fee: 8, discountFee: 8, lat: 22.318000, lng: 114.185500, radius: 220, entryA: { lat: 22.309500, lng: 114.165500 }, entryB: { lat: 22.326500, lng: 114.205500 } },
+    {
+        name: "中九龍繞道",
+        nameEn: "Central Kowloon Bypass",
+        shortName: "中九龍",
+        shortNameEn: "Central Kowloon",
+        fee: 8,
+        discountFee: 8,
+        lat: 22.318000,
+        lng: 114.185500,
+        radius: 150,
+        entryA: { lat: 22.318722, lng: 114.196694 },
+        entryB: { lat: 22.310889, lng: 114.164472 },
+        directionalPairs: [
+            {
+                label: "方向一",
+                start: { lat: 22.318722, lng: 114.196694 }, // 22°19'07.4"N 114°11'48.1"E
+                end:   { lat: 22.310889, lng: 114.164472 }, // 22°18'39.2"N 114°09'52.1"E
+                radius: 150
+            },
+            {
+                label: "方向二",
+                start: { lat: 22.311194, lng: 114.164500 }, // 22°18'40.3"N 114°09'52.2"E
+                end:   { lat: 22.318694, lng: 114.196000 }, // 22°19'07.3"N 114°11'45.6"E
+                radius: 150
+            }
+        ]
+    },
     { name: "香港仔隧道", nameEn: "Aberdeen Tunnel", shortName: "香港仔", shortNameEn: "Aberdeen", fee: 8, discountFee: 8, lat: 22.2614503, lng: 114.1799975, radius: 300, entryA: { lat: 22.255417, lng: 114.179806 }, entryB: { lat: 22.265306, lng: 114.180667 } },
     { name: "大老山隧道", nameEn: "Tate's Cairn Tunnel", shortName: "大老山", shortNameEn: "Tate's Cairn", fee: 20, discountFee: 20, lat: 22.368694, lng: 114.212944, radius: 500, entryA: { lat: 22.342139, lng: 114.204556 }, entryB: { lat: 22.375722, lng: 114.213500 } },
     { name: "獅子山隧道", nameEn: "Lion Rock Tunnel", shortName: "獅隧", shortNameEn: "Lion Rock", fee: 8, discountFee: 8, lat: 22.3527046, lng: 114.1764997, radius: 300, entryA: { lat: 22.346278, lng: 114.180917 }, entryB: { lat: 22.356778, lng: 114.173333 } },
@@ -821,6 +848,35 @@ function toggleTunnel(name) {
     calculateFareWithGoogle();
 }
 
+// 找出路線點列中，距離目標坐標 <= radius 米嘅最早/最晚索引
+function findMatchingIndices(pathPoints, targetLatLng, radiusMeters) {
+    const indices = [];
+    for (let i = 0; i < pathPoints.length; i++) {
+        const dist = google.maps.geometry.spherical.computeDistanceBetween(pathPoints[i], targetLatLng);
+        if (dist <= radiusMeters) {
+            indices.push(i);
+        }
+    }
+    return indices;
+}
+
+// 檢查某組方向點位（start -> end）係咪按先後次序經過同一組兩個點
+function hasPassedOrderedPair(pathPoints, pair) {
+    const radius = pair.radius || 150;
+    const startPt = new google.maps.LatLng(pair.start.lat, pair.start.lng);
+    const endPt = new google.maps.LatLng(pair.end.lat, pair.end.lng);
+
+    const startIndices = findMatchingIndices(pathPoints, startPt, radius);
+    const endIndices = findMatchingIndices(pathPoints, endPt, radius);
+
+    if (startIndices.length === 0 || endIndices.length === 0) {
+        return false;
+    }
+
+    const firstStartIdx = startIndices[0];
+    return endIndices.some(endIdx => endIdx > firstStartIdx);
+}
+
 function checkTunnelsForRoute(route, isDiscount = false) {
     let matchedTunnels = [];
     let totalTunnelFee = 0;
@@ -835,11 +891,15 @@ function checkTunnelsForRoute(route, isDiscount = false) {
         });
     }
     tunnelDatabase.forEach(tunnel => {
-        let tunnelLatLng = new google.maps.LatLng(tunnel.lat, tunnel.lng);
         let triggered = false;
-        for (let i = 0; i < allPoints.length; i++) {
-            let distance = google.maps.geometry.spherical.computeDistanceBetween(allPoints[i], tunnelLatLng);
-            if (distance <= tunnel.radius) { triggered = true; break; }
+        if (Array.isArray(tunnel.directionalPairs) && tunnel.directionalPairs.length > 0) {
+            triggered = tunnel.directionalPairs.some(pair => hasPassedOrderedPair(allPoints, pair));
+        } else {
+            let tunnelLatLng = new google.maps.LatLng(tunnel.lat, tunnel.lng);
+            for (let i = 0; i < allPoints.length; i++) {
+                let distance = google.maps.geometry.spherical.computeDistanceBetween(allPoints[i], tunnelLatLng);
+                if (distance <= tunnel.radius) { triggered = true; break; }
+            }
         }
         if (triggered) {
             matchedTunnels.push(tunnel);
