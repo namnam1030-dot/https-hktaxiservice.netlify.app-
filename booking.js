@@ -495,9 +495,18 @@ exports.handler = async (event) => {
       let tgResult = null;
 
       if (!SKIP_EXTERNAL_NOTIFY) {
+        const oldInstantIds = isEdit ? await getInstantOrderMessageIds(instantBookingId) : { discordMessageId: null, telegramMessageId: null };
         discordMsgId = await sendDiscordNotification(bookingData, instantBookingId, true, isEdit, changedFields, channelType);
         const tgMsg = buildDiscordMessage(bookingData, instantBookingId, isEdit === true, changedFields || null, 'telegram');
         tgResult = await sendTelegramNotification(tgMsg, channelType);
+        if (isEdit) {
+          if (discordMsgId && oldInstantIds.discordMessageId) {
+            await deleteDiscordMessage(oldInstantIds.discordMessageId, channelType);
+          }
+          if (tgResult && tgResult.success && oldInstantIds.telegramMessageId) {
+            await deleteTelegramMessage(oldInstantIds.telegramMessageId, channelType);
+          }
+        }
       } else {
         console.log('[Test Mode] 已跳過發送即時單 Discord 及 Telegram 通知');
       }
@@ -733,21 +742,65 @@ async function updateTelegramNotification(existing, data, changedFields, channel
 
 async function findExistingBooking(bookingId) {
   const calendar = getCalendarClient();
+  const cleanId = String(bookingId || '').trim().replace(/^#/, '');
+  if (!cleanId) return null;
+
   const res = await calendar.events.list({
     calendarId: process.env.GOOGLE_CALENDAR_ID,
-    privateExtendedProperty: ['bookingId=' + bookingId],
-    maxResults: 1
+    privateExtendedProperty: ['bookingId=' + cleanId],
+    singleEvents: true,
+    maxResults: 5
   });
-  const items = res.data.items || [];
+  let items = res.data.items || [];
+  if (items.length === 0) {
+    const fallback = await calendar.events.list({
+      calendarId: process.env.GOOGLE_CALENDAR_ID,
+      q: cleanId,
+      singleEvents: true,
+      maxResults: 10
+    });
+    items = (fallback.data.items || []).filter(function(ev) {
+      const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
+      return String(priv.bookingId || '').trim() === cleanId;
+    });
+  }
   if (items.length === 0) return null;
   const ev = items[0];
   const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
   return {
     eventId: ev.id,
-    bookingId: bookingId,
+    bookingId: cleanId,
     discordMessageId: priv.discordMessageId || null,
     telegramMessageId: priv.telegramMessageId || null
   };
+}
+
+async function getInstantOrderMessageIds(bookingId) {
+  if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY || !bookingId) {
+    return { discordMessageId: null, telegramMessageId: null };
+  }
+  const cleanId = String(bookingId).trim().replace(/^#/, '');
+  const cleanUrl = SUPABASE_URL.replace(/\/+$/, '');
+  try {
+    const res = await fetch(
+      `${cleanUrl}/rest/v1/instant_orders?booking_id=eq.${encodeURIComponent(cleanId)}&select=discord_message_id,telegram_message_id&limit=1`,
+      {
+        headers: {
+          apikey: SUPABASE_SERVICE_ROLE_KEY,
+          Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`
+        }
+      }
+    );
+    const rows = res.ok ? await res.json().catch(() => []) : [];
+    const row = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+    return {
+      discordMessageId: row && row.discord_message_id ? String(row.discord_message_id) : null,
+      telegramMessageId: row && row.telegram_message_id ? String(row.telegram_message_id) : null
+    };
+  } catch (e) {
+    console.warn('[InstantMsgIds] 讀取舊訊息 ID 失敗：', e.message || e);
+    return { discordMessageId: null, telegramMessageId: null };
+  }
 }
 
 function buildCalendarEvent(data, bookingId, discordMessageId) {
