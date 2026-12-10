@@ -425,25 +425,11 @@ function getOrderUniqueKey(order) {
   return String(order?.bookingId || order?.booking_id || order?.id || '').trim();
 }
 
-function getEffectiveOrdersList() {
-  const nowMs = Date.now();
-  return listOrders.map(o => {
-    if (isInstantOrderTimedOutOpen(o, nowMs)) {
-      return Object.assign({}, o, { status: 'cancelled', cancelledBy: o.cancelledBy || '系統自動取消（5分鐘未接單）' });
-    }
-    if (isInstantOrderTimedOutClaimed(o, nowMs)) {
-      return Object.assign({}, o, { status: 'completed', completedBy: o.completedBy || o.claimedBy?.name || '系統自動完成（30分鐘）' });
-    }
-    return o;
-  });
-}
-
 function getCurrentBucketKeys(bucketKey) {
   const isAdmin = isCurrentUserAdmin();
-  const listOrders = getEffectiveOrdersList();
 
   if (bucketKey === 'open') {
-    return listOrders
+    return (Array.isArray(orders) ? orders : [])
       .filter(o => !isOrderCancelled(o) && String(o.status || '').toLowerCase() === 'open')
       .map(getOrderUniqueKey)
       .filter(Boolean);
@@ -460,7 +446,7 @@ function getCurrentBucketKeys(bucketKey) {
   }
 
   if (bucketKey === 'claimed') {
-    return listOrders
+    return (Array.isArray(orders) ? orders : [])
       .filter(o => {
         if (isOrderCancelled(o) || String(o.status || '').toLowerCase() !== 'claimed') return false;
         if (isAdmin) return true;
@@ -471,7 +457,7 @@ function getCurrentBucketKeys(bucketKey) {
   }
 
   if (bucketKey === 'completed') {
-    return listOrders
+    return (Array.isArray(orders) ? orders : [])
       .filter(o => {
         if (isOrderCancelled(o) || String(o.status || '').toLowerCase() !== 'completed') return false;
         if (isAdmin) return true;
@@ -483,7 +469,7 @@ function getCurrentBucketKeys(bucketKey) {
 
   if (bucketKey === 'cancelled') {
     if (!isAdmin) return [];
-    return listOrders
+    return (Array.isArray(orders) ? orders : [])
       .filter(o => isOrderCancelled(o))
       .map(getOrderUniqueKey)
       .filter(Boolean);
@@ -491,7 +477,7 @@ function getCurrentBucketKeys(bucketKey) {
 
   if (bucketKey === 'weekly_data') {
     if (!isAdmin) return [];
-    return listOrders
+    return (Array.isArray(orders) ? orders : [])
       .filter(o => isWithinDays(o, 7) && (isOrderCancelled(o) || o.status === 'claimed' || o.status === 'completed'))
       .map(getOrderUniqueKey)
       .filter(Boolean);
@@ -526,6 +512,8 @@ function markAdminBadgeSeen(bucketKey) {
 
 function updateAdminStatusBadges() {
   clearAllBadgeElements();
+  setDriverAdminButtonHidden(true);
+  setDriverAdminButtonHidden(true);
   if (!currentUser) return;
 
   const state = loadCleanBadgeState();
@@ -754,28 +742,39 @@ function markDriverAdminUnlockedInSession(pinValue) {
   } catch (e) {}
 }
 
+function setDriverAdminButtonHidden(hidden) {
+  try {
+    const selectors = [
+      '#driver-admin-btn',
+      '#admin-drivers-btn',
+      '.driver-admin-btn',
+      '[data-action="driver-admin"]',
+      '[onclick*="openDriverAdminWithGuard"]'
+    ];
+    document.querySelectorAll(selectors.join(',')).forEach(el => {
+      el.classList.toggle('hidden', Boolean(hidden));
+    });
+    document.querySelectorAll('button, a').forEach(el => {
+      const txt = String(el.textContent || '').trim();
+      if (txt === '司機管理') {
+        el.classList.toggle('hidden', Boolean(hidden));
+      }
+    });
+  } catch (e) {}
+}
+
+function syncDriverAdminButtonVisibility() {
+  const isLoggedInAdmin = Boolean(
+    currentUser && String(currentUser.role || '').trim().toLowerCase() === 'admin'
+  );
+  setDriverAdminButtonHidden(!isLoggedInAdmin);
+}
+
 function navigateToDriverAdmin() {
   window.location.href = DRIVER_ADMIN_URL;
 }
 
-function updateDriverAdminButtonVisibility() {
-  const showAdminBtn = isCurrentUserAdmin();
-  document.querySelectorAll('[onclick*="openDriverAdminWithGuard"], #driver-admin-btn, #admin-drivers-btn, .driver-admin-btn').forEach(btn => {
-    btn.classList.toggle('hidden', !showAdminBtn);
-  });
-  document.querySelectorAll('button, a').forEach(el => {
-    const label = String(el.textContent || '').trim();
-    if (label === '司機管理') {
-      el.classList.toggle('hidden', !showAdminBtn);
-    }
-  });
-}
-
 function openDriverAdminWithGuard() {
-  if (!isCurrentUserAdmin()) {
-    alert('只有管理員可以使用司機管理功能');
-    return;
-  }
   if (isDriverAdminUnlockedInSession()) {
     navigateToDriverAdmin();
     return;
@@ -1982,7 +1981,6 @@ function logout() {
   document.getElementById('dashboard-section').classList.add('hidden');
   document.getElementById('logout-btn').classList.add('hidden');
   document.getElementById('header-role-badge').classList.add('hidden');
-  updateDriverAdminButtonVisibility();
 }
 
 function enterDashboard() {
@@ -2002,10 +2000,10 @@ function enterDashboard() {
     weeklyTopBtn.classList.add('hidden');
     if (currentTab === 'weekly') currentTab = 'open';
   }
-  updateDriverAdminButtonVisibility();
   if (bookingsTabBtn) {
     bookingsTabBtn.classList.remove('hidden');
   }
+  syncDriverAdminButtonVisibility();
 
   document.getElementById('current-user-name').innerText = currentUser.name;
   document.getElementById('current-user-plate').innerText = currentUser.plate ? `(${currentUser.plate})` : '';
@@ -2754,47 +2752,17 @@ function buildBookingCardHtml(bk) {
 }
 
 /* ===== 渲染訂單與一週數據 ===== */
-function isInstantOrderTimedOutOpen(order, nowMs = Date.now()) {
-  if (!order || order.status !== 'open' || isOrderCancelled(order)) return false;
-  const placedMs = getOrderPlacedMs(order);
-  return placedMs > 0 && (nowMs - placedMs) >= 5 * 60 * 1000;
-}
-
-function isInstantOrderTimedOutClaimed(order, nowMs = Date.now()) {
-  if (!order || order.status !== 'claimed' || isOrderCancelled(order)) return false;
-  const rawClaimed = order.claimedAtIso || order.claimed_at || order.updatedAt || order.updated_at || '';
-  const claimedMs = rawClaimed ? Date.parse(normalize24HourTimeStr(String(rawClaimed))) : 0;
-  return claimedMs > 0 && (nowMs - claimedMs) >= 30 * 60 * 1000;
-}
-
 function renderOrders() {
   const isAdmin = isCurrentUserAdmin();
-  const nowMs = Date.now();
   updateWeeklyClearSearchBtn();
 
-  const effectiveOrders = orders.map(o => {
-    if (isInstantOrderTimedOutOpen(o, nowMs)) {
-      return Object.assign({}, o, {
-        status: 'cancelled',
-        cancelledBy: o.cancelledBy || '系統自動取消（5分鐘未接單）'
-      });
-    }
-    if (isInstantOrderTimedOutClaimed(o, nowMs)) {
-      return Object.assign({}, o, {
-        status: 'completed',
-        completedBy: o.completedBy || o.claimedBy?.name || '系統自動完成（30分鐘）'
-      });
-    }
-    return o;
-  });
-
-  const openOrders = effectiveOrders
+  const openOrders = orders
     .filter(o => o.status === 'open' && !isOrderCancelled(o))
     .sort(compareOrdersNewestPlaced);
 
   const activeInstantOrders = (isAdmin
-    ? effectiveOrders.filter(o => !isOrderCancelled(o) && o.status === 'claimed')
-    : effectiveOrders.filter(o => !isOrderCancelled(o) && o.status === 'claimed' && o.claimedBy && String(o.claimedBy.id) === String(currentUser.id))
+    ? orders.filter(o => !isOrderCancelled(o) && o.status === 'claimed')
+    : orders.filter(o => !isOrderCancelled(o) && o.status === 'claimed' && o.claimedBy && String(o.claimedBy.id) === String(currentUser.id))
   ).sort(compareOrdersNewestPlaced);
 
   const bookingsTabList = (isAdmin
@@ -2805,14 +2773,14 @@ function renderOrders() {
     : (Array.isArray(bookings) ? bookings : []).filter(b => isBookingRelevantToCurrentDriver(b))
   ).sort(compareBookingsNewestPlaced);
 
-  const completedRecentOrders = effectiveOrders
+  const completedRecentOrders = orders
     .filter(o => o.status === 'completed' && !isOrderCancelled(o) && isWithinDays(o, 3))
     .filter(o => isAdmin || (o.claimedBy && currentUser && String(o.claimedBy.id) === String(currentUser.id)))
     .sort((a, b) => getOrderReferenceMs(b) - getOrderReferenceMs(a))
     .slice(0, isAdmin ? 20 : 3);
 
   const weeklyAllOrders = isAdmin
-    ? effectiveOrders
+    ? orders
         .filter(o => isWithinDays(o, 7))
         .filter(o => {
           if (isOrderCancelled(o)) return true;
