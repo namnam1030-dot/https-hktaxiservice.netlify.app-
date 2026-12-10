@@ -416,7 +416,7 @@ exports.handler = async function (event) {
 
       const nowIso = new Date().toISOString();
       const cancelled = await patchOrderSafe(
-        `booking_id=eq.${encodeURIComponent(cleanBookingId)}&status=eq.open`,
+        `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&status=eq.open`,
         {
           status: 'cancelled',
           cancelled_at: nowIso,
