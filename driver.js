@@ -945,7 +945,7 @@ function syncAvailableDriversFromData(data) {
   }
 }
 
-/* ===== 狀態時間與經手人紀錄（以伺服器指派／改派歷程為主，避免跨裝置／重覆疊加） ===== */
+/* ===== 狀態時間與經手人紀錄（完整處理流水：已接單、已指派、已改派、已放出、已取消） ===== */
 function readAuditLogs() {
   try {
     const raw = localStorage.getItem(AUDIT_LOG_STORAGE_KEY);
@@ -1025,16 +1025,6 @@ function recordLocalOrderAudit(bookingId, statusKey, actorName, detailNote) {
   saveAuditLogs(map);
 }
 
-function clearLocalOrderReassignAudit(bookingId) {
-  if (!bookingId) return;
-  const map = readAuditLogs();
-  const key = String(bookingId);
-  if (!map[key]) return;
-  delete map[key].reassigned;
-  delete map[key].reassignedHistory;
-  saveAuditLogs(map);
-}
-
 function extractActorNameFromValue(val) {
   if (!val) return '';
   if (typeof val === 'string') {
@@ -1097,16 +1087,17 @@ function getOrderAuditEntries(order) {
     ? order.reassignmentLogs
     : (Array.isArray(order?.reassignment_logs) ? order.reassignment_logs : []);
 
-  const seenReassignKeys = new Set();
-  const pushReassignEntry = (actorText, timeText, label = '已改派') => {
+  const seenKeys = new Set();
+  const pushLogEntry = (label, actorText, timeText) => {
+    const cleanLabel = String(label || '').trim() || '處理紀錄';
     const cleanActor = String(actorText || '').trim();
     const cleanTime = formatAnyTimestamp(timeText);
-    if (!cleanActor && !cleanTime) return;
-    const dedupeKey = `${label}|${cleanActor}|${cleanTime}`;
-    if (seenReassignKeys.has(dedupeKey)) return;
-    seenReassignKeys.add(dedupeKey);
+    if (!cleanLabel && !cleanActor && !cleanTime) return;
+    const dedupeKey = `${cleanLabel}|${cleanActor}|${cleanTime}`;
+    if (seenKeys.has(dedupeKey)) return;
+    seenKeys.add(dedupeKey);
     entries.push({
-      label,
+      label: cleanLabel,
       actor: cleanActor,
       time: cleanTime
     });
@@ -1115,18 +1106,37 @@ function getOrderAuditEntries(order) {
   serverLogs.forEach(item => {
     if (!item) return;
     if (typeof item === 'string') {
-      const m = item.match(/^(已指派|已改派)\s*[·：:]\s*(.+)$/);
-      const label = m ? m[1] : '已改派';
+      const m = item.match(/^(已指派|已改派|已接單|已放出|已取消)\s*[·：:]\s*(.+)$/);
+      const label = m ? m[1] : '處理紀錄';
       const actorPart = m ? m[2].trim() : item.trim();
-      pushReassignEntry(actorPart, order.reassignedAt || order.reassigned_at || '', label);
+      pushLogEntry(label, actorPart, order.reassignedAt || order.reassigned_at || order.claimedAt || order.claimed_at || '');
     } else if (typeof item === 'object') {
       const rawText = String(item.text || item.note || '').trim();
-      const m = rawText.match(/^(已指派|已改派)\s*[·：:]\s*(.+)$/);
-      const label = m ? m[1] : (item.kind === 'assign' ? '已指派' : '已改派');
-      const actorPart = item.by && item.to
-        ? `${item.by} → ${item.to}`
-        : (m ? m[2].trim() : rawText);
-      pushReassignEntry(actorPart, item.at || item.reassigned_at || item.timeLabel || '', label);
+      const m = rawText.match(/^(已指派|已改派|已接單|已放出|已取消)\s*[·：:]\s*(.+)$/);
+      const kind = String(item.kind || '').trim().toLowerCase();
+      const label = m
+        ? m[1]
+        : (kind === 'assign' ? '已指派' :
+           kind === 'claim' ? '已接單' :
+           kind === 'release' ? '已放出' :
+           kind === 'cancel' ? '已取消' : '已改派');
+
+      let actorPart = '';
+      if (item.by && item.to && (label === '已指派' || label === '已改派')) {
+        actorPart = `${item.by} → ${item.to}`;
+      } else if (item.from && label === '已放出' && item.by) {
+        actorPart = `${item.by}（${item.from}）`;
+      } else if (m) {
+        actorPart = m[2].trim();
+      } else {
+        actorPart = item.by || item.to || rawText;
+      }
+
+      pushLogEntry(
+        label,
+        actorPart,
+        item.at || item.reassigned_at || item.timeLabel || ''
+      );
     }
   });
 
@@ -1135,10 +1145,16 @@ function getOrderAuditEntries(order) {
     const reassignedActor = order.reassignedBy || order.reassigned_by || '';
     const reassignedTarget = order.reassignedTo || order.reassigned_to || '';
     if (reassignedTime || reassignedActor) {
-      pushReassignEntry(
+      pushLogEntry(
+        order.assignedByAdmin ? '已指派' : '已改派',
         reassignedActor + (reassignedTarget ? ` → ${reassignedTarget}` : ''),
-        reassignedTime,
-        order.assignedByAdmin ? '已指派' : '已改派'
+        reassignedTime
+      );
+    } else if (order.claimedBy?.name && String(order.status || '').toLowerCase() !== 'open') {
+      pushLogEntry(
+        order.assignedByAdmin ? '已指派' : '已接單',
+        order.claimedBy.name,
+        order.claimedAt || order.claimed_at || ''
       );
     }
   }
@@ -1149,11 +1165,7 @@ function getOrderAuditEntries(order) {
   );
   const cancelledActor = resolveCancelActor(order, localMap.cancelled);
   if (isCancelled || cancelledTime || localMap.cancelled?.actor) {
-    entries.push({
-      label: '已取消',
-      actor: cancelledActor,
-      time: cancelledTime || formatOrderPlacedTime(order)
-    });
+    pushLogEntry('已取消', cancelledActor, cancelledTime || formatOrderPlacedTime(order));
   }
 
   return entries;
@@ -3195,7 +3207,6 @@ async function releaseOrder(bookingId) {
       alert(data.error || '放出訂單失敗');
       return;
     }
-    clearLocalOrderReassignAudit(bookingId);
     await refreshOrders();
   } catch (e) {
     alert('放出訂單請求失敗');
