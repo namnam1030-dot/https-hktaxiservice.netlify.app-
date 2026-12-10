@@ -1578,6 +1578,125 @@ exports.handler = async function (event) {
     };
   }
 
+  const OPEN_TIMEOUT_CANCEL_REASON = '系統自動取消（5分鐘未接單）';
+  const OPEN_TIMEOUT_MS = 5 * 60 * 1000;
+  const CLAIMED_TIMEOUT_MS = 30 * 60 * 1000;
+
+  async function autoEnforceInstantOrderTimeouts(orderRows) {
+    const rows = Array.isArray(orderRows) ? orderRows : [];
+    if (rows.length === 0) return rows;
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const updatedRows = [...rows];
+
+    for (let i = 0; i < updatedRows.length; i += 1) {
+      const row = updatedRows[i];
+      if (!row || !row.booking_id) continue;
+
+      const status = String(row.status || '').trim().toLowerCase();
+      const bookingIdStr = String(row.booking_id).trim();
+
+      // 1. 即時單落單 5 分鐘後無人接單 -> 自動取消
+      if (status === 'open') {
+        const createdMs = row.created_at ? Date.parse(row.created_at) : NaN;
+        if (Number.isFinite(createdMs) && nowMs - createdMs >= OPEN_TIMEOUT_MS) {
+          try {
+            const patched = await patchOrderSafe(
+              `booking_id=eq.${encodeURIComponent(bookingIdStr)}&status=eq.open`,
+              {
+                status: 'cancelled',
+                cancelled_at: nowIso,
+                cancelled_by: OPEN_TIMEOUT_CANCEL_REASON
+              },
+              {
+                status: 'cancelled'
+              }
+            );
+            if (Array.isArray(patched) && patched.length > 0) {
+              const mergedRow = {
+                ...row,
+                ...patched[0],
+                status: 'cancelled',
+                cancelled_at: patched[0].cancelled_at || nowIso,
+                cancelled_by: patched[0].cancelled_by || OPEN_TIMEOUT_CANCEL_REASON
+              };
+              updatedRows[i] = mergedRow;
+              await Promise.allSettled([
+                cleanupExternalMessagesOnCancel(mergedRow),
+                deleteCalendarEventSafe({
+                  eventId: mergedRow.calendar_event_id || mergedRow.google_event_id,
+                  bookingId: bookingIdStr
+                })
+              ]);
+            }
+          } catch (e) {
+            console.warn('[AUTO_CANCEL_TIMEOUT_ERR]', bookingIdStr, e?.message || e);
+          }
+        }
+        continue;
+      }
+
+      // 2. 進行中（claimed）接單 30 分鐘後未按完成 -> 自動完成
+      if (status === 'claimed') {
+        const refRaw = row.claimed_at || row.updated_at || row.created_at;
+        const refMs = refRaw ? Date.parse(refRaw) : NaN;
+        if (Number.isFinite(refMs) && nowMs - refMs >= CLAIMED_TIMEOUT_MS) {
+          const doneActorName = row.claimed_by_name || '系統自動完成';
+          const completeLogText = `已完成 · ${doneActorName}（逾時自動完成）`;
+          const prevLogs = Array.isArray(row.reassignment_logs)
+            ? row.reassignment_logs
+            : parseReassignmentLogsFromRow(row);
+          const nextLogs = [
+            ...prevLogs,
+            {
+              kind: 'complete',
+              by: doneActorName,
+              from: null,
+              to: null,
+              at: nowIso,
+              timeLabel: formatTimeHK(nowIso),
+              text: completeLogText
+            }
+          ];
+
+          try {
+            const patched = await patchOrderSafe(
+              `booking_id=eq.${encodeURIComponent(bookingIdStr)}&status=eq.claimed`,
+              {
+                status: 'completed',
+                completed_at: nowIso,
+                completed_by: doneActorName,
+                reassignment_logs: nextLogs
+              },
+              {
+                status: 'completed',
+                completed_at: nowIso
+              }
+            );
+            if (Array.isArray(patched) && patched.length > 0) {
+              updatedRows[i] = {
+                ...row,
+                ...patched[0],
+                status: 'completed',
+                completed_at: patched[0].completed_at || nowIso,
+                completed_by: patched[0].completed_by || doneActorName,
+                reassignment_logs:
+                  Array.isArray(patched[0].reassignment_logs) && patched[0].reassignment_logs.length > 0
+                    ? patched[0].reassignment_logs
+                    : nextLogs
+              };
+            }
+          } catch (e) {
+            console.warn('[AUTO_COMPLETE_TIMEOUT_ERR]', bookingIdStr, e?.message || e);
+          }
+        }
+      }
+    }
+
+    return updatedRows;
+  }
+
   try {
     if (event.httpMethod === 'GET') {
       const params = event.queryStringParameters || {};
@@ -1636,7 +1755,8 @@ exports.handler = async function (event) {
         listCalendarBookings({ daysAhead: Number(params.daysAhead) || 7 }).catch(() => [])
       ]);
 
-      const list = Array.isArray(rows) ? rows : [];
+      const rawList = Array.isArray(rows) ? rows : [];
+      const list = await autoEnforceInstantOrderTimeouts(rawList);
       const openRowsAll = list.filter((r) => normalizeOrderStatusBucket(r.status) === 'open');
       const isAdmin = String(profile.role || '').toLowerCase() === 'admin';
 
