@@ -945,7 +945,7 @@ function syncAvailableDriversFromData(data) {
   }
 }
 
-/* ===== 狀態時間與經手人紀錄（完整處理流水：已接單、已指派、已改派、已放出、已取消） ===== */
+/* ===== 狀態時間與經手人紀錄（完整處理流水：已接單、已指派、已改派、已放出、已完成、已取消） ===== */
 function readAuditLogs() {
   try {
     const raw = localStorage.getItem(AUDIT_LOG_STORAGE_KEY);
@@ -1106,19 +1106,20 @@ function getOrderAuditEntries(order) {
   serverLogs.forEach(item => {
     if (!item) return;
     if (typeof item === 'string') {
-      const m = item.match(/^(已指派|已改派|已接單|已放出|已取消)\s*[·：:]\s*(.+)$/);
+      const m = item.match(/^(已指派|已改派|已接單|已放出|已完成|已取消)\s*[·：:]\s*(.+)$/);
       const label = m ? m[1] : '處理紀錄';
       const actorPart = m ? m[2].trim() : item.trim();
-      pushLogEntry(label, actorPart, order.reassignedAt || order.reassigned_at || order.claimedAt || order.claimed_at || '');
+      pushLogEntry(label, actorPart, order.completedAt || order.completed_at || order.reassignedAt || order.reassigned_at || order.claimedAt || order.claimed_at || '');
     } else if (typeof item === 'object') {
       const rawText = String(item.text || item.note || '').trim();
-      const m = rawText.match(/^(已指派|已改派|已接單|已放出|已取消)\s*[·：:]\s*(.+)$/);
+      const m = rawText.match(/^(已指派|已改派|已接單|已放出|已完成|已取消)\s*[·：:]\s*(.+)$/);
       const kind = String(item.kind || '').trim().toLowerCase();
       const label = m
         ? m[1]
         : (kind === 'assign' ? '已指派' :
            kind === 'claim' ? '已接單' :
            kind === 'release' ? '已放出' :
+           kind === 'complete' ? '已完成' :
            kind === 'cancel' ? '已取消' : '已改派');
 
       let actorPart = '';
@@ -1135,12 +1136,12 @@ function getOrderAuditEntries(order) {
       pushLogEntry(
         label,
         actorPart,
-        item.at || item.reassigned_at || item.timeLabel || ''
+        item.at || item.completed_at || item.reassigned_at || item.timeLabel || ''
       );
     }
   });
 
-  if (entries.length === 0) {
+  if (!entries.some(e => e.label === '已指派' || e.label === '已改派' || e.label === '已接單')) {
     const reassignedTime = formatAnyTimestamp(order.reassignedAt || order.reassigned_at || '');
     const reassignedActor = order.reassignedBy || order.reassigned_by || '';
     const reassignedTarget = order.reassignedTo || order.reassigned_to || '';
@@ -1157,6 +1158,17 @@ function getOrderAuditEntries(order) {
         order.claimedAt || order.claimed_at || ''
       );
     }
+  }
+
+  const isCompleted = String(order?.status || '').toLowerCase() === 'completed';
+  const completedTime = formatAnyTimestamp(
+    order?.completedAt || order?.completed_at || localMap.completed?.time
+  );
+  const completedActor = String(
+    order?.completedBy || order?.completed_by || order?.claimedBy?.name || localMap.completed?.actor || ''
+  ).trim();
+  if ((isCompleted || completedTime) && !entries.some(e => e.label === '已完成')) {
+    pushLogEntry('已完成', completedActor, completedTime);
   }
 
   const isCancelled = isOrderCancelled(order);
