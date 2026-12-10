@@ -584,6 +584,7 @@ var editingInstantOrderId = null;
 var editingInstantPhone = '';
 var selectedForcedTunnels = [];
 var detectedTunnels = [];
+var isCarChangedByUser = false;
 
 function getDiscountRate() { return isShenzhenBay ? 0.9 : 0.85; }
 function getDiscountLabel() {
@@ -847,7 +848,8 @@ function saveFormSnapshot(carDisplayText) {
             isWechatCustomer: document.getElementById('is_wechat_customer') ? document.getElementById('is_wechat_customer').checked : false,
             selectedCarName: selectedCarName || '', carDisplayText: carDisplayText || '', selectedFareMode: selectedFareMode || '',
             currentBaseFare: currentBaseFare || 0, currentTunnelFee: currentTunnelFee || 0, selectedSurcharge: selectedSurcharge || 0, selectedMinFare: selectedMinFare || 0,
-            totalFare: calculateTotalFare()
+            totalFare: calculateTotalFare(),
+            carChangedByUser: !!isCarChangedByUser
         };
         localStorage.setItem('taxiEditPrefillData', JSON.stringify(snapshot));
     } catch(e) { console.error('[Snapshot] 保存失敗：', e); }
@@ -858,6 +860,7 @@ function restoreFormSnapshot() {
         var raw = localStorage.getItem('taxiEditPrefillData');
         if (!raw) return false;
         var s = JSON.parse(raw);
+        var latestBooking = loadBookingDataFromLocalStorage() || {};
 
         if (s.pickup || s.dropoff) {
             var stopArr = s.stopovers ? String(s.stopovers).split(/[、,，]|➔|→/).map(function(x) { return x.trim(); }).filter(Boolean) : [];
@@ -880,15 +883,32 @@ function restoreFormSnapshot() {
             }
         }
 
-        if (s.selectedCarName) {
-            selectedCarName = s.selectedCarName;
-            selectedCarNameEn = s.selectedCarName;
+        // 若喺 fleet.html 揀過車，優先以最新揀選嘅車款為準，避免舊快照覆蓋
+        var hasNewCarFromFleet = !!(latestBooking && latestBooking.selectedCarName && latestBooking.selectedCarName !== s.selectedCarName);
+        if (hasNewCarFromFleet || s.carChangedByUser) {
+            isCarChangedByUser = true;
+            if (latestBooking.selectedCarName) {
+                selectedCarName = latestBooking.selectedCarName;
+                selectedCarNameEn = latestBooking.selectedCarNameEn || latestBooking.selectedCarName;
+            }
+            if (latestBooking.selectedFareMode) selectedFareMode = latestBooking.selectedFareMode;
+            if (typeof latestBooking.currentBaseFare === 'number' && latestBooking.currentBaseFare > 0) currentBaseFare = latestBooking.currentBaseFare;
+            if (typeof latestBooking.currentTunnelFee === 'number' && latestBooking.currentTunnelFee >= 0) currentTunnelFee = latestBooking.currentTunnelFee;
+            if (typeof latestBooking.selectedSurcharge === 'number' && latestBooking.selectedSurcharge >= 0) selectedSurcharge = latestBooking.selectedSurcharge;
+            if (typeof latestBooking.selectedMinFare === 'number' && latestBooking.selectedMinFare >= 0) selectedMinFare = latestBooking.selectedMinFare;
+            if (latestBooking.selectedFeeMode) selectedFeeMode = latestBooking.selectedFeeMode;
+            if (latestBooking.selectedFeeModeEn) selectedFeeModeEn = latestBooking.selectedFeeModeEn;
+        } else {
+            if (s.selectedCarName) {
+                selectedCarName = s.selectedCarName;
+                selectedCarNameEn = s.selectedCarName;
+            }
+            if (s.selectedFareMode) selectedFareMode = s.selectedFareMode;
+            if (typeof s.currentBaseFare === 'number' && s.currentBaseFare > 0) currentBaseFare = s.currentBaseFare;
+            if (typeof s.currentTunnelFee === 'number' && s.currentTunnelFee >= 0) currentTunnelFee = s.currentTunnelFee;
+            if (typeof s.selectedSurcharge === 'number' && s.selectedSurcharge >= 0) selectedSurcharge = s.selectedSurcharge;
+            if (typeof s.selectedMinFare === 'number' && s.selectedMinFare >= 0) selectedMinFare = s.selectedMinFare;
         }
-        if (s.selectedFareMode) selectedFareMode = s.selectedFareMode;
-        if (typeof s.currentBaseFare === 'number' && s.currentBaseFare > 0) currentBaseFare = s.currentBaseFare;
-        if (typeof s.currentTunnelFee === 'number' && s.currentTunnelFee >= 0) currentTunnelFee = s.currentTunnelFee;
-        if (typeof s.selectedSurcharge === 'number' && s.selectedSurcharge >= 0) selectedSurcharge = s.selectedSurcharge;
-        if (typeof s.selectedMinFare === 'number' && s.selectedMinFare >= 0) selectedMinFare = s.selectedMinFare;
         updateCarDisplay();
 
         if (s.orderType === 'booking') switchOrderType('booking');
@@ -1080,6 +1100,9 @@ function goToFleetPage() {
     if (editingBookingId || editingInstantOrderId) {
         saveFormSnapshot(selectedCarName || '');
     }
+    try {
+        sessionStorage.setItem('taxiPickingCarFromBooking', '1');
+    } catch(e) {}
     window.location.href = 'fleet.html';
 }
 
@@ -1483,6 +1506,8 @@ function submitInstantOrderUpdate(data, carDisplayText) {
             sessionStorage.removeItem('taxiEditingInstantPhone');
             sessionStorage.removeItem('taxiEditingInstantPayload');
             sessionStorage.removeItem('taxiOriginalOrderData');
+            sessionStorage.removeItem('taxiPickingCarFromBooking');
+            isCarChangedByUser = false;
             clearAllFormData();
         } catch(e) {}
 
@@ -1733,6 +1758,8 @@ function submitBookingAfterUpgrade() {
                 sessionStorage.removeItem('taxiInternalAccess');
                 sessionStorage.removeItem('taxiEditVerified');
                 sessionStorage.removeItem('taxiOriginalOrderData');
+                sessionStorage.removeItem('taxiPickingCarFromBooking');
+                isCarChangedByUser = false;
                 clearAllFormData();
 
                 var idParam = newBookingId ? '&id=' + encodeURIComponent(newBookingId) : '';
@@ -1900,7 +1927,7 @@ function submitBooking(event) {
     if (orderType === 'instant') timeStringFormatted = '即時用車（15分鐘內）';
 
     var totalFareForWhatsApp = calculateTotalFare();
-    if (editingInstantOrderId && (!totalFareForWhatsApp || totalFareForWhatsApp <= 0)) {
+    if (editingInstantOrderId && (!totalFareForWhatsApp || totalFareForWhatsApp <= 0) && !isCarChangedByUser) {
         try {
             var instPayload = JSON.parse(sessionStorage.getItem('taxiEditingInstantPayload') || 'null');
             if (instPayload && Number(instPayload.estimatedFare) > 0) {
@@ -1948,25 +1975,32 @@ function applyInstantOrderToForm(o) {
     var stopoverWrapper = document.getElementById('booking-stopover-display-wrapper');
     if (stopoverWrapper) stopoverWrapper.classList.add('hidden');
 
-    if (o.carType) {
-        selectedCarName = o.carType;
-        selectedCarNameEn = o.carType;
+    var latestBooking = loadBookingDataFromLocalStorage() || {};
+    var hasUserSelectedCar = !!(isCarChangedByUser || (latestBooking && latestBooking.selectedCarName && o.carType && latestBooking.selectedCarName !== o.carType));
+
+    if (!hasUserSelectedCar) {
+        if (o.carType) {
+            selectedCarName = o.carType;
+            selectedCarNameEn = o.carType;
+        }
+        if (o.estimatedFare !== undefined && o.estimatedFare !== null && !Number.isNaN(Number(o.estimatedFare))) {
+            currentBaseFare = Number(o.estimatedFare);
+        }
+        if (o.fareMode) {
+            var fm = String(o.fareMode);
+            selectedFareMode = (fm.indexOf('折') >= 0 || fm.indexOf('discount') >= 0) ? 'discount' : 'normal';
+        } else if (currentBaseFare > 0 && !selectedFareMode) {
+            selectedFareMode = 'normal';
+        }
     }
-    if (o.estimatedFare !== undefined && o.estimatedFare !== null && !Number.isNaN(Number(o.estimatedFare))) {
-        currentBaseFare = Number(o.estimatedFare);
+
+    updateCarDisplay();
+    if (!hasUserSelectedCar) {
+        var fareModeTextEl = document.getElementById('selected-fare-mode-text');
+        var priceTextEl = document.getElementById('selected-price-text');
+        if (fareModeTextEl && o.fareMode) fareModeTextEl.innerText = o.fareMode;
+        if (priceTextEl && currentBaseFare > 0) priceTextEl.innerText = 'HK$ ' + currentBaseFare;
     }
-    if (o.fareMode) {
-        var fm = String(o.fareMode);
-        selectedFareMode = (fm.indexOf('折') >= 0 || fm.indexOf('discount') >= 0) ? 'discount' : 'normal';
-    } else if (currentBaseFare > 0 && !selectedFareMode) {
-        selectedFareMode = 'normal';
-    }
-    var fareModeTextEl = document.getElementById('selected-fare-mode-text');
-    var priceTextEl = document.getElementById('selected-price-text');
-    var carTextEl = document.getElementById('selected-car-text');
-    if (carTextEl && selectedCarName) carTextEl.innerText = selectedCarName;
-    if (fareModeTextEl && o.fareMode) fareModeTextEl.innerText = o.fareMode;
-    if (priceTextEl && currentBaseFare > 0) priceTextEl.innerText = 'HK$ ' + currentBaseFare;
 
     if (o.passengers) { var elP = document.getElementById('passengers'); if (elP) elP.value = o.passengers; }
     if (o.luggages) { var elL = document.getElementById('luggages'); if (elL) elL.value = o.luggages; }
@@ -2134,6 +2168,7 @@ function initEditMode() {
         sessionStorage.removeItem('taxiLookupResult');
         sessionStorage.removeItem('taxiInternalAccess');
         sessionStorage.removeItem('taxiEditVerified');
+        sessionStorage.removeItem('taxiPickingCarFromBooking');
     }
 
     editingBookingId = editId;
@@ -2384,6 +2419,8 @@ function cancelEditMode() {
     sessionStorage.removeItem('taxiInternalAccess');
     sessionStorage.removeItem('taxiEditVerified');
     sessionStorage.removeItem('taxiOriginalOrderData');
+    sessionStorage.removeItem('taxiPickingCarFromBooking');
+    isCarChangedByUser = false;
     clearAllFormData();
     var lastSuccessUrl = sessionStorage.getItem('taxiLastSuccessUrl');
     if (lastSuccessUrl) window.location.href = lastSuccessUrl;
@@ -2391,6 +2428,11 @@ function cancelEditMode() {
 }
 
 window.addEventListener('DOMContentLoaded', function() {
+    var pickingFromFleet = false;
+    try {
+        pickingFromFleet = sessionStorage.getItem('taxiPickingCarFromBooking') === '1';
+    } catch(e) {}
+
     var bookingData = loadBookingDataFromLocalStorage();
     if (bookingData) {
         selectedCarName = bookingData.selectedCarName || '';
@@ -2447,6 +2489,27 @@ window.addEventListener('DOMContentLoaded', function() {
 
     if (!isInstantEdit && !editingBookingId && restoreAllFormData()) {
         console.log('[DOMContentLoaded] 已恢復所有表單資料');
+    }
+
+    if (pickingFromFleet) {
+        try {
+            var snapRaw = localStorage.getItem('taxiEditPrefillData');
+            var snapObj = snapRaw ? JSON.parse(snapRaw) : null;
+            if (bookingData && bookingData.selectedCarName && (!snapObj || bookingData.selectedCarName !== snapObj.selectedCarName)) {
+                isCarChangedByUser = true;
+                selectedCarName = bookingData.selectedCarName;
+                selectedCarNameEn = bookingData.selectedCarNameEn || bookingData.selectedCarName;
+                if (bookingData.selectedFareMode) selectedFareMode = bookingData.selectedFareMode;
+                if (typeof bookingData.currentBaseFare === 'number' && bookingData.currentBaseFare > 0) currentBaseFare = bookingData.currentBaseFare;
+                if (typeof bookingData.currentTunnelFee === 'number' && bookingData.currentTunnelFee >= 0) currentTunnelFee = bookingData.currentTunnelFee;
+                if (typeof bookingData.selectedSurcharge === 'number' && bookingData.selectedSurcharge >= 0) selectedSurcharge = bookingData.selectedSurcharge;
+                if (typeof bookingData.selectedMinFare === 'number' && bookingData.selectedMinFare >= 0) selectedMinFare = bookingData.selectedMinFare;
+                if (bookingData.selectedFeeMode) selectedFeeMode = bookingData.selectedFeeMode;
+                if (bookingData.selectedFeeModeEn) selectedFeeModeEn = bookingData.selectedFeeModeEn;
+                updateCarDisplay();
+            }
+            sessionStorage.removeItem('taxiPickingCarFromBooking');
+        } catch(e) {}
     }
 
     updateTimeLabel();

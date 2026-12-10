@@ -96,9 +96,6 @@ function resolveInstantFareMode(data) {
   return '正價按錶收費';
 }
 
-// ============================================
-// ⭐ 即時訂單同步寫入／更新／取消 Supabase instant_orders
-// ============================================
 async function syncInstantOrderToSupabase(data, bookingId, discordMessageId, telegramMessageId) {
   if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
     console.warn('[Supabase Sync] 缺少 SUPABASE_URL 或 SUPABASE_SERVICE_ROLE_KEY，已跳過');
@@ -328,9 +325,6 @@ async function cancelConvertedInstantOrder(instantBookingId, newBookingId) {
   }
 }
 
-// ============================================
-// ⭐ 電話號碼統一處理 - 必須與 booking.html 一字不差
-// ============================================
 function normalizePhone(input) {
   const raw = String(input || '').trim();
   if (!raw) return { display: '', tel: '', wa: '' };
