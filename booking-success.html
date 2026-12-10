@@ -782,7 +782,9 @@ function syncInstantButtonsAndStatus() {
     const isFinal = (norm === 'cancelled' || norm === 'completed');
     const hasBookingId = Boolean(getCurrentBookingId());
 
-    if (!hasBookingId || isFinal) {
+    const isClaimedByColleague = (norm === 'accepted') || hasAssignedColleagueInfo(norm);
+
+    if (!hasBookingId || isFinal || isClaimedByColleague) {
         if (cancelBtn) cancelBtn.classList.add('hidden');
         if (editBtn) editBtn.classList.add('hidden');
         if (btnContainer) btnContainer.classList.add('hidden');
@@ -793,12 +795,8 @@ function syncInstantButtonsAndStatus() {
             editBtn.disabled = false;
         }
         if (cancelBtn) {
-            if (isInstantOrder && norm === 'accepted') {
-                cancelBtn.classList.add('hidden');
-            } else {
-                cancelBtn.classList.remove('hidden');
-                cancelBtn.disabled = false;
-            }
+            cancelBtn.classList.remove('hidden');
+            cancelBtn.disabled = false;
         }
     }
 
@@ -1304,16 +1302,75 @@ function goBackToHome() {
     syncInstantButtonsAndStatus();
     startInstantStatusPolling();
 
-    window.goEditBooking = function () {
+    window.goEditBooking = async function () {
+        const cleanId = String(bookingId || '').trim().replace(/^#/, '');
+        if (!cleanId) return;
+
+        let phone = getOrderPhoneForCancel();
+        if (!phone || phone.replace(/\D/g, '').length < 4) {
+            const entered = prompt(
+                currentLang === 'en'
+                    ? 'Please enter your phone number (or last 4 digits) to edit order #' + cleanId + ':'
+                    : '請輸入落單電話（或最後 4 位）以修改訂單 #' + cleanId + '：'
+            );
+            if (!entered) return;
+            phone = entered.trim();
+            savedPhoneForOrder = phone;
+        }
+
+        const editBtn = document.getElementById('edit-booking-btn');
+        const btnTextSpan = editBtn ? editBtn.querySelector('span') : null;
+        const origLabel = btnTextSpan ? btnTextSpan.textContent : '';
+        if (editBtn) editBtn.disabled = true;
+        if (btnTextSpan) btnTextSpan.textContent = currentLang === 'en' ? 'Loading...' : '載入訂單中...';
+
         try {
-            sessionStorage.setItem('taxiEditingBookingId', bookingId);
-            sessionStorage.setItem('taxiInternalAccess', '1');
-            const cleanUrl = new URL(location.href);
-            cleanUrl.searchParams.delete('updated');
-            sessionStorage.setItem('taxiLastSuccessUrl', cleanUrl.toString());
-            sessionStorage.removeItem('taxiChangedFields');
-        } catch(e) {}
-        location.href = 'booking.html?edit=' + encodeURIComponent(bookingId);
+            const res = await fetch('/.netlify/functions/lookup-booking', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    bookingId: cleanId,
+                    phone: phone
+                })
+            });
+            const data = await res.json().catch(function () { return {}; });
+
+            if (!res.ok || !data.success || !data.orderData) {
+                throw new Error(data.error || (currentLang === 'en' ? 'Failed to load booking details.' : '未能讀取預約資料，請重試'));
+            }
+
+            const od = data.orderData;
+            const latestNorm = normalizeOrderStatus(od.status || currentOrderStatus);
+            if (latestNorm === 'cancelled') {
+                currentOrderStatus = 'cancelled';
+                syncInstantButtonsAndStatus();
+                alert(currentLang === 'en' ? 'This order has already been cancelled.' : '此預約訂單已經取消，無法修改。');
+                return;
+            }
+            if (latestNorm === 'accepted' || hasAssignedColleagueInfo(latestNorm)) {
+                currentOrderStatus = latestNorm;
+                syncInstantButtonsAndStatus();
+                alert(currentLang === 'en' ? 'A colleague has already taken this order and it can no longer be edited.' : '此訂單已有同事跟進，無法再修改。');
+                return;
+            }
+
+            try {
+                localStorage.setItem('taxiEditPrefillData', JSON.stringify(od));
+                sessionStorage.setItem('taxiEditingBookingId', cleanId);
+                sessionStorage.setItem('taxiEditVerified', '1');
+                sessionStorage.removeItem('taxiInternalAccess');
+                const cleanUrl = new URL(location.href);
+                cleanUrl.searchParams.delete('updated');
+                sessionStorage.setItem('taxiLastSuccessUrl', cleanUrl.toString());
+                sessionStorage.removeItem('taxiChangedFields');
+            } catch (e) {}
+
+            location.href = 'booking.html?edit=' + encodeURIComponent(cleanId) + '&verified=1';
+        } catch (err) {
+            if (editBtn) editBtn.disabled = false;
+            if (btnTextSpan && origLabel) btnTextSpan.textContent = origLabel;
+            alert(err?.message || (currentLang === 'en' ? 'Failed to load booking.' : '載入訂單失敗，請重試'));
+        }
     };
 })();
 
