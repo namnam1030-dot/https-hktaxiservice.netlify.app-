@@ -590,6 +590,13 @@ function getDiscountLabel() {
     return isShenzhenBay ? (currentLang === 'en' ? '10% Discount' : '九折優惠') : (currentLang === 'en' ? '15% Discount' : '八五折優惠');
 }
 
+function stripTunnelSuffix(text) {
+    return String(text || '')
+        .replace(/\s*[\(（]\s*(?:[^\)）]*(?:隧|橋|道|線|隧道|大橋|海底隧道|西隧|東隧|紅隧|青馬|大欖|城門|獅子山|將軍澳|中環灣仔|屯門赤鱲角|港珠澳|香園圍|落馬洲|皇崗|深圳灣)[^\)）]*)\s*[\)）]/gi, '')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+}
+
 function getFinalTunnels() {
     try {
         var sForced = JSON.parse(sessionStorage.getItem('taxi_selectedForcedTunnels'));
@@ -864,7 +871,7 @@ function restoreFormSnapshot() {
             var swEl = document.getElementById('booking-stopover-display-wrapper');
             var sdEl = document.getElementById('booking-stopover-display');
             if (pEl) pEl.innerText = s.pickup || '-';
-            if (dEl) dEl.innerText = s.dropoff || '-';
+            if (dEl) dEl.innerText = stripTunnelSuffix(s.dropoff) || '-';
             if (stopArr.length > 0) {
                 if (sdEl) sdEl.innerText = stopArr.join(' ➔ ');
                 if (swEl) swEl.classList.remove('hidden');
@@ -928,7 +935,7 @@ function computeChangedFields(carDisplayText) {
         var oldPaymentStr = String(old.payments || '').trim() || '現金';
 
         var cur = {
-            pickup: routeData.pickup || '', dropoff: routeData.dropoff || '',
+            pickup: routeData.pickup || '', dropoff: stripTunnelSuffix(routeData.dropoff || ''),
             stopovers: Array.isArray(routeData.stopovers) ? routeData.stopovers.join('、') : (routeData.stopovers || ''),
             date: document.getElementById('date') ? document.getElementById('date').value : '',
             time: document.getElementById('time') ? document.getElementById('time').value : '',
@@ -946,6 +953,7 @@ function computeChangedFields(carDisplayText) {
             carDisplayText: carDisplayText || '', selectedFareMode: selectedFareMode || '',
             totalFare: calculateTotalFare()
         };
+        if (old.dropoff) old.dropoff = stripTunnelSuffix(old.dropoff);
         old.payments = oldPaymentStr;
 
         var labels = {
@@ -1399,14 +1407,16 @@ function submitInstantOrderUpdate(data, carDisplayText) {
     }
     sessionStorage.setItem('taxiSubmitting', '1');
 
+    var cleanPickup = stripTunnelSuffix(data.pickup);
+    var cleanDropoff = stripTunnelSuffix(data.dropoff);
     var fareNum = Number(data.totalFareForWhatsApp);
     var payload = {
         action: 'update',
         bookingId: editingInstantOrderId,
         phone: editingInstantPhone || data.phone,
         updates: {
-            pickup: data.pickup,
-            dropoff: data.dropoff,
+            pickup: cleanPickup,
+            dropoff: cleanDropoff,
             carType: carDisplayText || data.selectedCarName || '',
             passengers: data.passengers || '',
             luggages: data.luggages || '',
@@ -1439,11 +1449,13 @@ function submitInstantOrderUpdate(data, carDisplayText) {
         }
 
         var updatedOrder = resData.order || {};
+        var finalPickup = stripTunnelSuffix(updatedOrder.pickup || cleanPickup);
+        var finalDropoff = stripTunnelSuffix(updatedOrder.dropoff || cleanDropoff);
         var msgLines = [
             '⚡ 即時訂單（已修改）',
             '🆔 單號：#' + (updatedOrder.bookingId || editingInstantOrderId),
-            '📍 起點：' + (updatedOrder.pickup || data.pickup),
-            '🏁 終點：' + (updatedOrder.dropoff || data.dropoff),
+            '📍 起點：' + finalPickup,
+            '🏁 終點：' + finalDropoff,
             '🚘 車款：' + (updatedOrder.carType || carDisplayText || '-'),
             '💰 預計車費：HK$' + (updatedOrder.estimatedFare || data.totalFareForWhatsApp || 0)
         ];
@@ -1462,8 +1474,8 @@ function submitInstantOrderUpdate(data, carDisplayText) {
                 timestamp: Date.now(),
                 bookingId: editingInstantOrderId,
                 orderType: 'instant',
-                pickup: updatedOrder.pickup || data.pickup || '',
-                dropoff: updatedOrder.dropoff || data.dropoff || '',
+                pickup: finalPickup,
+                dropoff: finalDropoff,
                 phone: editingInstantPhone || data.phone || '',
                 customerMessage: customerMessage
             }));
@@ -1510,10 +1522,7 @@ function submitBookingAfterUpgrade() {
     var isEn = (currentLang === 'en');
     var msgLines = [];
 
-    function stripTunnelSuffix(text) {
-    return String(text || '').replace(/\s*（[^）]*(?:隧|橋|道|線|隧道|大橋)[^）]*）\s*$/g, '').trim();
-}
-
+    var cleanPickup = stripTunnelSuffix(data.pickup);
     var cleanDropoff = stripTunnelSuffix(data.dropoff);
     var finalTunnels = getFinalTunnels();
     var tunnelText = finalTunnels.length > 0 ? ' （' + finalTunnels.join('+') + '）' : '';
@@ -1531,8 +1540,8 @@ function submitBookingAfterUpgrade() {
     }
 
     if (isEn) {
-        msgLines.push('📍 Pickup: ' + data.pickup);
-        data.stopoverTexts.forEach(function(s) { msgLines.push('🛑 ' + s.replace(/中途站\d+:\s*/, '')); });
+        msgLines.push('📍 Pickup: ' + cleanPickup);
+        data.stopoverTexts.forEach(function(s) { msgLines.push('🛑 ' + stripTunnelSuffix(s.replace(/中途站\d+:\s*/, ''))); });
         msgLines.push('🏁 Dropoff: ' + cleanDropoff + tunnelText);
         if (data.flightNo) msgLines.push('✈️ Flight: ' + data.flightNo);
         if (orderType === 'booking') { msgLines.push('📅 Date: ' + data.date); msgLines.push('⏰ ' + timeLabel + ': ' + data.timeStringFormatted); }
@@ -1545,8 +1554,8 @@ function submitBookingAfterUpgrade() {
         msgLines.push('🚘 Vehicle: ' + carDisplayText);
         if (data.paymentStr) msgLines.push('💳 Payment: ' + data.paymentStr);
     } else {
-        msgLines.push('📍 起點：' + data.pickup);
-        data.stopoverTexts.forEach(function(s) { msgLines.push('🛑 ' + s); });
+        msgLines.push('📍 起點：' + cleanPickup);
+        data.stopoverTexts.forEach(function(s) { msgLines.push('🛑 ' + stripTunnelSuffix(s)); });
         msgLines.push('🏁 終點：' + cleanDropoff + tunnelText);
         if (data.flightNo) msgLines.push('✈️ 航班編號：' + data.flightNo);
         if (orderType === 'booking') { msgLines.push('📅 日期：' + data.date); msgLines.push('⏰ ' + timeLabel + '：' + data.timeStringFormatted); }
@@ -1576,7 +1585,7 @@ function submitBookingAfterUpgrade() {
     else if (convertingFromInstantId) { discordMsgLines.push('🔄 由即時單 #' + convertingFromInstantId + ' 轉為預約單'); discordMsgLines.push(''); }
 
     if (data.stopoverTexts && data.stopoverTexts.length > 0) {
-        var stopsArr = data.stopoverTexts.map(function(s) { return s.replace(/中途站\d+:\s*/, ''); });
+        var stopsArr = data.stopoverTexts.map(function(s) { return stripTunnelSuffix(s.replace(/中途站\d+:\s*/, '')); });
         var stopsText;
         if (stopsArr.length === 1) {
             stopsText = stopsArr[0];
@@ -1586,7 +1595,7 @@ function submitBookingAfterUpgrade() {
         discordMsgLines.push('🛑有中途站 （經 ' + stopsText + '）');
     }
 
-    var routeLine = '🚕 ' + data.pickup + ' → ' + cleanDropoff + tunnelText;
+    var routeLine = '🚕 ' + cleanPickup + ' → ' + cleanDropoff + tunnelText;
     discordMsgLines.push(routeLine);
 
     if (data.flightNo) discordMsgLines.push('✈️ 航班：' + data.flightNo);
@@ -1640,8 +1649,8 @@ function submitBookingAfterUpgrade() {
     var tunnelNoteForDb = finalTunnelsForDb.length > 0 ? finalTunnelsForDb.join(' + ') : '無';
 
     var bookingData = {
-        pickup: data.pickup, stopover: data.stopoverTexts.join(' / '), stopoverTexts: data.stopoverTexts,
-        dropoff: data.dropoff, date: data.date || '', time: data.time || '',
+        pickup: cleanPickup, stopover: data.stopoverTexts.join(' / '), stopoverTexts: data.stopoverTexts,
+        dropoff: cleanDropoff, date: data.date || '', time: data.time || '',
         timeFormatted: data.timeStringFormatted || '', passengers: data.passengers, luggages: data.luggages,
         hasPet: data.hasPet, hasWheelchair: data.hasWheelchair, remarks: data.remarks || '',
         surname: data.surname, title: data.title,
@@ -1690,8 +1699,8 @@ function submitBookingAfterUpgrade() {
                         timestamp: Date.now(),
                         bookingId: newBookingId,
                         orderType: orderType,
-                        pickup: res.pickup || bookingData.pickup || '',
-                        dropoff: res.dropoff || bookingData.dropoff || '',
+                        pickup: stripTunnelSuffix(res.pickup || bookingData.pickup || ''),
+                        dropoff: stripTunnelSuffix(res.dropoff || bookingData.dropoff || ''),
                         phone: bookingData.phone || '',
                         customerMessage: customerMessage
                     }));
@@ -1806,7 +1815,7 @@ function submitBooking(event) {
     }
 
     var stopoverTexts = [];
-    if (routeData.stopovers) routeData.stopovers.forEach(function(s, i) { stopoverTexts.push('中途站' + (i+1) + ': ' + s); });
+    if (routeData.stopovers) routeData.stopovers.forEach(function(s, i) { stopoverTexts.push('中途站' + (i+1) + ': ' + stripTunnelSuffix(s)); });
 
     var flightNo = document.getElementById('flight_no') ? document.getElementById('flight_no').value.trim() : '';
     if (orderType === 'instant' && flightNo) {
@@ -1901,7 +1910,7 @@ function submitBooking(event) {
     }
 
     pendingBookingData = {
-        pickup: routeData.pickup, dropoff: routeData.dropoff, stopoverTexts: stopoverTexts,
+        pickup: stripTunnelSuffix(routeData.pickup), dropoff: stripTunnelSuffix(routeData.dropoff), stopoverTexts: stopoverTexts,
         flightNo: flightNo, date: date, time: time, timeStringFormatted: timeStringFormatted,
         passengers: passengers, passengerCount: passengerCount, luggages: luggages,
         hasPet: hasPet, hasWheelchair: hasWheelchair, remarks: remarks, surname: surname, title: title,
@@ -1919,8 +1928,8 @@ function submitBooking(event) {
 
 function applyInstantOrderToForm(o) {
     if (!o) return;
-    var pickup = o.pickup || '';
-    var dropoff = o.dropoff || '';
+    var pickup = stripTunnelSuffix(o.pickup || '');
+    var dropoff = stripTunnelSuffix(o.dropoff || '');
     var routeData = {
         pickup: pickup,
         pickupPlaceId: '',
@@ -2277,16 +2286,18 @@ function applyLookupResultIfAny() {
         var o = JSON.parse(raw);
         sessionStorage.setItem('taxiOriginalOrderData', raw);
         var stopoversArr = [];
-        if (o.stopovers) stopoversArr = String(o.stopovers).split(/[、,，]|➔|→/).map(function(s) { return s.trim(); }).filter(Boolean);
-        var routeData = { pickup: o.pickup || '', pickupPlaceId: '', dropoff: o.dropoff || '', dropoffPlaceId: '', stopovers: stopoversArr, stopoverPlaceIds: stopoversArr.map(function() { return ''; }) };
+        if (o.stopovers) stopoversArr = String(o.stopovers).split(/[、,，]|➔|→/).map(function(s) { return stripTunnelSuffix(s.trim()); }).filter(Boolean);
+        var cleanPickup = stripTunnelSuffix(o.pickup || '');
+        var cleanDropoff = stripTunnelSuffix(o.dropoff || '');
+        var routeData = { pickup: cleanPickup, pickupPlaceId: '', dropoff: cleanDropoff, dropoffPlaceId: '', stopovers: stopoversArr, stopoverPlaceIds: stopoversArr.map(function() { return ''; }) };
         localStorage.setItem('taxiRouteData', JSON.stringify(routeData));
 
         isShenzhenBay = (routeData.pickup.indexOf('深圳灣') >= 0 || routeData.pickup.indexOf('深圳湾') >= 0 || routeData.pickup.indexOf('皇崗') >= 0 || routeData.pickup.indexOf('皇岗') >= 0);
 
         var pickupEl = document.getElementById('booking-pickup-display');
         var dropoffEl = document.getElementById('booking-dropoff-display');
-        if (pickupEl) pickupEl.innerText = o.pickup || '-';
-        if (dropoffEl) dropoffEl.innerText = stripTunnelSuffix(o.dropoff) || '-';
+        if (pickupEl) pickupEl.innerText = cleanPickup || '-';
+        if (dropoffEl) dropoffEl.innerText = cleanDropoff || '-';
 
         var stopoverWrapper = document.getElementById('booking-stopover-display-wrapper');
         var stopoverDisplay = document.getElementById('booking-stopover-display');
@@ -2399,10 +2410,10 @@ window.addEventListener('DOMContentLoaded', function() {
     if (routeData) {
         isShenzhenBay = (routeData.pickup.indexOf('深圳灣') >= 0 || routeData.pickup.indexOf('深圳湾') >= 0 || routeData.pickup.indexOf('皇崗') >= 0 || routeData.pickup.indexOf('皇岗') >= 0);
 
-        if (routeData.pickup) document.getElementById('booking-pickup-display').innerText = routeData.pickup;
+        if (routeData.pickup) document.getElementById('booking-pickup-display').innerText = stripTunnelSuffix(routeData.pickup);
         if (routeData.dropoff) document.getElementById('booking-dropoff-display').innerText = stripTunnelSuffix(routeData.dropoff);
         if (routeData.stopovers && routeData.stopovers.length > 0) {
-            document.getElementById('booking-stopover-display').innerText = routeData.stopovers.join(' ➔ ');
+            document.getElementById('booking-stopover-display').innerText = routeData.stopovers.map(stripTunnelSuffix).join(' ➔ ');
             document.getElementById('booking-stopover-display-wrapper').classList.remove('hidden');
         }
     }
