@@ -242,6 +242,82 @@ exports.handler = async function (event) {
     };
   }
 
+  const OPEN_TIMEOUT_CANCEL_REASON = '系統自動取消（5分鐘未接單）';
+  const OPEN_TIMEOUT_MS = 5 * 60 * 1000;
+  const CLAIMED_TIMEOUT_MS = 30 * 60 * 1000;
+
+  async function applyOrderTimeoutsIfNeeded(row) {
+    if (!row || !row.booking_id) return row;
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const status = String(row.status || '').trim().toLowerCase();
+    const bookingIdStr = String(row.booking_id).trim();
+
+    if (status === 'open') {
+      const createdMs = row.created_at ? Date.parse(row.created_at) : NaN;
+      if (Number.isFinite(createdMs) && nowMs - createdMs >= OPEN_TIMEOUT_MS) {
+        try {
+          const patched = await patchOrderSafe(
+            `instant_orders?booking_id=eq.${encodeURIComponent(bookingIdStr)}&status=eq.open`,
+            {
+              status: 'cancelled',
+              cancelled_at: nowIso,
+              cancelled_by: OPEN_TIMEOUT_CANCEL_REASON
+            },
+            {
+              status: 'cancelled'
+            }
+          );
+          const merged = {
+            ...row,
+            ...(Array.isArray(patched) && patched[0] ? patched[0] : {}),
+            status: 'cancelled',
+            cancelled_at: (Array.isArray(patched) && patched[0]?.cancelled_at) || nowIso,
+            cancelled_by: (Array.isArray(patched) && patched[0]?.cancelled_by) || OPEN_TIMEOUT_CANCEL_REASON
+          };
+          await cleanupExternalMessagesOnCancel(merged);
+          return merged;
+        } catch (e) {
+          console.warn('[Passenger Auto Cancel Error]', bookingIdStr, e?.message || e);
+        }
+      }
+      return row;
+    }
+
+    if (status === 'claimed') {
+      const refRaw = row.claimed_at || row.updated_at || row.created_at;
+      const refMs = refRaw ? Date.parse(refRaw) : NaN;
+      if (Number.isFinite(refMs) && nowMs - refMs >= CLAIMED_TIMEOUT_MS) {
+        const doneActorName = row.claimed_by_name || '系統自動完成';
+        try {
+          const patched = await patchOrderSafe(
+            `instant_orders?booking_id=eq.${encodeURIComponent(bookingIdStr)}&status=eq.claimed`,
+            {
+              status: 'completed',
+              completed_at: nowIso,
+              completed_by: doneActorName
+            },
+            {
+              status: 'completed',
+              completed_at: nowIso
+            }
+          );
+          return {
+            ...row,
+            ...(Array.isArray(patched) && patched[0] ? patched[0] : {}),
+            status: 'completed',
+            completed_at: (Array.isArray(patched) && patched[0]?.completed_at) || nowIso,
+            completed_by: (Array.isArray(patched) && patched[0]?.completed_by) || doneActorName
+          };
+        } catch (e) {
+          console.warn('[Passenger Auto Complete Error]', bookingIdStr, e?.message || e);
+        }
+      }
+    }
+
+    return row;
+  }
+
   try {
     const body = JSON.parse(event.body || '{}');
     const { action, bookingId, phone, updates } = body;
@@ -261,7 +337,8 @@ exports.handler = async function (event) {
       const statusRows = await sbRequest(
         `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&limit=1`
       );
-      const statusOrder = Array.isArray(statusRows) ? statusRows[0] : null;
+      const rawStatusOrder = Array.isArray(statusRows) ? statusRows[0] : null;
+      const statusOrder = rawStatusOrder ? await applyOrderTimeoutsIfNeeded(rawStatusOrder) : null;
 
       if (!statusOrder) {
         return {
@@ -295,7 +372,8 @@ exports.handler = async function (event) {
     const rows = await sbRequest(
       `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&limit=1`
     );
-    const order = Array.isArray(rows) ? rows[0] : null;
+    const rawOrder = Array.isArray(rows) ? rows[0] : null;
+    const order = rawOrder ? await applyOrderTimeoutsIfNeeded(rawOrder) : null;
 
     if (!order) {
       return {
