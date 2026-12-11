@@ -711,6 +711,27 @@ exports.handler = async (event) => {
   try {
     const bookingData = JSON.parse(event.body || '{}');
 
+    // 純粹核對工作人員 PIN：只驗證並回傳結果，不建單、不寫入資料庫、不發通知
+    if (bookingData.action === 'verify-staff-pin') {
+      const pinCheck = await verifyStaffOrderCredentials(event, {
+        ...bookingData,
+        isStaffOrder: true
+      });
+      if (!pinCheck.ok) {
+        return err(pinCheck.status || 401, pinCheck.error, {
+          locked: Boolean(pinCheck.locked),
+          retryAfterSec: pinCheck.retryAfterSec || 0,
+          remainingAttempts: pinCheck.remainingAttempts
+        });
+      }
+      return ok({
+        success: true,
+        verified: true,
+        isStaffOrder: true,
+        staffName: pinCheck.staffName
+      });
+    }
+
     // 後端再次核對工作人員 4 位數密碼，通過先寫入 isStaffOrder / staffName
     const staffCheck = await verifyStaffOrderCredentials(event, bookingData);
     if (!staffCheck.ok) {
