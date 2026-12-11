@@ -18,6 +18,25 @@ if (hasVapidPublic && hasVapidPrivate) {
   );
 }
 
+const MAX_PIN_ATTEMPTS = 3;
+const PIN_LOCK_DURATION_MS = 15 * 60 * 1000;
+const memoryRateLimitStore = new Map();
+
+function getClientIp(event) {
+  const h = (event && event.headers) || {};
+  const forwarded = h['x-nf-client-connection-ip'] || h['x-forwarded-for'] || h['X-Forwarded-For'] || '';
+  return String(forwarded).split(',')[0].trim() || 'unknown-ip';
+}
+
+function formatRemainingLockText(remainingMs) {
+  const totalSec = Math.max(1, Math.ceil(remainingMs / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  if (mins > 0 && secs > 0) return `${mins} 分 ${secs} 秒`;
+  if (mins > 0) return `${mins} 分鐘`;
+  return `${secs} 秒`;
+}
+
 function normalizeCarTypeText(val) {
   return String(val || '').trim().toLowerCase();
 }
@@ -407,6 +426,8 @@ function formatCalendarBookingEvent(ev) {
     remarks: priv.remarks || '',
     customerName: priv.customerName || priv.contactName || '客人',
     customerPhone: priv.phone || priv.customerPhone || '',
+    isStaffOrder: priv.isStaffOrder === 'true',
+    staffName: priv.staffName || '',
     claimedBy,
     claimedAt: assignedAtIso ? formatTimeHK(assignedAtIso) : null,
     claimedAtIso: assignedAtIso || null,
@@ -539,9 +560,7 @@ async function findCalendarBookingEvent({ eventId, bookingId }) {
       if (getRes.data && getRes.data.status !== 'cancelled') {
         return getRes.data;
       }
-    } catch {
-      // 如果傳入嘅其實係 bookingId 而不是 calendar event.id，繼續用 bookingId 搜尋
-    }
+    } catch {}
   }
 
   const targetId = cleanBookingId || cleanEventId;
@@ -827,6 +846,89 @@ exports.handler = async function (event) {
       throw err;
     }
     return data;
+  }
+
+  /* ===== 錯 3 次防撞鎖定（Supabase 優先 + 記憶體降級） ===== */
+  async function checkRateLimit(rateKey) {
+    const nowMs = Date.now();
+    try {
+      const rows = await sbRequest(
+        `auth_rate_limits?rate_key=eq.${encodeURIComponent(rateKey)}&limit=1`
+      );
+      const rec = Array.isArray(rows) ? rows[0] : null;
+      if (rec && rec.locked_until) {
+        const lockUntilMs = Date.parse(rec.locked_until);
+        if (Number.isFinite(lockUntilMs) && lockUntilMs > nowMs) {
+          return {
+            locked: true,
+            remainingMs: lockUntilMs - nowMs,
+            failCount: Number(rec.fail_count) || MAX_PIN_ATTEMPTS
+          };
+        }
+      }
+      return {
+        locked: false,
+        remainingMs: 0,
+        failCount: rec ? Number(rec.fail_count) || 0 : 0
+      };
+    } catch {
+      const mem = memoryRateLimitStore.get(rateKey);
+      if (mem && mem.lockedUntil && mem.lockedUntil > nowMs) {
+        return {
+          locked: true,
+          remainingMs: mem.lockedUntil - nowMs,
+          failCount: mem.failCount || MAX_PIN_ATTEMPTS
+        };
+      }
+      return { locked: false, remainingMs: 0, failCount: mem ? mem.failCount || 0 : 0 };
+    }
+  }
+
+  async function recordRateLimitFailure(rateKey) {
+    const nowMs = Date.now();
+    const current = await checkRateLimit(rateKey);
+    const baseCount = current.locked ? MAX_PIN_ATTEMPTS : current.failCount;
+    const nextCount = baseCount + 1;
+    const shouldLock = nextCount >= MAX_PIN_ATTEMPTS;
+    const lockedUntilIso = shouldLock ? new Date(nowMs + PIN_LOCK_DURATION_MS).toISOString() : null;
+
+    memoryRateLimitStore.set(rateKey, {
+      failCount: nextCount,
+      lockedUntil: shouldLock ? nowMs + PIN_LOCK_DURATION_MS : 0
+    });
+
+    try {
+      await sbRequest('auth_rate_limits?on_conflict=rate_key', {
+        method: 'POST',
+        headers: {
+          Prefer: 'resolution=merge-duplicates,return=representation'
+        },
+        body: JSON.stringify([
+          {
+            rate_key: rateKey,
+            fail_count: nextCount,
+            locked_until: lockedUntilIso,
+            updated_at: new Date(nowMs).toISOString()
+          }
+        ])
+      });
+    } catch {}
+
+    return {
+      locked: shouldLock,
+      failCount: nextCount,
+      remainingAttempts: Math.max(0, MAX_PIN_ATTEMPTS - nextCount),
+      remainingMs: shouldLock ? PIN_LOCK_DURATION_MS : 0
+    };
+  }
+
+  async function clearRateLimit(rateKey) {
+    memoryRateLimitStore.delete(rateKey);
+    try {
+      await sbRequest(`auth_rate_limits?rate_key=eq.${encodeURIComponent(rateKey)}`, {
+        method: 'DELETE'
+      });
+    } catch {}
   }
 
   async function patchOrderSafe(filterQuery, fullPatch, fallbackPatch) {
@@ -1558,6 +1660,8 @@ exports.handler = async function (event) {
       remarks: stripReassignmentTag(row.remarks || ''),
       customerName: row.customer_name || '客人',
       customerPhone: isAdmin || row.status !== 'open' ? row.customer_phone : null,
+      isStaffOrder: Boolean(row.is_staff_order),
+      staffName: row.staff_name || '',
       claimedBy,
       claimedAt: claimedAtDisplay,
       claimedAtIso: row.claimed_at || null,
@@ -1597,7 +1701,6 @@ exports.handler = async function (event) {
       const status = String(row.status || '').trim().toLowerCase();
       const bookingIdStr = String(row.booking_id).trim();
 
-      // 1. 即時單落單 5 分鐘後無人接單 -> 自動取消
       if (status === 'open') {
         const createdMs = row.created_at ? Date.parse(row.created_at) : NaN;
         if (Number.isFinite(createdMs) && nowMs - createdMs >= OPEN_TIMEOUT_MS) {
@@ -1637,7 +1740,6 @@ exports.handler = async function (event) {
         continue;
       }
 
-      // 2. 進行中（claimed）接單 30 分鐘後未按完成 -> 自動完成
       if (status === 'claimed') {
         const refRaw = row.claimed_at || row.updated_at || row.created_at;
         const refMs = refRaw ? Date.parse(refRaw) : NaN;
@@ -1808,7 +1910,8 @@ exports.handler = async function (event) {
 
     if (event.httpMethod === 'POST') {
       const body = JSON.parse(event.body || '{}');
-      const action = body.action;
+      const action = String(body.action || '').trim();
+      const clientIp = getClientIp(event);
 
       if (action === 'public_booking_status') {
         const cleanBookingId = String(body.bookingId || '').trim().replace(/^#/, '');
@@ -1876,16 +1979,135 @@ exports.handler = async function (event) {
         };
       }
 
-      if (action === 'verifyDriverAdminPin') {
-        const inputPin = String(body.pin || '').trim();
-        const valid = Boolean(inputPin) && inputPin === driverAdminPin;
+      /* ===== 工作人員落單 4 位數 PIN 驗證（含錯 3 次防撞鎖定） ===== */
+      if (action === 'verify_staff_pin' || action === 'verify-staff-pin') {
+        const inputPin = normalizeDigits(body.pin ?? body.staffPin ?? body.password ?? '').slice(0, 4);
+        const loginCodeHint = String(body.loginCode || body.staffCode || '').trim();
+        const rateKey = `staff_pin:${clientIp}`;
+
+        const lockState = await checkRateLimit(rateKey);
+        if (lockState.locked) {
+          const retryAfterSec = Math.max(1, Math.ceil(lockState.remainingMs / 1000));
+          return {
+            statusCode: 429,
+            headers,
+            body: JSON.stringify({
+              success: false,
+              locked: true,
+              retryAfterSec,
+              error: `驗證錯誤次數過多，已鎖定，請於 ${formatRemainingLockText(lockState.remainingMs)} 後再試`
+            })
+          };
+        }
+
+        if (!/^\d{4}$/.test(inputPin)) {
+          return {
+            statusCode: 400,
+            headers,
+            body: JSON.stringify({ success: false, error: '請輸入 4 位數字工作人員密碼' })
+          };
+        }
+
+        const profiles = await sbRequest('profiles?is_active=eq.true&limit=300');
+        const list = Array.isArray(profiles) ? profiles : [];
+        const matchedStaff = list.find((p) => {
+          if (!p || p.is_active === false) return false;
+          if (p.role === 'driver' && p.is_approved === false) return false;
+          if (loginCodeHint) {
+            const hintLower = loginCodeHint.toLowerCase();
+            const codeMatch = String(p.login_code || '').trim().toLowerCase() === hintLower ||
+              String(p.phone || '').trim() === loginCodeHint;
+            if (!codeMatch) return false;
+          }
+          return extractFourDigitPin(p) === inputPin;
+        });
+
+        if (!matchedStaff) {
+          const failState = await recordRateLimitFailure(rateKey);
+          if (failState.locked) {
+            return {
+              statusCode: 429,
+              headers,
+              body: JSON.stringify({
+                success: false,
+                locked: true,
+                retryAfterSec: Math.ceil(PIN_LOCK_DURATION_MS / 1000),
+                error: '連續輸錯 3 次密碼，已暫停驗證 15 分鐘'
+              })
+            };
+          }
+          return {
+            statusCode: 401,
+            headers,
+            body: JSON.stringify({
+              success: false,
+              remainingAttempts: failState.remainingAttempts,
+              error: `工作人員密碼錯誤（還剩 ${failState.remainingAttempts} 次機會）`
+            })
+          };
+        }
+
+        await clearRateLimit(rateKey);
+        const staffName = matchedStaff.display_name || matchedStaff.login_code || '工作人員';
+
         return {
           statusCode: 200,
           headers,
           body: JSON.stringify({
-            success: valid,
-            valid,
-            ...(valid ? {} : { error: '密碼錯誤' })
+            success: true,
+            verified: true,
+            isStaffOrder: true,
+            staffName,
+            staffId: matchedStaff.id,
+            staffLoginCode: matchedStaff.login_code || '',
+            role: matchedStaff.role || 'driver'
+          })
+        };
+      }
+
+      if (action === 'verifyDriverAdminPin') {
+        const inputPin = String(body.pin || '').trim();
+        const rateKey = `admin_pin:${clientIp}`;
+        const lockState = await checkRateLimit(rateKey);
+        if (lockState.locked) {
+          return {
+            statusCode: 429,
+            headers,
+            body: JSON.stringify({
+              success: false,
+              valid: false,
+              locked: true,
+              retryAfterSec: Math.max(1, Math.ceil(lockState.remainingMs / 1000)),
+              error: `管理密碼錯誤次數過多，請於 ${formatRemainingLockText(lockState.remainingMs)} 後再試`
+            })
+          };
+        }
+
+        const valid = Boolean(inputPin) && inputPin === driverAdminPin;
+        if (!valid) {
+          const failState = await recordRateLimitFailure(rateKey);
+          return {
+            statusCode: failState.locked ? 429 : 200,
+            headers,
+            body: JSON.stringify({
+              success: false,
+              valid: false,
+              locked: failState.locked,
+              remainingAttempts: failState.remainingAttempts,
+              error: failState.locked
+                ? '連續輸錯 3 次管理密碼，已暫停驗證 15 分鐘'
+                : `密碼錯誤（還剩 ${failState.remainingAttempts} 次機會）`
+            })
+          };
+        }
+
+        await clearRateLimit(rateKey);
+        return {
+          statusCode: 200,
+          headers,
+          body: JSON.stringify({
+            success: true,
+            valid: true
           })
         };
       }
@@ -1910,6 +2132,21 @@ exports.handler = async function (event) {
           };
         }
 
+        const rateKey = `driver_login:${clientIp}:${loginInput.toLowerCase()}`;
+        const lockState = await checkRateLimit(rateKey);
+        if (lockState.locked) {
+          return {
+            statusCode: 429,
+            headers,
+            body: JSON.stringify({
+              success: false,
+              locked: true,
+              retryAfterSec: Math.max(1, Math.ceil(lockState.remainingMs / 1000)),
+              error: `登入錯誤次數過多，已鎖定，請於 ${formatRemainingLockText(lockState.remainingMs)} 後再試`
+            })
+          };
+        }
+
         const digits = loginInput.replace(/[^\d]/g, '');
         const candidates = [loginInput];
         if (digits) {
@@ -1928,10 +2165,18 @@ exports.handler = async function (event) {
         const user = Array.isArray(matches) ? matches[0] : null;
 
         if (!user) {
+          const failState = await recordRateLimitFailure(rateKey);
           return {
-            statusCode: 404,
+            statusCode: failState.locked ? 429 : 404,
             headers,
-            body: JSON.stringify({ success: false, error: '搵唔到呢個司機或帳號' })
+            body: JSON.stringify({
+              success: false,
+              locked: failState.locked,
+              remainingAttempts: failState.remainingAttempts,
+              error: failState.locked
+                ? '連續輸錯 3 次，已暫停登入 15 分鐘'
+                : `搵唔到呢個司機或帳號（還剩 ${failState.remainingAttempts} 次機會）`
+            })
           };
         }
         if (!user.is_active) {
@@ -1959,13 +2204,22 @@ exports.handler = async function (event) {
         }
 
         if (inputPin !== storedPin) {
+          const failState = await recordRateLimitFailure(rateKey);
           return {
-            statusCode: 401,
+            statusCode: failState.locked ? 429 : 401,
             headers,
-            body: JSON.stringify({ success: false, error: '登入編號、電話或 4 位數字密碼錯誤' })
+            body: JSON.stringify({
+              success: false,
+              locked: failState.locked,
+              remainingAttempts: failState.remainingAttempts,
+              error: failState.locked
+                ? '連續輸錯 3 次密碼，已暫停登入 15 分鐘'
+                : `登入編號、電話或 4 位數字密碼錯誤（還剩 ${failState.remainingAttempts} 次機會）`
+            })
           };
         }
 
+        await clearRateLimit(rateKey);
         const drivers = await fetchDriversList().catch(() => []);
 
         return {
