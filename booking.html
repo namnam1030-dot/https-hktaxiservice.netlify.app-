@@ -49,14 +49,14 @@
 <meta name="geo.position" content="22.3193;114.1694">
 <meta name="ICBM" content="22.3193, 114.1694">
 <meta property="og:title" content="預約的士 | 八五折的士 | 24小時網約車預約">
-<meta property="og:description" content="24小時八五折的士預約表格。機場口岸接送、長途跨區、豪華六座位的士。WhatsApp一鍵叫車。">
+<meta property="og:description" content="24小時八五折（85折）的士預約表格。機場口岸接送、長途跨區、豪華六座位的士。WhatsApp一鍵叫車。">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://hktaxiservice.netlify.app/booking.html">
 <meta property="og:image" content="https://hktaxiservice.netlify.app/logo.jpeg">
 <meta property="og:locale" content="zh_HK">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="預約的士 | 八五折的士 | 24小時網約車預約">
-<meta name="twitter:description" content="24小時八五折的士預約表格。機場口岸接送、長途跨區、豪華六座位的士。WhatsApp一鍵叫車。">
+<meta name="twitter:description" content="24小時八五折（85折）的士預約表格。機場口岸接送、長途跨區、豪華六座位的士。WhatsApp一鍵叫車。">
 <meta name="twitter:image" content="https://hktaxiservice.netlify.app/logo.jpeg">
 <link rel="alternate" hreflang="zh-HK" href="https://hktaxiservice.netlify.app/booking.html">
 <link rel="alternate" hreflang="en-HK" href="https://hktaxiservice.netlify.app/booking.html?lang=en">
@@ -123,6 +123,30 @@
     html.light-theme body .wechat-cta-btn { background-color: #07C160 !important; color: #FFFFFF !important; border-color: #07C160 !important; }
     html.light-theme body .wechat-cta-btn:hover { background-color: #06AD56 !important; border-color: #06AD56 !important; }
 
+    .internal-staff-link {
+        background-color: rgba(255, 242, 0, 0.14);
+        color: #FFF200;
+        border: 1px solid rgba(255, 242, 0, 0.45);
+        font-size: 0.75rem !important;
+        line-height: 1.2 !important;
+        padding: 0.35rem 0.65rem;
+        border-radius: 0.5rem;
+        font-weight: 700;
+        white-space: nowrap;
+        flex-shrink: 0;
+        cursor: pointer;
+        transition: all 0.2s ease;
+    }
+    .internal-staff-link:hover {
+        background-color: #FFF200;
+        color: #000000;
+    }
+    html.light-theme body .internal-staff-link {
+        background-color: #FFF200 !important;
+        color: #000000 !important;
+        border-color: #000000 !important;
+    }
+
     html.light-theme body #booking-section a[href="index.html"],
     html.light-theme body #booking-section a[href="fleet.html"],
     html.light-theme body #booking-section button[onclick*="index.html"],
@@ -155,6 +179,11 @@
     html.light-theme body #upgrade-modal p { color: #374151 !important; }
     html.light-theme body #upgrade-modal .text-brand-yellow { color: #000000 !important; font-weight: bold !important; }
 
+    html.light-theme body #internal-pin-modal > div { background-color: #FFFFFF !important; border-color: #000000 !important; }
+    html.light-theme body #internal-pin-modal h3 { color: #000000 !important; }
+    html.light-theme body #internal-pin-modal p { color: #374151 !important; }
+    html.light-theme body #internal-pin-input { background-color: #F3F4F6 !important; color: #000000 !important; border-color: #9CA3AF !important; }
+
     #edit-mode-banner {
         background-color: #F59E0B; color: #000000; padding: 10px 14px; border-radius: 12px;
         font-weight: 700; font-size: 15px; margin-bottom: 12px;
@@ -171,7 +200,6 @@
     #edit-too-late-modal a[href^="tel:"] { background-color: #3B82F6 !important; color: #FFFFFF !important; border: none !important; }
     #edit-too-late-modal a[href^="tel:"]:hover { background-color: #2563EB !important; }
 
-    /* 航班選擇彈窗專用樣式 */
     .flight-option-btn {
         background-color: #1E1E1E; border: 1px solid #374151; color: #FFFFFF;
         padding: 12px 16px; border-radius: 12px; margin-bottom: 8px;
@@ -188,7 +216,6 @@
         border-color: #000000 !important; background-color: rgba(255, 242, 0, 0.3) !important;
     }
 
-    /* ⭐ 自定義彈窗樣式 */
     #custom-alert-modal {
         position: fixed; inset: 0; z-index: 99999; background: rgba(0,0,0,0.8);
         display: none; align-items: center; justify-content: center; padding: 1rem;
@@ -439,9 +466,14 @@
                     </label>
                     <input type="tel" id="phone" required data-i18n-placeholder="ph_phone" placeholder="例：9123 4567" class="w-full bg-brand-dark border border-gray-800 rounded-xl py-2 px-3 text-white text-sm focus:outline-none focus:border-brand-yellow transition">
                     <div class="mt-2 bg-green-600/10 border border-green-500/50 rounded-xl px-3 py-1.5">
-                        <div class="flex items-center gap-3">
-                            <input type="checkbox" id="is_wechat_customer" class="rounded text-[#07C160] focus:ring-[#07C160] w-5 h-5 cursor-pointer flex-shrink-0">
-                            <span class="text-green-400 font-bold text-xs flex-1" data-i18n="wechat_note_title">我想用微信聯絡</span>
+                        <div class="flex items-center justify-between gap-2">
+                            <div class="flex items-center gap-3 min-w-0 flex-1">
+                                <input type="checkbox" id="is_wechat_customer" class="rounded text-[#07C160] focus:ring-[#07C160] w-5 h-5 cursor-pointer flex-shrink-0">
+                                <span class="text-green-400 font-bold text-xs flex-1" data-i18n="wechat_note_title">我想用微信聯絡</span>
+                            </div>
+                            <button type="button" id="internal-staff-btn" onclick="openInternalPinModal()" class="internal-staff-link">
+                                <i class="fa-solid fa-user-shield mr-1"></i>內部專用
+                            </button>
                         </div>
                     </div>
                 </div>
@@ -454,7 +486,28 @@
     </section>
     </main>
 
-    <!-- ⭐ 自定義提示彈窗 -->
+    <!-- 內部專用密碼彈窗 -->
+    <div id="internal-pin-modal" class="hidden fixed inset-0 z-[250] bg-black/85 flex items-center justify-center p-4">
+        <div class="bg-brand-gray border-2 border-brand-yellow rounded-2xl p-6 max-w-sm w-full text-center relative shadow-2xl">
+            <button type="button" onclick="closeInternalPinModal()" aria-label="關閉" title="關閉" class="absolute top-3 right-3 text-gray-400 hover:text-white text-xl">
+                <i class="fa-solid fa-xmark"></i>
+            </button>
+            <div class="text-brand-yellow text-3xl mb-2"><i class="fa-solid fa-user-shield"></i></div>
+            <h3 class="text-lg font-extrabold text-white mb-1">內部專用代落單</h3>
+            <p class="text-xs text-gray-300 mb-3 leading-relaxed">
+                請輸入接單系統 4 位數工作人員密碼（輸入錯 3 次將鎖定 15 分鐘）：
+            </p>
+            <input type="password" id="internal-pin-input" inputmode="numeric" maxlength="4" placeholder="請輸入 4 位數字密碼"
+                onkeydown="if(event.key==='Enter'){event.preventDefault();verifyInternalPinAndSubmit();}"
+                class="w-full bg-brand-dark border border-gray-700 rounded-xl py-2.5 px-3 text-white text-center tracking-widest text-base focus:outline-none focus:border-brand-yellow mb-2">
+            <p id="internal-pin-status" class="text-xs text-red-400 min-h-[1.5rem] mb-3"></p>
+            <div class="flex gap-2">
+                <button type="button" onclick="closeInternalPinModal()" class="w-1/2 bg-gray-700 text-white font-bold py-2.5 rounded-xl text-xs cursor-pointer">取消</button>
+                <button type="button" id="internal-pin-submit-btn" onclick="verifyInternalPinAndSubmit()" class="w-1/2 bg-brand-yellow text-black font-extrabold py-2.5 rounded-xl text-xs cursor-pointer">確認並送出</button>
+            </div>
+        </div>
+    </div>
+
     <div id="custom-alert-modal">
         <div id="custom-alert-box">
             <div id="custom-alert-icon" class="text-brand-yellow text-4xl mb-3"><i class="fa-solid fa-circle-exclamation"></i></div>
@@ -467,7 +520,6 @@
         </div>
     </div>
 
-    <!-- 航班選擇彈窗 -->
     <div id="flight-select-modal" class="hidden fixed inset-0 z-[200] bg-black/80 flex items-center justify-center p-4">
         <div class="bg-brand-gray border-2 border-brand-yellow rounded-2xl p-6 max-w-md w-full relative shadow-2xl">
             <button type="button" onclick="closeFlightSelectModal()" aria-label="關閉" title="關閉" class="absolute top-3 right-3 text-gray-400 hover:text-white text-xl">
@@ -476,9 +528,7 @@
             <h3 class="text-xl font-bold text-white mb-2"><i class="fa-solid fa-plane-arrival text-brand-yellow mr-2"></i><span data-i18n="flight_select_title">選擇航班降落時間</span></h3>
             <p class="text-sm text-gray-400 mb-4" data-i18n="flight_select_desc">系統搵到以下航班資料，請點擊選擇：</p>
 
-            <div id="flight-options-list" class="max-h-[60vh] overflow-y-auto pr-1">
-                <!-- 列表由 JS 生成 -->
-            </div>
+            <div id="flight-options-list" class="max-h-[60vh] overflow-y-auto pr-1"></div>
         </div>
     </div>
 
@@ -495,7 +545,6 @@
     </div>
 
     <footer class="border-t border-gray-800/80 mt-6 py-3 text-center px-4 bg-brand-dark">
-        <!-- 第一行：Threads / WhatsApp -->
         <div class="flex justify-center items-center gap-3 mb-3">
             <a href="https://www.threads.net/@hktaxi688" target="_blank" rel="noopener noreferrer" class="social-threads-btn w-44 py-2 rounded-full font-bold text-xs flex items-center justify-center gap-2 transition shadow-md bg-black text-white hover:opacity-90">
                 <i class="fa-brands fa-threads text-lg"></i> Threads
@@ -506,7 +555,6 @@
             </a>
         </div>
 
-        <!-- 第二行：Facebook / Instagram -->
         <div class="flex justify-center items-center gap-3 mb-6">
             <a href="https://www.facebook.com/hktaxi688" target="_blank" rel="noopener noreferrer" class="social-fb-btn w-44 py-2 rounded-full font-bold text-xs flex items-center justify-center gap-2 transition shadow-md bg-[#1877F2] hover:opacity-90">
                 <i class="fa-brands fa-facebook text-lg"></i> Facebook
@@ -539,11 +587,204 @@
     </div>
 
 <script>
-// ============================================
-// ⭐ 電話號碼統一處理 - 必須與 netlify/functions/booking.js 一字不差
-// 輸入：任何格式（91234567 / +852... / +86... / 00852...）
-// 輸出：{ display: 顯示用, tel: tel: 用（帶 + 國碼）, wa: wa.me 用（唔帶 +） }
-// ============================================
+function formatRealError(err, meta) {
+    var parts = [];
+    if (meta && meta.url) parts.push('URL: ' + meta.url);
+    if (meta && meta.status) parts.push('Status: ' + meta.status);
+    if (err) {
+        if (err.name) parts.push('Type: ' + err.name);
+        if (err.message) parts.push('Msg: ' + err.message);
+        if (err.stack) {
+            var firstStack = String(err.stack).split('\n').slice(0, 3).join(' | ');
+            parts.push('Stack: ' + firstStack);
+        }
+    }
+    return parts.length ? parts.join('\n') : String(err || 'Unknown error');
+}
+
+function fetchJsonDebug(url, options) {
+    return fetch(url, options).then(function(res) {
+        return res.text().then(function(rawText) {
+            var parsed = null;
+            try {
+                parsed = rawText ? JSON.parse(rawText) : null;
+            } catch (parseErr) {
+                var e1 = new Error('Non-JSON: ' + rawText.slice(0, 180));
+                e1.status = res.status;
+                throw e1;
+            }
+            if (!res.ok) {
+                var serverMsg = (parsed && (parsed.error || parsed.message)) || rawText.slice(0, 180);
+                var e2 = new Error(serverMsg);
+                e2.status = res.status;
+                throw e2;
+            }
+            return parsed;
+        });
+    });
+}
+
+var INTERNAL_PIN_MAX_ATTEMPTS = 3;
+var INTERNAL_PIN_FAIL_KEY = 'taxiInternalPinFailCount';
+var INTERNAL_PIN_LOCK_KEY = 'taxiInternalPinLocked';
+var staffOrderSession = null; // { isStaffOrder: true, staffPin: '1234' }
+var pendingInternalAutoSubmit = false;
+
+function getInternalFailCount() {
+    try {
+        return parseInt(sessionStorage.getItem(INTERNAL_PIN_FAIL_KEY) || '0', 10) || 0;
+    } catch(e) { return 0; }
+}
+
+function setInternalFailCount(count) {
+    try { sessionStorage.setItem(INTERNAL_PIN_FAIL_KEY, String(count)); } catch(e) {}
+}
+
+function isInternalPinLocked() {
+    try {
+        return sessionStorage.getItem(INTERNAL_PIN_LOCK_KEY) === '1' || getInternalFailCount() >= INTERNAL_PIN_MAX_ATTEMPTS;
+    } catch(e) { return false; }
+}
+
+function lockInternalPin(customMsg) {
+    try { sessionStorage.setItem(INTERNAL_PIN_LOCK_KEY, '1'); } catch(e) {}
+    var inputEl = document.getElementById('internal-pin-input');
+    var btnEl = document.getElementById('internal-pin-submit-btn');
+    var statusEl = document.getElementById('internal-pin-status');
+    if (inputEl) inputEl.disabled = true;
+    if (btnEl) btnEl.disabled = true;
+    if (statusEl) {
+        statusEl.className = 'text-xs text-red-400 font-bold min-h-[1.5rem] mb-3';
+        statusEl.textContent = customMsg || '連續輸錯 3 次工作人員密碼，已暫停驗證 15 分鐘。';
+    }
+}
+
+function openInternalPinModal(presetErrorMsg) {
+    var modal = document.getElementById('internal-pin-modal');
+    var inputEl = document.getElementById('internal-pin-input');
+    var btnEl = document.getElementById('internal-pin-submit-btn');
+    var statusEl = document.getElementById('internal-pin-status');
+    if (!modal) return;
+
+    modal.classList.remove('hidden');
+    document.body.style.overflow = 'hidden';
+
+    if (isInternalPinLocked()) {
+        lockInternalPin(presetErrorMsg);
+        return;
+    }
+
+    if (inputEl) {
+        inputEl.disabled = false;
+        inputEl.value = '';
+        setTimeout(function() { inputEl.focus(); }, 50);
+    }
+    if (btnEl) btnEl.disabled = false;
+    if (statusEl) {
+        if (presetErrorMsg) {
+            statusEl.className = 'text-xs text-red-400 min-h-[1.5rem] mb-3';
+            statusEl.textContent = presetErrorMsg;
+        } else {
+            statusEl.className = 'text-xs text-gray-400 min-h-[1.5rem] mb-3';
+            var left = Math.max(0, INTERNAL_PIN_MAX_ATTEMPTS - getInternalFailCount());
+            statusEl.textContent = '剩餘嘗試次數：' + left + ' 次';
+        }
+    }
+}
+
+function closeInternalPinModal() {
+    var modal = document.getElementById('internal-pin-modal');
+    if (modal) modal.classList.add('hidden');
+    document.body.style.overflow = '';
+    pendingInternalAutoSubmit = false;
+}
+
+function verifyInternalPinAndSubmit() {
+    if (isInternalPinLocked()) {
+        lockInternalPin();
+        return;
+    }
+
+    var inputEl = document.getElementById('internal-pin-input');
+    var btnEl = document.getElementById('internal-pin-submit-btn');
+    var statusEl = document.getElementById('internal-pin-status');
+    var rawVal = inputEl ? String(inputEl.value || '').trim() : '';
+    var digitsOnly = rawVal.replace(/\D/g, '');
+
+    if (!/^\d{4}$/.test(digitsOnly)) {
+        if (statusEl) {
+            statusEl.className = 'text-xs text-red-400 min-h-[1.5rem] mb-3';
+            statusEl.textContent = '請輸入接單系統 4 位數字密碼。';
+        }
+        return;
+    }
+
+    if (btnEl) btnEl.disabled = true;
+    if (statusEl) {
+        statusEl.className = 'text-xs text-brand-yellow min-h-[1.5rem] mb-3';
+        statusEl.textContent = '正在驗證工作人員密碼...';
+    }
+
+    fetchJsonDebug('/.netlify/functions/booking-v6', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            action: 'verify-staff-pin',
+            isStaffOrder: true,
+            staffPin: digitsOnly
+        })
+    })
+    .then(function(res) {
+        if (res && res.success) {
+            setInternalFailCount(0);
+            try { sessionStorage.removeItem(INTERNAL_PIN_LOCK_KEY); } catch(e) {}
+            staffOrderSession = {
+                isStaffOrder: true,
+                staffPin: digitsOnly,
+                staffName: String(res.staffName || '工作人員').trim()
+            };
+            closeInternalPinModal();
+            pendingInternalAutoSubmit = true;
+            submitBooking();
+        } else {
+            if (res && res.locked) {
+                setInternalFailCount(INTERNAL_PIN_MAX_ATTEMPTS);
+                lockInternalPin(res.error);
+            } else {
+                if (res && typeof res.remainingAttempts === 'number') {
+                    setInternalFailCount(Math.max(0, INTERNAL_PIN_MAX_ATTEMPTS - res.remainingAttempts));
+                } else {
+                    setInternalFailCount(getInternalFailCount() + 1);
+                }
+                if (isInternalPinLocked()) {
+                    lockInternalPin(res && res.error ? res.error : undefined);
+                } else {
+                    if (btnEl) btnEl.disabled = false;
+                    if (inputEl) { inputEl.value = ''; inputEl.focus(); }
+                    if (statusEl) {
+                        statusEl.className = 'text-xs text-red-400 min-h-[1.5rem] mb-3';
+                        statusEl.textContent = (res && res.error) ? res.error : '工作人員密碼錯誤';
+                    }
+                }
+            }
+        }
+    })
+    .catch(function(err) {
+        if (btnEl) btnEl.disabled = false;
+        var detail = formatRealError(err, { url: '/.netlify/functions/booking-v6', status: err && err.status });
+        if (statusEl) {
+            statusEl.className = 'text-xs text-red-400 min-h-[1.5rem] mb-3 whitespace-pre-line text-left';
+            statusEl.textContent = detail;
+        }
+        showAppAlert('PIN 驗證除錯詳情：\n' + detail);
+    });
+}
+
+function appendStaffMarkToMessages(customerMessage, fullMessage) {
+    // 做法 A：實際工作人員名稱由 booking-v6.js 核對 PIN 後自動寫入，避免前端重複加入未解析名稱
+    return { customerMessage: customerMessage, fullMessage: fullMessage };
+}
+
 function normalizePhone(input) {
   const raw = String(input || '').trim();
   if (!raw) return { display: '', tel: '', wa: '' };
@@ -552,24 +793,23 @@ function normalizePhone(input) {
   let clean = raw.replace(/[^\d]/g, '');
   if (!clean) return { display: raw, tel: '', wa: '' };
 
-  // 00 國際前綴（00852... → 852...）
   if (clean.indexOf('00') === 0) clean = clean.substring(2);
 
   let intl = '';
   if (hasPlus) {
     intl = '+' + clean;
   } else if (clean.length === 8) {
-    intl = '+852' + clean;                                  // 香港 8 位
+    intl = '+852' + clean;
   } else if (clean.length === 11 && clean.indexOf('852') === 0) {
-    intl = '+' + clean;                                     // 香港 852 開頭
+    intl = '+' + clean;
   } else if (clean.length === 13 && clean.indexOf('86') === 0) {
-    intl = '+' + clean;                                     // 中國 86 + 11 位
+    intl = '+' + clean;
   } else if (clean.length === 12 && clean.indexOf('86') === 0) {
-    intl = '+' + clean;                                     // 中國 86 + 10 位
+    intl = '+' + clean;
   } else if (clean.length === 11 && clean.charAt(0) === '1') {
-    intl = '+86' + clean;                                   // 中國大陸手機冇國碼
+    intl = '+86' + clean;
   } else {
-    intl = clean;                                           // 其他：原樣（冇 +）
+    intl = clean;
   }
 
   return {
@@ -594,12 +834,22 @@ var isShenzhenBay = false;
 var upgradeChoice = null;
 var pendingBookingData = null;
 var editingBookingId = null;
+var editingInstantOrderId = null;
+var editingInstantPhone = '';
 var selectedForcedTunnels = [];
 var detectedTunnels = [];
+var isCarChangedByUser = false;
 
 function getDiscountRate() { return isShenzhenBay ? 0.9 : 0.85; }
 function getDiscountLabel() {
     return isShenzhenBay ? (currentLang === 'en' ? '10% Discount' : '九折優惠') : (currentLang === 'en' ? '15% Discount' : '八五折優惠');
+}
+
+function stripTunnelSuffix(text) {
+    return String(text || '')
+        .replace(/\s*[\(（]\s*(?:[^\)）]*(?:隧|橋|道|線|隧道|大橋|海底隧道|西隧|東隧|紅隧|青馬|大欖|城門|獅子山|將軍澳|中環灣仔|屯門赤鱲角|港珠澳|香園圍|落馬洲|皇崗|深圳灣)[^\)）]*)\s*[\)）]/gi, '')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
 }
 
 function getFinalTunnels() {
@@ -719,7 +969,7 @@ var translations = {
         wecom_modal_title: "Scan QR Code to Add WeCom", wecom_modal_desc: "Scan the QR code below",
         wecom_qr_hint: "Mobile: Long press to save → WeChat Scan", whatsapp_inquiry: "WhatsApp",
         footer_copy: "© 2026 All Rights Reserved. Online Taxi Booking | Fleet Taxi | Star Taxi | Lok Hang Taxi | Joie Taxi | Big Boss | Bumblebee | Big Bee | 15% Discount Taxi",
- wechat_note_title: "Contact me via WeChat", btn_add_wechat_now: "Add WeChat Now",
+        wechat_note_title: "Contact me via WeChat", btn_add_wechat_now: "Add WeChat Now",
         edit_mode_text: "Edit Mode: Editing booking", btn_cancel_edit: "Cancel Edit",
         btn_flight_lookup: "Lookup",
         flight_msg_enter_no: "Please enter a flight number first.",
@@ -734,7 +984,6 @@ var translations = {
     }
 };
 
-// ⭐ 自定義彈窗邏輯
 function showAppAlert(msg, callback) {
     var modal = document.getElementById('custom-alert-modal');
     if (!modal) {
@@ -797,7 +1046,6 @@ function showAppConfirm(msg, onConfirm, onCancel) {
     });
 }
 
-// ⭐ 劫持原生 alert，確保所有原生彈窗都變成自定義彈窗
 window.alert = function(msg) {
     showAppAlert(msg);
 };
@@ -836,7 +1084,7 @@ function saveFormSnapshot(carDisplayText) {
         document.querySelectorAll('input[name="payment_method"]').forEach(function(el) { if (el.checked) payments.push(el.value); });
         var routeData = loadRouteDataFromLocalStorage() || {};
         var snapshot = {
-            editingBookingId: editingBookingId || null, orderType: orderType,
+            editingBookingId: editingBookingId || editingInstantOrderId || null, orderType: orderType,
             pickup: routeData.pickup || '', dropoff: routeData.dropoff || '',
             stopovers: (routeData.stopovers || []).join('、'),
             date: document.getElementById('date') ? document.getElementById('date').value : '',
@@ -853,7 +1101,9 @@ function saveFormSnapshot(carDisplayText) {
             phone: document.getElementById('phone') ? document.getElementById('phone').value : '',
             isWechatCustomer: document.getElementById('is_wechat_customer') ? document.getElementById('is_wechat_customer').checked : false,
             selectedCarName: selectedCarName || '', carDisplayText: carDisplayText || '', selectedFareMode: selectedFareMode || '',
-            totalFare: calculateTotalFare() // ⭐ 新增：保存總車費
+            currentBaseFare: currentBaseFare || 0, currentTunnelFee: currentTunnelFee || 0, selectedSurcharge: selectedSurcharge || 0, selectedMinFare: selectedMinFare || 0,
+            totalFare: calculateTotalFare(),
+            carChangedByUser: !!isCarChangedByUser
         };
         localStorage.setItem('taxiEditPrefillData', JSON.stringify(snapshot));
     } catch(e) { console.error('[Snapshot] 保存失敗：', e); }
@@ -862,8 +1112,58 @@ function saveFormSnapshot(carDisplayText) {
 function restoreFormSnapshot() {
     try {
         var raw = localStorage.getItem('taxiEditPrefillData');
-        if (!raw) return;
+        if (!raw) return false;
         var s = JSON.parse(raw);
+        var latestBooking = loadBookingDataFromLocalStorage() || {};
+
+        if (s.pickup || s.dropoff) {
+            var stopArr = s.stopovers ? String(s.stopovers).split(/[、,，]|➔|→/).map(function(x) { return x.trim(); }).filter(Boolean) : [];
+            localStorage.setItem('taxiRouteData', JSON.stringify({
+                pickup: s.pickup || '', pickupPlaceId: '', dropoff: s.dropoff || '', dropoffPlaceId: '',
+                stopovers: stopArr, stopoverPlaceIds: stopArr.map(function() { return ''; })
+            }));
+            isShenzhenBay = (String(s.pickup || '').indexOf('深圳灣') >= 0 || String(s.pickup || '').indexOf('深圳湾') >= 0 || String(s.pickup || '').indexOf('皇崗') >= 0 || String(s.pickup || '').indexOf('皇岗') >= 0);
+            var pEl = document.getElementById('booking-pickup-display');
+            var dEl = document.getElementById('booking-dropoff-display');
+            var swEl = document.getElementById('booking-stopover-display-wrapper');
+            var sdEl = document.getElementById('booking-stopover-display');
+            if (pEl) pEl.innerText = s.pickup || '-';
+            if (dEl) dEl.innerText = stripTunnelSuffix(s.dropoff) || '-';
+            if (stopArr.length > 0) {
+                if (sdEl) sdEl.innerText = stopArr.join(' ➔ ');
+                if (swEl) swEl.classList.remove('hidden');
+            } else if (swEl) {
+                swEl.classList.add('hidden');
+            }
+        }
+
+        var hasNewCarFromFleet = !!(latestBooking && latestBooking.selectedCarName && latestBooking.selectedCarName !== s.selectedCarName);
+        if (hasNewCarFromFleet || s.carChangedByUser) {
+            isCarChangedByUser = true;
+            if (latestBooking.selectedCarName) {
+                selectedCarName = latestBooking.selectedCarName;
+                selectedCarNameEn = latestBooking.selectedCarNameEn || latestBooking.selectedCarName;
+            }
+            if (latestBooking.selectedFareMode) selectedFareMode = latestBooking.selectedFareMode;
+            if (typeof latestBooking.currentBaseFare === 'number' && latestBooking.currentBaseFare > 0) currentBaseFare = latestBooking.currentBaseFare;
+            if (typeof latestBooking.currentTunnelFee === 'number' && latestBooking.currentTunnelFee >= 0) currentTunnelFee = latestBooking.currentTunnelFee;
+            if (typeof latestBooking.selectedSurcharge === 'number' && latestBooking.selectedSurcharge >= 0) selectedSurcharge = latestBooking.selectedSurcharge;
+            if (typeof latestBooking.selectedMinFare === 'number' && latestBooking.selectedMinFare >= 0) selectedMinFare = latestBooking.selectedMinFare;
+            if (latestBooking.selectedFeeMode) selectedFeeMode = latestBooking.selectedFeeMode;
+            if (latestBooking.selectedFeeModeEn) selectedFeeModeEn = latestBooking.selectedFeeModeEn;
+        } else {
+            if (s.selectedCarName) {
+                selectedCarName = s.selectedCarName;
+                selectedCarNameEn = s.selectedCarName;
+            }
+            if (s.selectedFareMode) selectedFareMode = s.selectedFareMode;
+            if (typeof s.currentBaseFare === 'number' && s.currentBaseFare > 0) currentBaseFare = s.currentBaseFare;
+            if (typeof s.currentTunnelFee === 'number' && s.currentTunnelFee >= 0) currentTunnelFee = s.currentTunnelFee;
+            if (typeof s.selectedSurcharge === 'number' && s.selectedSurcharge >= 0) selectedSurcharge = s.selectedSurcharge;
+            if (typeof s.selectedMinFare === 'number' && s.selectedMinFare >= 0) selectedMinFare = s.selectedMinFare;
+        }
+        updateCarDisplay();
+
         if (s.orderType === 'booking') switchOrderType('booking');
         else if (s.orderType === 'instant') switchOrderType('instant');
         if (s.date) { var dateEl = document.getElementById('date'); if (dateEl) dateEl.value = s.date; }
@@ -891,12 +1191,12 @@ function restoreFormSnapshot() {
         var wxEl = document.getElementById('is_wechat_customer'); if (wxEl) wxEl.checked = !!s.isWechatCustomer;
 
         updateTimeLabel();
-    } catch(e) { console.error('[Snapshot] 預填失敗：', e); }
+        return true;
+    } catch(e) { console.error('[Snapshot] 預填失敗：', e); return false; }
 }
 
 function computeChangedFields(carDisplayText) {
     try {
-        // ⭐ 優先使用最原始的資料進行對比，避免中途被覆蓋
         var raw = sessionStorage.getItem('taxiOriginalOrderData') || localStorage.getItem('taxiEditPrefillData');
         if (!raw) return null;
 
@@ -904,13 +1204,11 @@ function computeChangedFields(carDisplayText) {
         var routeData = loadRouteDataFromLocalStorage() || {};
         var payments = [];
         document.querySelectorAll('input[name="payment_method"]').forEach(function(el) { if (el.checked) payments.push(el.value); });
-        var curPaymentStr = payments.join(' / ');
-        if (curPaymentStr === '現金' || curPaymentStr.trim() === '') {
-            curPaymentStr = '';
-        }
+        var curPaymentStr = payments.length > 0 ? payments.join(' / ') : '現金';
+        var oldPaymentStr = String(old.payments || '').trim() || '現金';
 
         var cur = {
-            pickup: routeData.pickup || '', dropoff: routeData.dropoff || '',
+            pickup: routeData.pickup || '', dropoff: stripTunnelSuffix(routeData.dropoff || ''),
             stopovers: Array.isArray(routeData.stopovers) ? routeData.stopovers.join('、') : (routeData.stopovers || ''),
             date: document.getElementById('date') ? document.getElementById('date').value : '',
             time: document.getElementById('time') ? document.getElementById('time').value : '',
@@ -926,8 +1224,10 @@ function computeChangedFields(carDisplayText) {
             phone: document.getElementById('phone') ? document.getElementById('phone').value : '',
             isWechatCustomer: document.getElementById('is_wechat_customer') ? document.getElementById('is_wechat_customer').checked : false,
             carDisplayText: carDisplayText || '', selectedFareMode: selectedFareMode || '',
-            totalFare: calculateTotalFare() // ⭐ 改為對比總車費
+            totalFare: calculateTotalFare()
         };
+        if (old.dropoff) old.dropoff = stripTunnelSuffix(old.dropoff);
+        old.payments = oldPaymentStr;
 
         var labels = {
             pickup: '起點', dropoff: '終點', stopovers: '中途站', date: '日期', time: '時間',
@@ -935,8 +1235,12 @@ function computeChangedFields(carDisplayText) {
             hasWheelchair: '輪椅', remarks: '備注', payments: '付款方式', contactTitle: '稱謂',
             contactSurname: '聯絡人', phone: '電話', isWechatCustomer: '微信客戶',
             carDisplayText: '預約車款', selectedFareMode: '收費模式',
-            totalFare: '預計參考車費' // ⭐ 移除基本車費及隧道費，改為顯示總價
+            totalFare: '預計參考車費'
         };
+        if (orderType === 'instant' || old.orderType === 'instant') {
+            delete labels.date;
+            delete labels.time;
+        }
 
         function fmt(val, key) {
             if (typeof val === 'boolean') return val ? '✅' : '❌';
@@ -994,7 +1298,6 @@ function saveAllFormData() {
             isWechatCustomer: document.getElementById('is_wechat_customer') ? document.getElementById('is_wechat_customer').checked : false
         };
         sessionStorage.setItem('taxiFormData', JSON.stringify(formData));
-        console.log('[saveAllFormData] 已保存所有表單資料');
     } catch(e) { console.error('[saveAllFormData] 失敗：', e); }
 }
 
@@ -1003,7 +1306,6 @@ function restoreAllFormData() {
         var raw = sessionStorage.getItem('taxiFormData');
         if (!raw) return false;
         var formData = JSON.parse(raw);
-        console.log('[restoreAllFormData] 讀取表單資料：', formData);
 
         if (formData.orderType === 'booking' || formData.orderType === 'instant') {
             switchOrderType(formData.orderType);
@@ -1048,6 +1350,12 @@ function clearAllFormData() {
 
 function goToFleetPage() {
     saveAllFormData();
+    if (editingBookingId || editingInstantOrderId) {
+        saveFormSnapshot(selectedCarName || '');
+    }
+    try {
+        sessionStorage.setItem('taxiPickingCarFromBooking', '1');
+    } catch(e) {}
     window.location.href = 'fleet.html';
 }
 
@@ -1062,7 +1370,6 @@ function switchOrderType(type) {
         bookingBtn.classList.remove('selected');
         datetimeContainer.classList.add('hidden');
 
-        // ⭐ 切換到即時訂單時，清空航班欄位
         var flightInput = document.getElementById('flight_no');
         if (flightInput) {
             flightInput.value = '';
@@ -1139,20 +1446,13 @@ function applyLanguage() {
     updateTimeLabel();
 }
 
-/* ============================================
-   ⭐ 機場起點判斷：多邊形座標優先，關鍵詞後備
-   ============================================ */
-
-// 香港國際機場（赤鱲角）簡化多邊形，覆蓋機場島，排除青衣、東涌、機場快線各站
-// 座標格式：[緯度, 經度]
 var AIRPORT_POLYGON = [
-    [22.307, 113.906],  // 西南
-    [22.307, 113.943],  // 東南
-    [22.321, 113.943],  // 東北
-    [22.321, 113.906]   // 西北
+    [22.307, 113.906],
+    [22.307, 113.943],
+    [22.321, 113.943],
+    [22.321, 113.906]
 ];
 
-// Ray-casting 算法：判斷點是否在多邊形內
 function isPointInPolygon(lat, lng, polygon) {
     var inside = false;
     for (var i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
@@ -1176,7 +1476,6 @@ function checkShowFlightField() {
         return;
     }
 
-    // ⭐ 方案 A：如果有座標，用多邊形精確判斷（最可靠）
     var pickupLat = parseFloat(routeData.pickupLat);
     var pickupLng = parseFloat(routeData.pickupLng);
     if (!isNaN(pickupLat) && !isNaN(pickupLng)) {
@@ -1188,10 +1487,8 @@ function checkShowFlightField() {
         return;
     }
 
-    // ⭐ 方案 B：冇座標時，用增強版關鍵詞（後備）
     var pickupValue = routeData.pickup.toLowerCase();
 
-    // 1. 排除清單（先排除，避免「機場快線」被「機場」誤匹配）
     var excludeKeywords = [
         '機場快線', '機場快綫', '机场快线', 'airport express',
         '香港站', 'hong kong station',
@@ -1208,7 +1505,6 @@ function checkShowFlightField() {
         return;
     }
 
-    // 2. 包含清單（精準匹配真正嘅機場客運大樓）
     var airportKeywords = [
         '香港國際機場', '香港国际机场', 'hong kong international airport',
         '赤鱲角', '赤腊角', 'chek lap kok',
@@ -1223,9 +1519,6 @@ function checkShowFlightField() {
     else flightContainer.classList.add('hidden');
 }
 
-/* ============================================
-   ⭐ 航班抵達時間查詢與選擇
-   ============================================ */
 function showFlightMsg(text, type) {
     var el = document.getElementById('flight-lookup-msg');
     if (!el) return;
@@ -1382,11 +1675,127 @@ function confirmUpgrade(choice) {
     submitBookingAfterUpgrade();
 }
 
+function submitInstantOrderUpdate(data, carDisplayText) {
+    var submitBtn = document.getElementById('booking-submit-btn');
+    if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin text-lg"></i> ' + translations[currentLang].btn_sending_booking;
+    }
+    sessionStorage.setItem('taxiSubmitting', '1');
+
+    var cleanPickup = stripTunnelSuffix(data.pickup);
+    var cleanDropoff = stripTunnelSuffix(data.dropoff);
+    var fareNum = Number(data.totalFareForWhatsApp);
+    var payload = {
+        action: 'update',
+        bookingId: editingInstantOrderId,
+        phone: editingInstantPhone || data.phone,
+        updates: {
+            pickup: cleanPickup,
+            dropoff: cleanDropoff,
+            carType: carDisplayText || data.selectedCarName || '',
+            passengers: data.passengers || '',
+            luggages: data.luggages || '',
+            remarks: data.remarks || ''
+        }
+    };
+    if (!Number.isNaN(fareNum) && fareNum > 0) {
+        payload.updates.estimatedFare = fareNum;
+    }
+    if (staffOrderSession) {
+        payload.isStaffOrder = true;
+        payload.staffName = staffOrderSession.staffName;
+        payload.staffToken = staffOrderSession.staffToken;
+    }
+
+    fetchJsonDebug('/.netlify/functions/passenger-order', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+    })
+    .then(function(resData) {
+        sessionStorage.removeItem('taxiSubmitting');
+        if (!resData.success) {
+            if (submitBtn) {
+                submitBtn.disabled = false;
+                submitBtn.innerHTML = '<i class="fa-solid fa-calendar-check text-lg"></i> ' + (currentLang === 'en' ? 'Update Booking' : '更新預約');
+            }
+            showAppAlert(resData.error || '更新失敗，訂單可能已有同事跟進。');
+            return;
+        }
+
+        var updatedOrder = resData.order || {};
+        var finalPickup = stripTunnelSuffix(updatedOrder.pickup || cleanPickup);
+        var finalDropoff = stripTunnelSuffix(updatedOrder.dropoff || cleanDropoff);
+        var msgLines = [
+            '⚡ 即時訂單（已修改）',
+            '🆔 單號：#' + (updatedOrder.bookingId || editingInstantOrderId),
+            '📍 起點：' + finalPickup,
+            '🏁 終點：' + finalDropoff,
+            '🚘 車款：' + (updatedOrder.carType || carDisplayText || '-'),
+            '💰 預計車費：HK$' + (updatedOrder.estimatedFare || data.totalFareForWhatsApp || 0)
+        ];
+        if (updatedOrder.remarks || data.remarks) {
+            msgLines.push('📝 備注：' + (updatedOrder.remarks || data.remarks));
+        }
+        if (staffOrderSession && staffOrderSession.staffName) {
+            msgLines.push('🧑‍💼 內部代落單：' + staffOrderSession.staffName);
+        }
+        var customerMessage = msgLines.join('\n');
+
+        try {
+            sessionStorage.setItem('taxiInstantManageSession', JSON.stringify({
+                bookingId: editingInstantOrderId,
+                phone: editingInstantPhone || data.phone
+            }));
+            sessionStorage.setItem('taxiLastBookingId', editingInstantOrderId);
+            sessionStorage.setItem('taxiLastSubmission', JSON.stringify({
+                timestamp: Date.now(),
+                bookingId: editingInstantOrderId,
+                orderType: 'instant',
+                pickup: finalPickup,
+                dropoff: finalDropoff,
+                phone: editingInstantPhone || data.phone || '',
+                customerMessage: customerMessage
+            }));
+            sessionStorage.removeItem('taxiEditingInstantOrderId');
+            sessionStorage.removeItem('taxiEditingInstantPhone');
+            sessionStorage.removeItem('taxiEditingInstantPayload');
+            sessionStorage.removeItem('taxiOriginalOrderData');
+            sessionStorage.removeItem('taxiPickingCarFromBooking');
+            isCarChangedByUser = false;
+            clearAllFormData();
+        } catch(e) {}
+
+        var url = 'booking-success.html?data=' + encodeURIComponent(customerMessage) +
+                  '&id=' + encodeURIComponent(editingInstantOrderId) +
+                  '&instant=1&updated=1';
+        window.location.replace(url);
+    })
+    .catch(function(err) {
+        console.error('[InstantUpdate] 錯誤：', err);
+        sessionStorage.removeItem('taxiSubmitting');
+        if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.innerHTML = '<i class="fa-solid fa-calendar-check text-lg"></i> ' + (currentLang === 'en' ? 'Update Booking' : '更新預約');
+        }
+        showAppAlert('即時單更新除錯詳情：\n' + formatRealError(err, { url: '/.netlify/functions/passenger-order', status: err && err.status }));
+    });
+}
+
 function submitBookingAfterUpgrade() {
     var data = pendingBookingData;
     var carDisplayText = data.selectedCarName;
     if (data.selectedCarName === '豐田混能的士') carDisplayText = upgradeChoice ? '接受混能以上任何車款' : '‼️只接受豐田混能的士‼️';
     else if (data.selectedCarName === 'MAXUS MIFA 7') carDisplayText = upgradeChoice ? '接受任何五/六人車款' : '‼️只接受MIFA 7‼️';
+
+    var convertingFromInstantId = (editingInstantOrderId && orderType === 'booking') ? editingInstantOrderId : null;
+    var convertingFromInstantPhone = convertingFromInstantId ? (editingInstantPhone || data.phone) : '';
+
+    if (editingInstantOrderId && orderType === 'instant') {
+        submitInstantOrderUpdate(data, carDisplayText);
+        return;
+    }
 
     var minCharge = isMinimumCharge();
     var minChargeTotal = minCharge ? getMinimumChargeTotal() : 0;
@@ -1394,6 +1803,8 @@ function submitBookingAfterUpgrade() {
     var isEn = (currentLang === 'en');
     var msgLines = [];
 
+    var cleanPickup = stripTunnelSuffix(data.pickup);
+    var cleanDropoff = stripTunnelSuffix(data.dropoff);
     var finalTunnels = getFinalTunnels();
     var tunnelText = finalTunnels.length > 0 ? ' （' + finalTunnels.join('+') + '）' : '';
 
@@ -1402,14 +1813,17 @@ function submitBookingAfterUpgrade() {
                     && !data.hasPet
                     && !data.hasWheelchair);
 
-    // ⭐ 動態時間標籤：如果有航班編號，顯示「降落時間」，否則顯示「時間」
     var timeLabel = data.flightNo ? (isEn ? 'Arrival Time' : '降落時間') : (isEn ? 'Time' : '時間');
     var timeLabelDiscord = data.flightNo ? (isEn ? 'Arrival' : '降落時間') : (isEn ? 'Time' : '時間');
 
+    if (convertingFromInstantId) {
+        msgLines.push(isEn ? '📅 Converted from Instant Order #' + convertingFromInstantId : '📅 由即時訂單 #' + convertingFromInstantId + ' 轉為預約訂單');
+    }
+
     if (isEn) {
-        msgLines.push('📍 Pickup: ' + data.pickup);
-        data.stopoverTexts.forEach(function(s) { msgLines.push('🛑 ' + s.replace(/中途站\d+:\s*/, '')); });
-        msgLines.push('🏁 Dropoff: ' + data.dropoff + tunnelText);
+        msgLines.push('📍 Pickup: ' + cleanPickup);
+        data.stopoverTexts.forEach(function(s) { msgLines.push('🛑 ' + stripTunnelSuffix(s.replace(/中途站\d+:\s*/, ''))); });
+        msgLines.push('🏁 Dropoff: ' + cleanDropoff + tunnelText);
         if (data.flightNo) msgLines.push('✈️ Flight: ' + data.flightNo);
         if (orderType === 'booking') { msgLines.push('📅 Date: ' + data.date); msgLines.push('⏰ ' + timeLabel + ': ' + data.timeStringFormatted); }
         if (!hidePaxLine) msgLines.push('👥 Passengers: ' + data.passengers);
@@ -1421,9 +1835,9 @@ function submitBookingAfterUpgrade() {
         msgLines.push('🚘 Vehicle: ' + carDisplayText);
         if (data.paymentStr) msgLines.push('💳 Payment: ' + data.paymentStr);
     } else {
-        msgLines.push('📍 起點：' + data.pickup);
-        data.stopoverTexts.forEach(function(s) { msgLines.push('🛑 ' + s); });
-        msgLines.push('🏁 終點：' + data.dropoff + tunnelText);
+        msgLines.push('📍 起點：' + cleanPickup);
+        data.stopoverTexts.forEach(function(s) { msgLines.push('🛑 ' + stripTunnelSuffix(s)); });
+        msgLines.push('🏁 終點：' + cleanDropoff + tunnelText);
         if (data.flightNo) msgLines.push('✈️ 航班編號：' + data.flightNo);
         if (orderType === 'booking') { msgLines.push('📅 日期：' + data.date); msgLines.push('⏰ ' + timeLabel + '：' + data.timeStringFormatted); }
         if (!hidePaxLine) msgLines.push('👥 人數：' + data.passengers);
@@ -1449,9 +1863,10 @@ function submitBookingAfterUpgrade() {
 
     var discordMsgLines = [];
     if (orderType === 'instant') { discordMsgLines.push('⚡ 即時訂單 ⚡'); discordMsgLines.push(''); }
+    else if (convertingFromInstantId) { discordMsgLines.push('🔄 由即時單 #' + convertingFromInstantId + ' 轉為預約單'); discordMsgLines.push(''); }
 
     if (data.stopoverTexts && data.stopoverTexts.length > 0) {
-        var stopsArr = data.stopoverTexts.map(function(s) { return s.replace(/中途站\d+:\s*/, ''); });
+        var stopsArr = data.stopoverTexts.map(function(s) { return stripTunnelSuffix(s.replace(/中途站\d+:\s*/, '')); });
         var stopsText;
         if (stopsArr.length === 1) {
             stopsText = stopsArr[0];
@@ -1461,14 +1876,13 @@ function submitBookingAfterUpgrade() {
         discordMsgLines.push('🛑有中途站 （經 ' + stopsText + '）');
     }
 
-    var routeLine = '🚕 ' + data.pickup + ' → ' + data.dropoff + tunnelText;
+    var routeLine = '🚕 ' + cleanPickup + ' → ' + cleanDropoff + tunnelText;
     discordMsgLines.push(routeLine);
 
     if (data.flightNo) discordMsgLines.push('✈️ 航班：' + data.flightNo);
     if (orderType === 'booking') {
         var dateObj = new Date(data.date);
         var weekdays = currentLang === 'zh' ? ['星期日','星期一','星期二','星期三','星期四','星期五','星期六'] : ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
-        // ⭐ Discord 訊息都用動態時間標籤
         discordMsgLines.push('📅 ' + data.date + '（' + weekdays[dateObj.getDay()] + '）⏰ ' + timeLabelDiscord + ' ' + data.timeStringFormatted);
     }
 
@@ -1480,7 +1894,6 @@ function submitBookingAfterUpgrade() {
         discordMsgLines.push(passengerLine);
     }
 
-    // ⭐ 已改：用 normalizePhone 統一處理電話（香港 / 中國 / 其他國家）
     var p = normalizePhone(data.phone);
     if (data.surname) discordMsgLines.push('👤 ' + data.surname + data.title + ' | 📞 **[' + p.display + '](tel:' + p.tel + ')** | [WhatsApp](<https://wa.me/' + p.wa + '>)');
     else discordMsgLines.push('📞 **[' + p.display + '](tel:' + p.tel + ')** | [WhatsApp](<https://wa.me/' + p.wa + '>)');
@@ -1510,12 +1923,19 @@ function submitBookingAfterUpgrade() {
     discordMsgLines.push('🔸🔸🔸🔸🔸🔸🔸🔸🔸🔸🔸🔸');
     var fullMessage = discordMsgLines.join('\n');
 
+    var appended = appendStaffMarkToMessages(customerMessage, fullMessage);
+    customerMessage = appended.customerMessage;
+    fullMessage = appended.fullMessage;
+
     var changedFields = null;
     if (editingBookingId) changedFields = computeChangedFields(carDisplayText);
 
+    var finalTunnelsForDb = getFinalTunnels();
+    var tunnelNoteForDb = finalTunnelsForDb.length > 0 ? finalTunnelsForDb.join(' + ') : '無';
+
     var bookingData = {
-        pickup: data.pickup, stopover: data.stopoverTexts.join(' / '), stopoverTexts: data.stopoverTexts,
-        dropoff: data.dropoff, date: data.date || '', time: data.time || '',
+        pickup: cleanPickup, stopover: data.stopoverTexts.join(' / '), stopoverTexts: data.stopoverTexts,
+        dropoff: cleanDropoff, date: data.date || '', time: data.time || '',
         timeFormatted: data.timeStringFormatted || '', passengers: data.passengers, luggages: data.luggages,
         hasPet: data.hasPet, hasWheelchair: data.hasWheelchair, remarks: data.remarks || '',
         surname: data.surname, title: data.title,
@@ -1523,11 +1943,15 @@ function submitBookingAfterUpgrade() {
         totalFare: data.totalFareForWhatsApp, flightNo: data.flightNo, upgradeOption: carDisplayText,
         feeMode: minCharge ? '最低消費' : (selectedFareMode === 'discount' ? getDiscountLabel() : '正價按錶收費'),
         isMinimumCharge: minCharge, minimumChargeTotal: minChargeTotal, surcharge: selectedSurcharge,
-        tunnelFee: currentTunnelFee, fullMessage: fullMessage, customerMessage: customerMessage,
+        tunnelFee: currentTunnelFee, tunnelNote: tunnelNoteForDb, fullMessage: fullMessage, customerMessage: customerMessage,
         orderType: orderType, isWechatCustomer: data.isWechatCustomer === true,
         bookingId: editingBookingId || undefined, changedFields: changedFields || undefined,
         currentBaseFare: currentBaseFare, currentTunnelFee: currentTunnelFee,
-        selectedFareMode: selectedFareMode, selectedCarName: selectedCarName
+        selectedFareMode: selectedFareMode, selectedCarName: selectedCarName,
+        convertedFromInstantId: convertingFromInstantId || undefined,
+        isStaffOrder: !!(staffOrderSession && staffOrderSession.isStaffOrder),
+        isInternalBooking: !!(staffOrderSession && staffOrderSession.isStaffOrder),
+        staffPin: staffOrderSession ? staffOrderSession.staffPin : undefined
     };
 
     var submitBtn = document.getElementById('booking-submit-btn');
@@ -1537,78 +1961,139 @@ function submitBookingAfterUpgrade() {
     }
     sessionStorage.setItem('taxiSubmitting', '1');
 
-    fetch('/.netlify/functions/booking', {
+    fetchJsonDebug('/.netlify/functions/booking-v6', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(bookingData)
     })
-    .then(function(response) {
-        return response.text().then(function(text) {
-            try { return JSON.parse(text); } catch (e) { throw new Error('INVALID_RESPONSE'); }
-        });
-    })
-    .then(function(data) {
-        if (data.success) {
-            saveFormSnapshot(carDisplayText);
-            try {
-                sessionStorage.setItem('taxiLastSubmission', JSON.stringify({
-                    timestamp: Date.now(),
-                    pickup: data.pickup || bookingData.pickup || '',
-                    dropoff: data.dropoff || bookingData.dropoff || '',
-                    phone: bookingData.phone || '',
-                    customerMessage: customerMessage
-                }));
-            } catch(e) {}
-            sessionStorage.removeItem('taxiSubmitting');
-            if (submitBtn) {
-                submitBtn.disabled = true;
-                submitBtn.innerHTML = '<i class="fa-solid fa-check text-lg"></i> ' + (currentLang === 'en' ? 'Submitted' : '已提交');
+    .then(function(res) {
+        if (res.success) {
+            var finishRedirect = function() {
+                var newBookingId = String(res.bookingId || '').trim().replace(/^#/, '');
+                if (!editingBookingId && !editingInstantOrderId && orderType === 'instant') {
+                    try {
+                        localStorage.removeItem('taxiEditPrefillData');
+                        sessionStorage.removeItem('taxiChangedFields');
+                    } catch(e) {}
+                }
+                saveFormSnapshot(carDisplayText);
+                try {
+                    sessionStorage.setItem('taxiLastSubmission', JSON.stringify({
+                        timestamp: Date.now(),
+                        bookingId: newBookingId,
+                        orderType: orderType,
+                        pickup: stripTunnelSuffix(res.pickup || bookingData.pickup || ''),
+                        dropoff: stripTunnelSuffix(res.dropoff || bookingData.dropoff || ''),
+                        phone: bookingData.phone || '',
+                        customerMessage: customerMessage
+                    }));
+                } catch(e) {}
+                sessionStorage.removeItem('taxiSubmitting');
+                if (staffOrderSession && staffOrderSession.isStaffOrder) {
+                    setInternalFailCount(0);
+                    try { sessionStorage.removeItem(INTERNAL_PIN_LOCK_KEY); } catch(e) {}
+                }
+                staffOrderSession = null;
+                pendingInternalAutoSubmit = false;
+                if (submitBtn) {
+                    submitBtn.disabled = true;
+                    submitBtn.innerHTML = '<i class="fa-solid fa-check text-lg"></i> ' + (currentLang === 'en' ? 'Submitted' : '已提交');
+                }
+                var encodedData = encodeURIComponent(customerMessage);
+                if (newBookingId) {
+                    try {
+                        sessionStorage.setItem('taxiLastBookingId', newBookingId);
+                        if (orderType === 'instant' && bookingData.phone) {
+                            sessionStorage.setItem('taxiInstantManageSession', JSON.stringify({
+                                bookingId: newBookingId,
+                                phone: String(bookingData.phone).trim()
+                            }));
+                        }
+                    } catch(e) {}
+                } else {
+                    try { sessionStorage.removeItem('taxiLastBookingId'); } catch(e) {}
+                }
+                if (changedFields) { try { sessionStorage.setItem('taxiChangedFields', JSON.stringify(changedFields)); } catch(e) {} }
+                else sessionStorage.removeItem('taxiChangedFields');
+                sessionStorage.removeItem('taxiEditingBookingId');
+                sessionStorage.removeItem('taxiEditingInstantOrderId');
+                sessionStorage.removeItem('taxiEditingInstantPhone');
+                sessionStorage.removeItem('taxiEditingInstantPayload');
+                sessionStorage.removeItem('taxiInternalAccess');
+                sessionStorage.removeItem('taxiEditVerified');
+                sessionStorage.removeItem('taxiOriginalOrderData');
+                sessionStorage.removeItem('taxiPickingCarFromBooking');
+                isCarChangedByUser = false;
+                clearAllFormData();
+
+                var idParam = newBookingId ? '&id=' + encodeURIComponent(newBookingId) : '';
+                var updatedParam = (res.updated || convertingFromInstantId) ? '&updated=1' : '';
+                var instantParam = (orderType === 'instant') ? '&instant=1' : '';
+                var bdtParam = '';
+                if (orderType === 'booking' && res.date && res.time) {
+                    bdtParam = '&bdt=' + encodeURIComponent(res.date + ' ' + res.time);
+                    sessionStorage.setItem('taxiLastBdt', res.date + ' ' + res.time);
+                } else sessionStorage.removeItem('taxiLastBdt');
+
+                window.location.replace('booking-success.html?data=' + encodedData + idParam + updatedParam + instantParam + bdtParam);
+            };
+
+            if (convertingFromInstantId) {
+                fetch('/.netlify/functions/passenger-order', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        action: 'cancel',
+                        bookingId: convertingFromInstantId,
+                        phone: convertingFromInstantPhone
+                    })
+                })
+                .catch(function(e) { console.warn('[ConvertInstantCancel] 取消舊即時單警告：', e); })
+                .finally(finishRedirect);
+            } else {
+                finishRedirect();
             }
-            var encodedData = encodeURIComponent(customerMessage);
-            var newBookingId = data.bookingId || '';
-            if (newBookingId) { try { sessionStorage.setItem('taxiLastBookingId', newBookingId); } catch(e) {} }
-            if (changedFields) { try { sessionStorage.setItem('taxiChangedFields', JSON.stringify(changedFields)); } catch(e) {} }
-            else sessionStorage.removeItem('taxiChangedFields');
-            sessionStorage.removeItem('taxiEditingBookingId');
-            sessionStorage.removeItem('taxiInternalAccess');
-            sessionStorage.removeItem('taxiEditVerified');
-            sessionStorage.removeItem('taxiOriginalOrderData'); // ⭐ 清除原始快照
-            clearAllFormData();
-
-            var idParam = newBookingId ? '&id=' + encodeURIComponent(newBookingId) : '';
-            var updatedParam = data.updated ? '&updated=1' : '';
-            var instantParam = (orderType === 'instant') ? '&instant=1' : '';
-            var bdtParam = '';
-            if (orderType === 'booking' && data.date && data.time) {
-                bdtParam = '&bdt=' + encodeURIComponent(data.date + ' ' + data.time);
-                sessionStorage.setItem('taxiLastBdt', data.date + ' ' + data.time);
-            } else sessionStorage.removeItem('taxiLastBdt');
-
-            window.location.replace('booking-success.html?data=' + encodedData + idParam + updatedParam + instantParam + bdtParam);
         } else {
             sessionStorage.removeItem('taxiSubmitting');
+            var wasStaffAttempt = !!(staffOrderSession && staffOrderSession.isStaffOrder);
+            staffOrderSession = null;
+            pendingInternalAutoSubmit = false;
             if (submitBtn) {
                 submitBtn.disabled = false;
                 submitBtn.innerHTML = '<i class="fa-solid fa-calendar-check text-lg"></i> ' + translations[currentLang].btn_confirm_booking;
             }
-            showAppAlert(currentLang === 'en' ? 'Booking failed. Please try again.' : '預約送出失敗，請重試。');
+            if (wasStaffAttempt && res && res.error) {
+                if (res.locked) {
+                    setInternalFailCount(INTERNAL_PIN_MAX_ATTEMPTS);
+                    openInternalPinModal(res.error);
+                } else {
+                    if (typeof res.remainingAttempts === 'number') {
+                        setInternalFailCount(Math.max(0, INTERNAL_PIN_MAX_ATTEMPTS - res.remainingAttempts));
+                    } else {
+                        setInternalFailCount(getInternalFailCount() + 1);
+                    }
+                    openInternalPinModal(res.error);
+                }
+            } else {
+                showAppAlert((res && res.error) ? res.error : (currentLang === 'en' ? 'Booking failed. Please try again.' : '預約送出失敗，請重試。'));
+            }
         }
     })
     .catch(function(error) {
         console.error('Error:', error);
         sessionStorage.removeItem('taxiSubmitting');
+        pendingInternalAutoSubmit = false;
         if (submitBtn) {
             submitBtn.disabled = false;
             submitBtn.innerHTML = '<i class="fa-solid fa-calendar-check text-lg"></i> ' + translations[currentLang].btn_confirm_booking;
         }
-        showAppAlert(currentLang === 'en' ? 'Network error. Please try again.' : '網絡錯誤，請重試。');
+        showAppAlert('送單除錯詳情：\n' + formatRealError(error, { url: '/.netlify/functions/booking-v6', status: error && error.status }));
     });
 }
 
 function submitBooking(event) {
     if (event) event.preventDefault();
 
-    // 防止重複提交
     if (sessionStorage.getItem('taxiSubmitting') === '1') {
         showAppAlert(currentLang === 'en' ? 'Submitting, please wait...' : '正在提交中，請稍等...');
         return;
@@ -1616,55 +2101,54 @@ function submitBooking(event) {
 
     checkPassengerLimit();
 
-    // 1. 檢查收費模式
-    if (!selectedFareMode) {
+    if (!selectedFareMode && !editingInstantOrderId) {
         showAppAlert(currentLang === 'en' ? "Please select a fare mode!" : "請先選擇收費模式！");
         return;
     }
 
-    // 2. 檢查路線
     var routeData = loadRouteDataFromLocalStorage();
     if (!routeData || !routeData.pickup || !routeData.dropoff) {
         showAppAlert(currentLang === 'en' ? "Please fill in Pickup and Destination!" : "請必須完整填寫「起點」和「終點」！");
         return;
     }
 
-    // 3. 檢查電話
     var phone = document.getElementById('phone') ? document.getElementById('phone').value.trim() : '';
     var cleanPhone = phone.replace(/\D/g, '');
-    if (cleanPhone.length < 8) {
+    if (!editingInstantOrderId && cleanPhone.length < 8) {
         showAppAlert(currentLang === 'en' ? "Phone number must be at least 8 digits!" : "聯絡電話不可少於八位數字！");
+        return;
+    }
+    if (editingInstantOrderId && orderType === 'booking' && cleanPhone.length < 8) {
+        showAppAlert(currentLang === 'en' ? "Please enter a valid contact phone number (at least 8 digits) to convert to a booking order." : "轉為預約訂單時，請輸入完整聯絡電話（最少 8 位數字）。");
         return;
     }
 
     var stopoverTexts = [];
-    if (routeData.stopovers) routeData.stopovers.forEach(function(s, i) { stopoverTexts.push('中途站' + (i+1) + ': ' + s); });
+    if (routeData.stopovers) routeData.stopovers.forEach(function(s, i) { stopoverTexts.push('中途站' + (i+1) + ': ' + stripTunnelSuffix(s)); });
 
-    // ⭐ 處理「即時訂單」但輸入了「航班編號」的情況
     var flightNo = document.getElementById('flight_no') ? document.getElementById('flight_no').value.trim() : '';
     if (orderType === 'instant' && flightNo) {
         showAppConfirm(
             currentLang === 'en'
                 ? 'You have entered a flight number, but you selected "Instant Order".\n\nClick OK to switch to "Booking Order" (use flight arrival time).\nClick Cancel to continue as "Instant Order" (flight number will be ignored).'
                 : '你輸入了航班編號，但目前選擇的是「即時訂單」。\n\n按「確定」會轉為「預約訂單」（使用航班降落時間）。\n按「取消」將繼續「即時訂單」（系統會自動忽略航班編號）。',
-            function() { // 確定：轉預約
+            function() {
                 switchOrderType('booking');
                 var timeInput = document.getElementById('time');
                 if (timeInput && !timeInput.value) {
                     showAppAlert(currentLang === 'en' ? 'Please select a date and time for your booking.' : '請選擇用車日期及時間。');
                 }
             },
-            function() { // 取消：繼續即時，清空航班
+            function() {
                 var flightInput = document.getElementById('flight_no');
                 if (flightInput) flightInput.value = '';
                 updateTimeLabel();
                 var msgEl = document.getElementById('flight-lookup-msg');
                 if (msgEl) msgEl.classList.add('hidden');
-                // 重新觸發提交
                 setTimeout(function() { submitBooking(); }, 100);
             }
         );
-        return; // 等待用戶選擇
+        return;
     }
 
     var remarks = document.getElementById('remarks') ? document.getElementById('remarks').value.trim() : '';
@@ -1683,8 +2167,6 @@ function submitBooking(event) {
             return;
         }
 
-        // 兼容性更好的時間解析：YYYY-MM-DDTHH:MM:00
-        // 解決 iOS 解析問題：將 - 替換為 /
         var targetDateTime = new Date((date + 'T' + time + ':00').replace(/-/g, '/').replace('T', ' '));
         if (isNaN(targetDateTime.getTime())) {
             showAppAlert(currentLang === 'en' ? "Invalid date or time format." : "日期或時間格式錯誤。");
@@ -1707,7 +2189,7 @@ function submitBooking(event) {
     var title = titleSelect ? titleSelect.value : '';
     var isWechatCustomer = document.getElementById('is_wechat_customer') && document.getElementById('is_wechat_customer').checked;
 
-var payEls = document.getElementsByName('payment_method');
+    var payEls = document.getElementsByName('payment_method');
     var payments = [];
     for (var i = 0; i < payEls.length; i++) { if (payEls[i].checked) payments.push(payEls[i].value); }
     var paymentStr = payments.join(' / ');
@@ -1727,9 +2209,17 @@ var payEls = document.getElementsByName('payment_method');
     if (orderType === 'instant') timeStringFormatted = '即時用車（15分鐘內）';
 
     var totalFareForWhatsApp = calculateTotalFare();
+    if (editingInstantOrderId && (!totalFareForWhatsApp || totalFareForWhatsApp <= 0) && !isCarChangedByUser) {
+        try {
+            var instPayload = JSON.parse(sessionStorage.getItem('taxiEditingInstantPayload') || 'null');
+            if (instPayload && Number(instPayload.estimatedFare) > 0) {
+                totalFareForWhatsApp = Number(instPayload.estimatedFare);
+            }
+        } catch(e) {}
+    }
 
     pendingBookingData = {
-        pickup: routeData.pickup, dropoff: routeData.dropoff, stopoverTexts: stopoverTexts,
+        pickup: stripTunnelSuffix(routeData.pickup), dropoff: stripTunnelSuffix(routeData.dropoff), stopoverTexts: stopoverTexts,
         flightNo: flightNo, date: date, time: time, timeStringFormatted: timeStringFormatted,
         passengers: passengers, passengerCount: passengerCount, luggages: luggages,
         hasPet: hasPet, hasWheelchair: hasWheelchair, remarks: remarks, surname: surname, title: title,
@@ -1737,15 +2227,165 @@ var payEls = document.getElementsByName('payment_method');
         selectedCarName: selectedCarName, isWechatCustomer: isWechatCustomer
     };
 
-    if (selectedCarName === '豐田混能的士' || selectedCarName === 'MAXUS MIFA 7') { showUpgradeModal(selectedCarName, passengerCount); return; }
+    if (!(editingInstantOrderId && orderType === 'instant') && (selectedCarName === '豐田混能的士' || selectedCarName === 'MAXUS MIFA 7')) {
+        showUpgradeModal(selectedCarName, passengerCount);
+        return;
+    }
     upgradeChoice = null;
     submitBookingAfterUpgrade();
+}
+
+function applyInstantOrderToForm(o) {
+    if (!o) return;
+    var pickup = stripTunnelSuffix(o.pickup || '');
+    var dropoff = stripTunnelSuffix(o.dropoff || '');
+    var routeData = {
+        pickup: pickup,
+        pickupPlaceId: '',
+        dropoff: dropoff,
+        dropoffPlaceId: '',
+        stopovers: [],
+        stopoverPlaceIds: []
+    };
+    localStorage.setItem('taxiRouteData', JSON.stringify(routeData));
+
+    var pickupEl = document.getElementById('booking-pickup-display');
+    var dropoffEl = document.getElementById('booking-dropoff-display');
+    if (pickupEl) pickupEl.innerText = pickup || '-';
+    if (dropoffEl) dropoffEl.innerText = dropoff || '-';
+
+    var stopoverWrapper = document.getElementById('booking-stopover-display-wrapper');
+    if (stopoverWrapper) stopoverWrapper.classList.add('hidden');
+
+    var latestBooking = loadBookingDataFromLocalStorage() || {};
+    var hasUserSelectedCar = !!(isCarChangedByUser || (latestBooking && latestBooking.selectedCarName && o.carType && latestBooking.selectedCarName !== o.carType));
+
+    if (!hasUserSelectedCar) {
+        if (o.carType) {
+            selectedCarName = o.carType;
+            selectedCarNameEn = o.carType;
+        }
+        if (o.estimatedFare !== undefined && o.estimatedFare !== null && !Number.isNaN(Number(o.estimatedFare))) {
+            currentBaseFare = Number(o.estimatedFare);
+        }
+        if (o.fareMode) {
+            var fm = String(o.fareMode);
+            selectedFareMode = (fm.indexOf('折') >= 0 || fm.indexOf('discount') >= 0) ? 'discount' : 'normal';
+        } else if (currentBaseFare > 0 && !selectedFareMode) {
+            selectedFareMode = 'normal';
+        }
+    }
+
+    updateCarDisplay();
+    if (!hasUserSelectedCar) {
+        var fareModeTextEl = document.getElementById('selected-fare-mode-text');
+        var priceTextEl = document.getElementById('selected-price-text');
+        if (fareModeTextEl && o.fareMode) fareModeTextEl.innerText = o.fareMode;
+        if (priceTextEl && currentBaseFare > 0) priceTextEl.innerText = 'HK$ ' + currentBaseFare;
+    }
+
+    if (o.passengers) { var elP = document.getElementById('passengers'); if (elP) elP.value = o.passengers; }
+    if (o.luggages) { var elL = document.getElementById('luggages'); if (elL) elL.value = o.luggages; }
+    if (o.remarks) { var elRm = document.getElementById('remarks'); if (elRm) elRm.value = o.remarks; }
+    var phoneToFill = o.phone || editingInstantPhone;
+    if (phoneToFill) { var elPh = document.getElementById('phone'); if (elPh) elPh.value = phoneToFill; }
+}
+
+function initInstantEditMode() {
+    var params = new URLSearchParams(location.search);
+    var editInstantId = params.get('editInstant');
+    if (!editInstantId) return false;
+
+    editingInstantOrderId = String(editInstantId).trim().replace(/^#/, '');
+    try { sessionStorage.setItem('taxiEditingInstantOrderId', editingInstantOrderId); } catch(e) {}
+
+    var banner = document.getElementById('edit-mode-banner');
+    var idDisplay = document.getElementById('edit-mode-id');
+    if (banner) banner.classList.remove('hidden');
+    if (idDisplay) idDisplay.textContent = '#' + editingInstantOrderId;
+
+    var bookingBtn = document.getElementById('btn-booking-order');
+    if (bookingBtn) {
+        bookingBtn.disabled = false;
+        bookingBtn.style.opacity = '';
+        bookingBtn.style.pointerEvents = '';
+    }
+    switchOrderType('instant');
+
+    var submitBtn = document.getElementById('booking-submit-btn');
+    if (submitBtn) {
+        var span = submitBtn.querySelector('span');
+        if (span) span.textContent = currentLang === 'en' ? 'Update Booking' : '更新預約';
+    }
+
+    var storedPhone = '';
+    var storedPayload = null;
+    try {
+        storedPhone = sessionStorage.getItem('taxiEditingInstantPhone') || '';
+        var rawP = sessionStorage.getItem('taxiEditingInstantPayload');
+        if (rawP) storedPayload = JSON.parse(rawP);
+        if (!storedPhone) {
+            var sess = JSON.parse(sessionStorage.getItem('taxiInstantManageSession') || 'null');
+            if (sess && sess.bookingId === editingInstantOrderId && sess.phone) storedPhone = sess.phone;
+        }
+    } catch(e) {}
+
+    editingInstantPhone = storedPhone;
+
+    if (storedPayload) {
+        applyInstantOrderToForm(storedPayload);
+        return true;
+    }
+
+    var phoneToVerify = storedPhone;
+    if (!phoneToVerify) {
+        var entered = prompt('請輸入訂單 #' + editingInstantOrderId + ' 嘅落單電話（或最後 4 位）以載入資料：');
+        if (!entered || !entered.trim()) {
+            showAppAlert('必須輸入落單電話先可以修改訂單。', function() {
+                window.location.href = 'booking-success.html';
+            });
+            return true;
+        }
+        phoneToVerify = entered.trim();
+        editingInstantPhone = phoneToVerify;
+        try { sessionStorage.setItem('taxiEditingInstantPhone', phoneToVerify); } catch(e) {}
+    }
+
+    fetch('/.netlify/functions/passenger-order', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            action: 'lookup',
+            bookingId: editingInstantOrderId,
+            phone: phoneToVerify
+        })
+    })
+    .then(function(r) { return r.json(); })
+    .then(function(resData) {
+        if (!resData.success || !resData.order) {
+            showAppAlert(resData.error || '搵唔到訂單或電話唔正確。', function() {
+                window.location.href = 'booking-success.html';
+            });
+            return;
+        }
+        if (resData.order.status !== 'open') {
+            showAppAlert('訂單已有同事跟進中，如需修改請直接聯絡跟進同事。', function() {
+                window.location.href = 'booking-success.html';
+            });
+            return;
+        }
+        applyInstantOrderToForm(resData.order);
+    })
+    .catch(function() {
+        showAppAlert('載入訂單失敗，請重試。');
+    });
+
+    return true;
 }
 
 function isTooLateToEdit(orderData) {
     try {
         if (sessionStorage.getItem('taxiInternalAccess') === '1') {
-            console.log('[isTooLateToEdit] 內部訪問，跳過 45 分鐘檢查');
             return false;
         }
     } catch(e) {}
@@ -1810,6 +2450,7 @@ function initEditMode() {
         sessionStorage.removeItem('taxiLookupResult');
         sessionStorage.removeItem('taxiInternalAccess');
         sessionStorage.removeItem('taxiEditVerified');
+        sessionStorage.removeItem('taxiPickingCarFromBooking');
     }
 
     editingBookingId = editId;
@@ -1839,8 +2480,20 @@ function initEditMode() {
         try { sessionStorage.setItem('taxiEditVerified', editingBookingId); } catch(e) {}
     }
 
-    if (!hasInternalAccess && !hasLookupResult && !hasEditVerified) {
-        console.log('[EditMode] 外部進入，清除本地資料並要求密碼');
+    var hasSnapshot = false;
+    var snapOrderType = 'booking';
+    try {
+        var snapRaw = localStorage.getItem('taxiEditPrefillData');
+        if (snapRaw) {
+            var snap = JSON.parse(snapRaw);
+            if (!snap.editingBookingId || snap.editingBookingId === editingBookingId) {
+                hasSnapshot = true;
+                if (snap.orderType) snapOrderType = snap.orderType;
+            }
+        }
+    } catch(e) {}
+
+    if (!hasInternalAccess && !hasLookupResult && !hasEditVerified && !hasSnapshot) {
         localStorage.removeItem('taxiEditPrefillData');
         localStorage.removeItem('taxiRouteData');
         localStorage.removeItem('taxiBookingData');
@@ -1884,12 +2537,11 @@ function initEditMode() {
             if (data.success && data.orderData) {
                 var orderData = data.orderData;
                 sessionStorage.setItem('taxiLookupResult', JSON.stringify(orderData));
-                sessionStorage.setItem('taxiOriginalOrderData', JSON.stringify(orderData)); // ⭐ 儲存原始快照
+                sessionStorage.setItem('taxiOriginalOrderData', JSON.stringify(orderData));
                 sessionStorage.setItem('taxiEditVerified', editingBookingId);
 
                 if (data.isInternalAccess === true) {
                     sessionStorage.setItem('taxiInternalAccess', '1');
-                    console.log('[EditMode] 內部密碼驗證成功，跳過 45 分鐘檢查');
                 } else {
                     sessionStorage.removeItem('taxiInternalAccess');
                 }
@@ -1904,7 +2556,7 @@ function initEditMode() {
                 });
             }
         })
-        .catch(function(error) {
+        .catch(function() {
             showAppAlert(currentLang === 'en' ? 'Network error. Please try again.' : '網絡錯誤，請重試。', function() {
                 window.location.href = 'index.html';
             });
@@ -1913,25 +2565,10 @@ function initEditMode() {
         return;
     }
 
-    console.log('[EditMode] 內部訪問 / 已查詢，用本地資料');
-
     var hasLookupResult2 = false;
     try {
         var lookupRaw = sessionStorage.getItem('taxiLookupResult');
         if (lookupRaw) { hasLookupResult2 = true; }
-    } catch(e) {}
-
-    var hasSnapshot = false;
-    var snapOrderType = 'booking';
-    try {
-        var snapRaw = localStorage.getItem('taxiEditPrefillData');
-        if (snapRaw) {
-            var snap = JSON.parse(snapRaw);
-            if (!snap.editingBookingId || snap.editingBookingId === editingBookingId) {
-                hasSnapshot = true;
-                if (snap.orderType) snapOrderType = snap.orderType;
-            }
-        }
     } catch(e) {}
 
     var originalOrderType = hasLookupResult2 ? 'booking' : snapOrderType;
@@ -1949,15 +2586,13 @@ function initEditMode() {
     }
 
     if (hasLookupResult2) {
-        if (applyLookupResultIfAny()) { console.log('[EditMode] 內部訪問，跳過 45 分鐘檢查'); }
+        applyLookupResultIfAny();
         return;
     }
     if (hasSnapshot) {
         restoreFormSnapshot();
-        console.log('[EditMode] 內部訪問，跳過 45 分鐘檢查');
         return;
     }
-    console.log('[EditMode] 內部訪問但冇本地資料，返回主頁');
     window.location.href = 'index.html';
 }
 
@@ -1966,19 +2601,20 @@ function applyLookupResultIfAny() {
         var raw = sessionStorage.getItem('taxiLookupResult');
         if (!raw) return false;
         var o = JSON.parse(raw);
-        sessionStorage.setItem('taxiOriginalOrderData', raw); // ⭐ 儲存最原始的資料用來對比
+        sessionStorage.setItem('taxiOriginalOrderData', raw);
         var stopoversArr = [];
-        if (o.stopovers) stopoversArr = String(o.stopovers).split(/[、,，]|➔|→/).map(function(s) { return s.trim(); }).filter(Boolean);
-        var routeData = { pickup: o.pickup || '', pickupPlaceId: '', dropoff: o.dropoff || '', dropoffPlaceId: '', stopovers: stopoversArr, stopoverPlaceIds: stopoversArr.map(function() { return ''; }) };
+        if (o.stopovers) stopoversArr = String(o.stopovers).split(/[、,，]|➔|→/).map(function(s) { return stripTunnelSuffix(s.trim()); }).filter(Boolean);
+        var cleanPickup = stripTunnelSuffix(o.pickup || '');
+        var cleanDropoff = stripTunnelSuffix(o.dropoff || '');
+        var routeData = { pickup: cleanPickup, pickupPlaceId: '', dropoff: cleanDropoff, dropoffPlaceId: '', stopovers: stopoversArr, stopoverPlaceIds: stopoversArr.map(function() { return ''; }) };
         localStorage.setItem('taxiRouteData', JSON.stringify(routeData));
 
-        // ⭐ 修改：加入皇崗判斷，令佢變九折
         isShenzhenBay = (routeData.pickup.indexOf('深圳灣') >= 0 || routeData.pickup.indexOf('深圳湾') >= 0 || routeData.pickup.indexOf('皇崗') >= 0 || routeData.pickup.indexOf('皇岗') >= 0);
 
         var pickupEl = document.getElementById('booking-pickup-display');
         var dropoffEl = document.getElementById('booking-dropoff-display');
-        if (pickupEl) pickupEl.innerText = o.pickup || '-';
-        if (dropoffEl) dropoffEl.innerText = o.dropoff || '-';
+        if (pickupEl) pickupEl.innerText = cleanPickup || '-';
+        if (dropoffEl) dropoffEl.innerText = cleanDropoff || '-';
 
         var stopoverWrapper = document.getElementById('booking-stopover-display-wrapper');
         var stopoverDisplay = document.getElementById('booking-stopover-display');
@@ -2022,7 +2658,6 @@ function applyLookupResultIfAny() {
 
         if (o.carDisplayText) {
             var cd = String(o.carDisplayText);
-            // ⭐ 加入「五/六人車款」判斷，解決 MIFA 升級後還原變回混能的 Bug
             if (cd.indexOf('MIFA') >= 0 || cd.indexOf('五/六人車款') >= 0) {
                 selectedCarName = 'MAXUS MIFA 7'; selectedCarNameEn = 'MAXUS MIFA 7'; selectedSurcharge = 50; selectedMinFare = 130; selectedFeeMode = '附加費 HK$50 (最低消費 HK$130)'; selectedFeeModeEn = 'Surcharge HK$50 (Min. Fare HK$130)';
             }
@@ -2052,14 +2687,22 @@ function applyLookupResultIfAny() {
 
 function goToEditRoute() {
     sessionStorage.setItem('returningFromResult', '1');
+    if (editingBookingId || editingInstantOrderId) {
+        saveFormSnapshot(selectedCarName || '');
+    }
     window.location.href = 'index.html';
 }
 
 function cancelEditMode() {
     sessionStorage.removeItem('taxiEditingBookingId');
+    sessionStorage.removeItem('taxiEditingInstantOrderId');
+    sessionStorage.removeItem('taxiEditingInstantPhone');
+    sessionStorage.removeItem('taxiEditingInstantPayload');
     sessionStorage.removeItem('taxiInternalAccess');
     sessionStorage.removeItem('taxiEditVerified');
-    sessionStorage.removeItem('taxiOriginalOrderData'); // ⭐ 清除原始快照
+    sessionStorage.removeItem('taxiOriginalOrderData');
+    sessionStorage.removeItem('taxiPickingCarFromBooking');
+    isCarChangedByUser = false;
     clearAllFormData();
     var lastSuccessUrl = sessionStorage.getItem('taxiLastSuccessUrl');
     if (lastSuccessUrl) window.location.href = lastSuccessUrl;
@@ -2067,6 +2710,11 @@ function cancelEditMode() {
 }
 
 window.addEventListener('DOMContentLoaded', function() {
+    var pickingFromFleet = false;
+    try {
+        pickingFromFleet = sessionStorage.getItem('taxiPickingCarFromBooking') === '1';
+    } catch(e) {}
+
     var bookingData = loadBookingDataFromLocalStorage();
     if (bookingData) {
         selectedCarName = bookingData.selectedCarName || '';
@@ -2084,13 +2732,12 @@ window.addEventListener('DOMContentLoaded', function() {
 
     var routeData = loadRouteDataFromLocalStorage();
     if (routeData) {
-        // ⭐ 修改：加入皇崗判斷，令佢變九折
         isShenzhenBay = (routeData.pickup.indexOf('深圳灣') >= 0 || routeData.pickup.indexOf('深圳湾') >= 0 || routeData.pickup.indexOf('皇崗') >= 0 || routeData.pickup.indexOf('皇岗') >= 0);
 
-        if (routeData.pickup) document.getElementById('booking-pickup-display').innerText = routeData.pickup;
-        if (routeData.dropoff) document.getElementById('booking-dropoff-display').innerText = routeData.dropoff;
+        if (routeData.pickup) document.getElementById('booking-pickup-display').innerText = stripTunnelSuffix(routeData.pickup);
+        if (routeData.dropoff) document.getElementById('booking-dropoff-display').innerText = stripTunnelSuffix(routeData.dropoff);
         if (routeData.stopovers && routeData.stopovers.length > 0) {
-            document.getElementById('booking-stopover-display').innerText = routeData.stopovers.join(' ➔ ');
+            document.getElementById('booking-stopover-display').innerText = routeData.stopovers.map(stripTunnelSuffix).join(' ➔ ');
             document.getElementById('booking-stopover-display-wrapper').classList.remove('hidden');
         }
     }
@@ -2117,10 +2764,34 @@ window.addEventListener('DOMContentLoaded', function() {
 
     switchOrderType('instant');
 
-    initEditMode();
+    var isInstantEdit = initInstantEditMode();
+    if (!isInstantEdit) {
+        initEditMode();
+    }
 
-    if (restoreAllFormData()) {
+    if (!isInstantEdit && !editingBookingId && restoreAllFormData()) {
         console.log('[DOMContentLoaded] 已恢復所有表單資料');
+    }
+
+    if (pickingFromFleet) {
+        try {
+            var snapRaw = localStorage.getItem('taxiEditPrefillData');
+            var snapObj = snapRaw ? JSON.parse(snapRaw) : null;
+            if (bookingData && bookingData.selectedCarName && (!snapObj || bookingData.selectedCarName !== snapObj.selectedCarName)) {
+                isCarChangedByUser = true;
+                selectedCarName = bookingData.selectedCarName;
+                selectedCarNameEn = bookingData.selectedCarNameEn || bookingData.selectedCarName;
+                if (bookingData.selectedFareMode) selectedFareMode = bookingData.selectedFareMode;
+                if (typeof bookingData.currentBaseFare === 'number' && bookingData.currentBaseFare > 0) currentBaseFare = bookingData.currentBaseFare;
+                if (typeof bookingData.currentTunnelFee === 'number' && bookingData.currentTunnelFee >= 0) currentTunnelFee = bookingData.currentTunnelFee;
+                if (typeof bookingData.selectedSurcharge === 'number' && bookingData.selectedSurcharge >= 0) selectedSurcharge = bookingData.selectedSurcharge;
+                if (typeof bookingData.selectedMinFare === 'number' && bookingData.selectedMinFare >= 0) selectedMinFare = bookingData.selectedMinFare;
+                if (bookingData.selectedFeeMode) selectedFeeMode = bookingData.selectedFeeMode;
+                if (bookingData.selectedFeeModeEn) selectedFeeModeEn = bookingData.selectedFeeModeEn;
+                updateCarDisplay();
+            }
+            sessionStorage.removeItem('taxiPickingCarFromBooking');
+        } catch(e) {}
     }
 
     updateTimeLabel();
@@ -2141,19 +2812,22 @@ window.addEventListener('DOMContentLoaded', function() {
         });
     }
 
-    if (!editingBookingId) {
+    if (!editingBookingId && !editingInstantOrderId) {
         var recent = getRecentSubmission();
         if (recent) {
             setTimeout(function() {
                 var msg = currentLang === 'en' ? "You recently submitted a booking.\n\nOK = view success page\nCancel = back to home" : "你啱啱先提交過一張訂單。\n\n「確定」= 返去成功頁\n「取消」= 返回主頁";
                 showAppConfirm(msg, function() {
                     var encoded = encodeURIComponent(recent.customerMessage || '');
-                    window.location.replace('booking-success.html?data=' + encoded);
+                    var recentId = recent.bookingId ? '&id=' + encodeURIComponent(String(recent.bookingId).trim().replace(/^#/, '')) : '';
+                    var recentInstant = recent.orderType === 'instant' ? '&instant=1' : '';
+                    window.location.replace('booking-success.html?data=' + encoded + recentId + recentInstant);
                 }, function() {
                     localStorage.removeItem('taxiRouteData');
                     localStorage.removeItem('taxiBookingData');
                     localStorage.removeItem('taxiEditPrefillData');
                     sessionStorage.removeItem('taxiLastSubmission');
+                    sessionStorage.removeItem('taxiLastBookingId');
                     window.location.replace('index.html');
                 });
             }, 200);
