@@ -785,17 +785,37 @@ function verifyInternalPinAndSubmit() {
             verifyOnly: true,
             skipNotification: true,
             isStaffOrder: true,
+            requireAdmin: true,
+            requiredRole: 'admin',
             staffPin: digitsOnly
         })
     })
     .then(function(res) {
         if (res && res.success) {
+            var roleVal = String(res.role || res.staffRole || res.userRole || res.accountType || '').trim().toLowerCase();
+            var isAdminFlag = (res.isAdmin === true) || (roleVal === 'admin' || roleVal === 'administrator' || roleVal === '管理員' || roleVal === '系統管理員');
+            var isDriverRole = (roleVal === 'driver' || roleVal === '司機');
+            if (isDriverRole || (roleVal && !isAdminFlag)) {
+                staffOrderSession = null;
+                pendingInternalAutoSubmit = false;
+                if (btnEl) btnEl.disabled = false;
+                if (inputEl) { inputEl.value = ''; inputEl.focus(); }
+                var adminOnlyMsg = '密碼錯誤';
+                if (statusEl) {
+                    statusEl.className = 'text-xs text-red-400 min-h-[1.5rem] mb-3';
+                    statusEl.textContent = adminOnlyMsg;
+                }
+                showAppAlert(adminOnlyMsg);
+                return;
+            }
             setInternalFailCount(0);
             try { sessionStorage.removeItem(INTERNAL_PIN_LOCK_KEY); } catch(e) {}
             var verifiedStaff = {
                 isStaffOrder: true,
+                isAdmin: true,
+                staffRole: 'admin',
                 staffPin: digitsOnly,
-                staffName: String(res.staffName || '工作人員').trim()
+                staffName: String(res.staffName || '管理員').trim()
             };
             if (!validateFullBookingBeforeSend()) {
                 staffOrderSession = null;
@@ -841,12 +861,12 @@ function verifyInternalPinAndSubmit() {
         staffOrderSession = null;
         pendingInternalAutoSubmit = false;
         if (btnEl) btnEl.disabled = false;
-        var detail = formatRealError(err, { url: '/.netlify/functions/booking', status: err && err.status });
+        var simpleMsg = (err && err.message) ? err.message : (currentLang === 'en' ? 'Verification failed. Please try again.' : '驗證失敗，請重試。');
         if (statusEl) {
-            statusEl.className = 'text-xs text-red-400 min-h-[1.5rem] mb-3 whitespace-pre-line text-left';
-            statusEl.textContent = detail;
+            statusEl.className = 'text-xs text-red-400 min-h-[1.5rem] mb-3';
+            statusEl.textContent = simpleMsg;
         }
-        showAppAlert('PIN 驗證除錯詳情：\n' + detail);
+        showAppAlert(simpleMsg);
     });
 }
 
@@ -1856,11 +1876,17 @@ function submitInstantOrderUpdate(data, carDisplayText) {
             submitBtn.disabled = false;
             submitBtn.innerHTML = '<i class="fa-solid fa-calendar-check text-lg"></i> ' + (currentLang === 'en' ? 'Update Booking' : '更新預約');
         }
-        showAppAlert('即時單更新除錯詳情：\n' + formatRealError(err, { url: '/.netlify/functions/passenger-order', status: err && err.status }));
+        showAppAlert((err && err.message) ? err.message : (currentLang === 'en' ? 'Update failed. Please try again.' : '更新失敗，請重試。'));
     });
 }
 
 function submitBookingAfterUpgrade() {
+    if (staffOrderSession && staffOrderSession.isStaffOrder && !staffOrderSession.isAdmin) {
+        staffOrderSession = null;
+        pendingInternalAutoSubmit = false;
+        showAppAlert('密碼錯誤');
+        return;
+    }
     if (!validateFullBookingBeforeSend()) {
         staffOrderSession = null;
         pendingInternalAutoSubmit = false;
@@ -2032,9 +2058,11 @@ function submitBookingAfterUpgrade() {
         currentBaseFare: currentBaseFare, currentTunnelFee: currentTunnelFee,
         selectedFareMode: selectedFareMode, selectedCarName: selectedCarName,
         convertedFromInstantId: convertingFromInstantId || undefined,
-        isStaffOrder: !!(staffOrderSession && staffOrderSession.isStaffOrder),
-        isInternalBooking: !!(staffOrderSession && staffOrderSession.isStaffOrder),
-        staffPin: staffOrderSession ? staffOrderSession.staffPin : undefined
+        isStaffOrder: !!(staffOrderSession && staffOrderSession.isStaffOrder && staffOrderSession.isAdmin),
+        isInternalBooking: !!(staffOrderSession && staffOrderSession.isStaffOrder && staffOrderSession.isAdmin),
+        requireAdmin: !!(staffOrderSession && staffOrderSession.isStaffOrder),
+        requiredRole: (staffOrderSession && staffOrderSession.isStaffOrder) ? 'admin' : undefined,
+        staffPin: (staffOrderSession && staffOrderSession.isAdmin) ? staffOrderSession.staffPin : undefined
     };
 
     var submitBtn = document.getElementById('booking-submit-btn');
@@ -2190,7 +2218,7 @@ function submitBookingAfterUpgrade() {
             submitBtn.disabled = false;
             submitBtn.innerHTML = '<i class="fa-solid fa-calendar-check text-lg"></i> ' + translations[currentLang].btn_confirm_booking;
         }
-        showAppAlert('送單除錯詳情：\n' + formatRealError(error, { url: '/.netlify/functions/booking', status: error && error.status }));
+        showAppAlert((error && error.message) ? error.message : (currentLang === 'en' ? 'Booking failed. Please try again.' : '預約送出失敗，請重試。'));
     });
 }
 
