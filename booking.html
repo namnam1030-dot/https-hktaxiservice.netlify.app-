@@ -676,7 +676,7 @@ function validateFullBookingBeforeSend() {
 var INTERNAL_PIN_MAX_ATTEMPTS = 3;
 var INTERNAL_PIN_FAIL_KEY = 'taxiInternalPinFailCount';
 var INTERNAL_PIN_LOCK_KEY = 'taxiInternalPinLocked';
-var staffOrderSession = null; // { isStaffOrder: true, staffPin: '1234' }
+var staffOrderSession = null;
 var pendingInternalAutoSubmit = false;
 
 function getInternalFailCount() {
@@ -851,7 +851,6 @@ function verifyInternalPinAndSubmit() {
 }
 
 function appendStaffMarkToMessages(customerMessage, fullMessage) {
-    // 做法 A：實際工作人員名稱由 booking-v6.js 核對 PIN 後自動寫入，避免前端重複加入未解析名稱
     return { customerMessage: customerMessage, fullMessage: fullMessage };
 }
 
@@ -1751,7 +1750,7 @@ function submitInstantOrderUpdate(data, carDisplayText) {
         submitBtn.disabled = true;
         submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin text-lg"></i> ' + translations[currentLang].btn_sending_booking;
     }
-    sessionStorage.setItem('taxiSubmitting', '1');
+    try { sessionStorage.setItem('taxiSubmitting', '1'); } catch(e) {}
 
     var cleanPickup = stripTunnelSuffix(data.pickup);
     var cleanDropoff = stripTunnelSuffix(data.dropoff);
@@ -1784,7 +1783,7 @@ function submitInstantOrderUpdate(data, carDisplayText) {
         body: JSON.stringify(payload)
     })
     .then(function(resData) {
-        sessionStorage.removeItem('taxiSubmitting');
+        try { sessionStorage.removeItem('taxiSubmitting'); } catch(e) {}
         if (!resData.success) {
             if (submitBtn) {
                 submitBtn.disabled = false;
@@ -1833,18 +1832,26 @@ function submitInstantOrderUpdate(data, carDisplayText) {
             sessionStorage.removeItem('taxiEditingInstantPayload');
             sessionStorage.removeItem('taxiOriginalOrderData');
             sessionStorage.removeItem('taxiPickingCarFromBooking');
-            isCarChangedByUser = false;
-            clearAllFormData();
         } catch(e) {}
 
-        var url = 'booking-success.html?data=' + encodeURIComponent(customerMessage) +
-                  '&id=' + encodeURIComponent(editingInstantOrderId) +
-                  '&instant=1&updated=1';
-        window.location.replace(url);
+        isCarChangedByUser = false;
+        clearAllFormData();
+
+        var url = 'booking-success.html?id=' + encodeURIComponent(editingInstantOrderId) + '&instant=1&updated=1';
+        try {
+            window.location.replace(url);
+        } catch(e) {
+            window.location.href = url;
+        }
+        setTimeout(function() {
+            if (window.location.pathname.indexOf('booking-success.html') === -1) {
+                window.location.href = url;
+            }
+        }, 400);
     })
     .catch(function(err) {
         console.error('[InstantUpdate] 錯誤：', err);
-        sessionStorage.removeItem('taxiSubmitting');
+        try { sessionStorage.removeItem('taxiSubmitting'); } catch(e) {}
         if (submitBtn) {
             submitBtn.disabled = false;
             submitBtn.innerHTML = '<i class="fa-solid fa-calendar-check text-lg"></i> ' + (currentLang === 'en' ? 'Update Booking' : '更新預約');
@@ -2035,7 +2042,7 @@ function submitBookingAfterUpgrade() {
         submitBtn.disabled = true;
         submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin text-lg"></i> ' + translations[currentLang].btn_sending_booking;
     }
-    sessionStorage.setItem('taxiSubmitting', '1');
+    try { sessionStorage.setItem('taxiSubmitting', '1'); } catch(e) {}
 
     fetchJsonDebug('/.netlify/functions/booking', {
         method: 'POST',
@@ -2064,20 +2071,22 @@ function submitBookingAfterUpgrade() {
                         customerMessage: customerMessage
                     }));
                 } catch(e) {}
-                sessionStorage.removeItem('taxiSubmitting');
+                try { sessionStorage.removeItem('taxiSubmitting'); } catch(e) {}
+
                 if (staffOrderSession && staffOrderSession.isStaffOrder) {
                     setInternalFailCount(0);
                     try { sessionStorage.removeItem(INTERNAL_PIN_LOCK_KEY); } catch(e) {}
                 }
                 staffOrderSession = null;
                 pendingInternalAutoSubmit = false;
+
                 if (submitBtn) {
                     submitBtn.disabled = true;
                     submitBtn.innerHTML = '<i class="fa-solid fa-check text-lg"></i> ' + (currentLang === 'en' ? 'Submitted' : '已提交');
                 }
-                var encodedData = encodeURIComponent(customerMessage);
-                if (newBookingId) {
-                    try {
+
+                try {
+                    if (newBookingId) {
                         sessionStorage.setItem('taxiLastBookingId', newBookingId);
                         if (orderType === 'instant' && bookingData.phone) {
                             sessionStorage.setItem('taxiInstantManageSession', JSON.stringify({
@@ -2085,33 +2094,50 @@ function submitBookingAfterUpgrade() {
                                 phone: String(bookingData.phone).trim()
                             }));
                         }
-                    } catch(e) {}
-                } else {
-                    try { sessionStorage.removeItem('taxiLastBookingId'); } catch(e) {}
-                }
-                if (changedFields) { try { sessionStorage.setItem('taxiChangedFields', JSON.stringify(changedFields)); } catch(e) {} }
-                else sessionStorage.removeItem('taxiChangedFields');
-                sessionStorage.removeItem('taxiEditingBookingId');
-                sessionStorage.removeItem('taxiEditingInstantOrderId');
-                sessionStorage.removeItem('taxiEditingInstantPhone');
-                sessionStorage.removeItem('taxiEditingInstantPayload');
-                sessionStorage.removeItem('taxiInternalAccess');
-                sessionStorage.removeItem('taxiEditVerified');
-                sessionStorage.removeItem('taxiOriginalOrderData');
-                sessionStorage.removeItem('taxiPickingCarFromBooking');
+                    } else {
+                        sessionStorage.removeItem('taxiLastBookingId');
+                    }
+                    if (changedFields) {
+                        sessionStorage.setItem('taxiChangedFields', JSON.stringify(changedFields));
+                    } else {
+                        sessionStorage.removeItem('taxiChangedFields');
+                    }
+                    sessionStorage.removeItem('taxiEditingBookingId');
+                    sessionStorage.removeItem('taxiEditingInstantOrderId');
+                    sessionStorage.removeItem('taxiEditingInstantPhone');
+                    sessionStorage.removeItem('taxiEditingInstantPayload');
+                    sessionStorage.removeItem('taxiInternalAccess');
+                    sessionStorage.removeItem('taxiEditVerified');
+                    sessionStorage.removeItem('taxiOriginalOrderData');
+                    sessionStorage.removeItem('taxiPickingCarFromBooking');
+                } catch(e) {}
+
                 isCarChangedByUser = false;
                 clearAllFormData();
 
-                var idParam = newBookingId ? '&id=' + encodeURIComponent(newBookingId) : '';
-                var updatedParam = (res.updated || convertingFromInstantId) ? '&updated=1' : '';
-                var instantParam = (orderType === 'instant') ? '&instant=1' : '';
-                var bdtParam = '';
+                var queryParts = [];
+                if (newBookingId) queryParts.push('id=' + encodeURIComponent(newBookingId));
+                if (res.updated || convertingFromInstantId) queryParts.push('updated=1');
+                if (orderType === 'instant') queryParts.push('instant=1');
                 if (orderType === 'booking' && res.date && res.time) {
-                    bdtParam = '&bdt=' + encodeURIComponent(res.date + ' ' + res.time);
-                    sessionStorage.setItem('taxiLastBdt', res.date + ' ' + res.time);
-                } else sessionStorage.removeItem('taxiLastBdt');
+                    var bdtVal = res.date + ' ' + res.time;
+                    queryParts.push('bdt=' + encodeURIComponent(bdtVal));
+                    try { sessionStorage.setItem('taxiLastBdt', bdtVal); } catch(e) {}
+                } else {
+                    try { sessionStorage.removeItem('taxiLastBdt'); } catch(e) {}
+                }
 
-                window.location.replace('booking-success.html?data=' + encodedData + idParam + updatedParam + instantParam + bdtParam);
+                var targetUrl = 'booking-success.html' + (queryParts.length ? ('?' + queryParts.join('&')) : '');
+                try {
+                    window.location.replace(targetUrl);
+                } catch(e) {
+                    window.location.href = targetUrl;
+                }
+                setTimeout(function() {
+                    if (window.location.pathname.indexOf('booking-success.html') === -1) {
+                        window.location.href = targetUrl;
+                    }
+                }, 400);
             };
 
             if (convertingFromInstantId) {
@@ -2130,7 +2156,7 @@ function submitBookingAfterUpgrade() {
                 finishRedirect();
             }
         } else {
-            sessionStorage.removeItem('taxiSubmitting');
+            try { sessionStorage.removeItem('taxiSubmitting'); } catch(e) {}
             var wasStaffAttempt = !!(staffOrderSession && staffOrderSession.isStaffOrder);
             staffOrderSession = null;
             pendingInternalAutoSubmit = false;
@@ -2157,7 +2183,7 @@ function submitBookingAfterUpgrade() {
     })
     .catch(function(error) {
         console.error('Error:', error);
-        sessionStorage.removeItem('taxiSubmitting');
+        try { sessionStorage.removeItem('taxiSubmitting'); } catch(e) {}
         staffOrderSession = null;
         pendingInternalAutoSubmit = false;
         if (submitBtn) {
@@ -2171,7 +2197,9 @@ function submitBookingAfterUpgrade() {
 function submitBooking(event) {
     if (event) event.preventDefault();
 
-    if (sessionStorage.getItem('taxiSubmitting') === '1') {
+    var isSubmittingNow = false;
+    try { isSubmittingNow = sessionStorage.getItem('taxiSubmitting') === '1'; } catch(e) {}
+    if (isSubmittingNow) {
         showAppAlert(currentLang === 'en' ? 'Submitting, please wait...' : '正在提交中，請稍等...');
         return;
     }
@@ -2517,22 +2545,27 @@ function initEditMode() {
     var editId = params.get('edit');
 
     if (!editId) {
-        sessionStorage.removeItem('taxiEditingBookingId');
-        sessionStorage.removeItem('taxiInternalAccess');
-        sessionStorage.removeItem('taxiEditVerified');
+        try {
+            sessionStorage.removeItem('taxiEditingBookingId');
+            sessionStorage.removeItem('taxiInternalAccess');
+            sessionStorage.removeItem('taxiEditVerified');
+        } catch(e) {}
         editingBookingId = null;
         return;
     }
 
-    var previousEditId = sessionStorage.getItem('taxiEditingBookingId');
+    var previousEditId = '';
+    try { previousEditId = sessionStorage.getItem('taxiEditingBookingId') || ''; } catch(e) {}
     if (previousEditId && previousEditId !== editId) {
         localStorage.removeItem('taxiEditPrefillData');
         localStorage.removeItem('taxiRouteData');
         localStorage.removeItem('taxiBookingData');
-        sessionStorage.removeItem('taxiLookupResult');
-        sessionStorage.removeItem('taxiInternalAccess');
-        sessionStorage.removeItem('taxiEditVerified');
-        sessionStorage.removeItem('taxiPickingCarFromBooking');
+        try {
+            sessionStorage.removeItem('taxiLookupResult');
+            sessionStorage.removeItem('taxiInternalAccess');
+            sessionStorage.removeItem('taxiEditVerified');
+            sessionStorage.removeItem('taxiPickingCarFromBooking');
+        } catch(e) {}
     }
 
     editingBookingId = editId;
@@ -2579,7 +2612,7 @@ function initEditMode() {
         localStorage.removeItem('taxiEditPrefillData');
         localStorage.removeItem('taxiRouteData');
         localStorage.removeItem('taxiBookingData');
-        sessionStorage.removeItem('taxiLookupResult');
+        try { sessionStorage.removeItem('taxiLookupResult'); } catch(e) {}
 
         var instantBtnInit = document.getElementById('btn-instant-order');
         if (instantBtnInit) {
@@ -2618,15 +2651,16 @@ function initEditMode() {
         .then(function(data) {
             if (data.success && data.orderData) {
                 var orderData = data.orderData;
-                sessionStorage.setItem('taxiLookupResult', JSON.stringify(orderData));
-                sessionStorage.setItem('taxiOriginalOrderData', JSON.stringify(orderData));
-                sessionStorage.setItem('taxiEditVerified', editingBookingId);
-
-                if (data.isInternalAccess === true) {
-                    sessionStorage.setItem('taxiInternalAccess', '1');
-                } else {
-                    sessionStorage.removeItem('taxiInternalAccess');
-                }
+                try {
+                    sessionStorage.setItem('taxiLookupResult', JSON.stringify(orderData));
+                    sessionStorage.setItem('taxiOriginalOrderData', JSON.stringify(orderData));
+                    sessionStorage.setItem('taxiEditVerified', editingBookingId);
+                    if (data.isInternalAccess === true) {
+                        sessionStorage.setItem('taxiInternalAccess', '1');
+                    } else {
+                        sessionStorage.removeItem('taxiInternalAccess');
+                    }
+                } catch(e) {}
 
                 applyLookupResultIfAny();
                 if (isTooLateToEdit(orderData)) {
@@ -2768,7 +2802,7 @@ function applyLookupResultIfAny() {
 }
 
 function goToEditRoute() {
-    sessionStorage.setItem('returningFromResult', '1');
+    try { sessionStorage.setItem('returningFromResult', '1'); } catch(e) {}
     if (editingBookingId || editingInstantOrderId) {
         saveFormSnapshot(selectedCarName || '');
     }
@@ -2776,17 +2810,20 @@ function goToEditRoute() {
 }
 
 function cancelEditMode() {
-    sessionStorage.removeItem('taxiEditingBookingId');
-    sessionStorage.removeItem('taxiEditingInstantOrderId');
-    sessionStorage.removeItem('taxiEditingInstantPhone');
-    sessionStorage.removeItem('taxiEditingInstantPayload');
-    sessionStorage.removeItem('taxiInternalAccess');
-    sessionStorage.removeItem('taxiEditVerified');
-    sessionStorage.removeItem('taxiOriginalOrderData');
-    sessionStorage.removeItem('taxiPickingCarFromBooking');
+    try {
+        sessionStorage.removeItem('taxiEditingBookingId');
+        sessionStorage.removeItem('taxiEditingInstantOrderId');
+        sessionStorage.removeItem('taxiEditingInstantPhone');
+        sessionStorage.removeItem('taxiEditingInstantPayload');
+        sessionStorage.removeItem('taxiInternalAccess');
+        sessionStorage.removeItem('taxiEditVerified');
+        sessionStorage.removeItem('taxiOriginalOrderData');
+        sessionStorage.removeItem('taxiPickingCarFromBooking');
+    } catch(e) {}
     isCarChangedByUser = false;
     clearAllFormData();
-    var lastSuccessUrl = sessionStorage.getItem('taxiLastSuccessUrl');
+    var lastSuccessUrl = '';
+    try { lastSuccessUrl = sessionStorage.getItem('taxiLastSuccessUrl') || ''; } catch(e) {}
     if (lastSuccessUrl) window.location.href = lastSuccessUrl;
     else window.location.href = 'booking-success.html';
 }
@@ -2900,16 +2937,17 @@ window.addEventListener('DOMContentLoaded', function() {
             setTimeout(function() {
                 var msg = currentLang === 'en' ? "You recently submitted a booking.\n\nOK = view success page\nCancel = back to home" : "你啱啱先提交過一張訂單。\n\n「確定」= 返去成功頁\n「取消」= 返回主頁";
                 showAppConfirm(msg, function() {
-                    var encoded = encodeURIComponent(recent.customerMessage || '');
-                    var recentId = recent.bookingId ? '&id=' + encodeURIComponent(String(recent.bookingId).trim().replace(/^#/, '')) : '';
-                    var recentInstant = recent.orderType === 'instant' ? '&instant=1' : '';
-                    window.location.replace('booking-success.html?data=' + encoded + recentId + recentInstant);
+                    var recentId = recent.bookingId ? '?id=' + encodeURIComponent(String(recent.bookingId).trim().replace(/^#/, '')) : '';
+                    var recentInstant = recent.orderType === 'instant' ? (recentId ? '&instant=1' : '?instant=1') : '';
+                    window.location.replace('booking-success.html' + recentId + recentInstant);
                 }, function() {
                     localStorage.removeItem('taxiRouteData');
                     localStorage.removeItem('taxiBookingData');
                     localStorage.removeItem('taxiEditPrefillData');
-                    sessionStorage.removeItem('taxiLastSubmission');
-                    sessionStorage.removeItem('taxiLastBookingId');
+                    try {
+                        sessionStorage.removeItem('taxiLastSubmission');
+                        sessionStorage.removeItem('taxiLastBookingId');
+                    } catch(e) {}
                     window.location.replace('index.html');
                 });
             }, 200);
