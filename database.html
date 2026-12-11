@@ -1164,9 +1164,7 @@ function renderDrivers() {
 
     const permBadge = (!isActive)
       ? `<span class="badge badge-off">已停用</span>`
-      : (!isApproved
-          ? `<span class="badge badge-off">未批準接單</span>`
-          : `<span class="badge badge-ok">已啟用接單</span>`);
+      : `<span class="badge badge-ok">已啟用接單</span>`;
 
     return `
       <article class="driver-card">
@@ -1202,6 +1200,7 @@ function renderDrivers() {
 
         <div class="driver-actions">
           ${phoneDigits ? `<a href="tel:+852${escapeHtml(phoneDigits)}" class="btn-secondary" style="text-decoration:none;"><i class="fa-solid fa-phone"></i> 致電</a>` : ''}
+          ${phoneDigits ? `<a href="https://wa.me/852${escapeHtml(phoneDigits)}" target="_blank" rel="noopener noreferrer" class="btn-secondary" style="text-decoration:none; color:var(--green); border-color:var(--green);"><i class="fa-brands fa-whatsapp"></i> WhatsApp</a>` : ''}
           <button type="button" class="btn-role" onclick="toggleRole(${realIndex})">
             <i class="fa-solid fa-user-shield"></i>
             <span>${isAdmin ? '改為司機' : '設為管理員'}</span>
@@ -1209,10 +1208,6 @@ function renderDrivers() {
           <button type="button" class="btn-secondary" onclick="toggleActive(${realIndex})">
             <i class="fa-solid fa-power-off"></i>
             <span>${isActive ? '停用帳號' : '啟用帳號'}</span>
-          </button>
-          <button type="button" class="btn-secondary" onclick="toggleApproved(${realIndex})">
-            <i class="fa-solid fa-key"></i>
-            <span>${isApproved ? '收回接單' : '批準接單'}</span>
           </button>
           <button type="button" class="btn-secondary" onclick="openDriverModal(${realIndex})">
             <i class="fa-solid fa-pen"></i> 編輯
@@ -1255,6 +1250,7 @@ async function toggleActive(index) {
   if (!target) return;
   const nextActive = !(target.isActive !== false);
   target.isActive = nextActive;
+  target.isApproved = nextActive;
   saveDriversLocal();
   renderDrivers();
 
@@ -1262,7 +1258,8 @@ async function toggleActive(index) {
     await postAdminAction('set_permission', {
       targetId: target.id,
       targetLoginCode: target.loginCode,
-      isActive: nextActive
+      isActive: nextActive,
+      isApproved: nextActive
     });
     updateBanner(`已${nextActive ? '啟用' : '停用'}「${target.name}」嘅帳號。`);
   } catch (err) {
