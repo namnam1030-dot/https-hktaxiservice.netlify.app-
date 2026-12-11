@@ -782,6 +782,8 @@ function verifyInternalPinAndSubmit() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
             action: 'verify-staff-pin',
+            verifyOnly: true,
+            skipNotification: true,
             isStaffOrder: true,
             staffPin: digitsOnly
         })
@@ -807,9 +809,12 @@ function verifyInternalPinAndSubmit() {
             }
             staffOrderSession = verifiedStaff;
             closeInternalPinModal();
+            if (btnEl) btnEl.disabled = false;
             pendingInternalAutoSubmit = true;
             submitBooking();
         } else {
+            staffOrderSession = null;
+            pendingInternalAutoSubmit = false;
             if (res && res.locked) {
                 setInternalFailCount(INTERNAL_PIN_MAX_ATTEMPTS);
                 lockInternalPin(res.error);
@@ -833,6 +838,8 @@ function verifyInternalPinAndSubmit() {
         }
     })
     .catch(function(err) {
+        staffOrderSession = null;
+        pendingInternalAutoSubmit = false;
         if (btnEl) btnEl.disabled = false;
         var detail = formatRealError(err, { url: '/.netlify/functions/booking', status: err && err.status });
         if (statusEl) {
@@ -2151,6 +2158,7 @@ function submitBookingAfterUpgrade() {
     .catch(function(error) {
         console.error('Error:', error);
         sessionStorage.removeItem('taxiSubmitting');
+        staffOrderSession = null;
         pendingInternalAutoSubmit = false;
         if (submitBtn) {
             submitBtn.disabled = false;
