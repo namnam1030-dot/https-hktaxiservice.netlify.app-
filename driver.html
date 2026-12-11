@@ -1322,6 +1322,166 @@
     </div>
   </div>
 
+  <script>
+(function() {
+  var MAX_ATTEMPTS = 3;
+  var LOCK_MS = 15 * 60 * 1000;
+
+  function makeKeys(scope) {
+    return {
+      fail: 'taxi_' + scope + '_pin_fail_count_v1',
+      until: 'taxi_' + scope + '_pin_lock_until_v1'
+    };
+  }
+
+  function getFail(k) {
+    try { return parseInt(sessionStorage.getItem(k.fail) || '0', 10) || 0; } catch (e) { return 0; }
+  }
+  function setFail(k, n) {
+    try { sessionStorage.setItem(k.fail, String(Math.max(0, n))); } catch (e) {}
+  }
+  function getUntil(k) {
+    try { return parseInt(sessionStorage.getItem(k.until) || '0', 10) || 0; } catch (e) { return 0; }
+  }
+  function setUntil(k, ts) {
+    try {
+      if (ts > 0) sessionStorage.setItem(k.until, String(ts));
+      else sessionStorage.removeItem(k.until);
+    } catch (e) {}
+  }
+  function remainingMins(k) {
+    var u = getUntil(k);
+    if (!u) return 0;
+    var rem = u - Date.now();
+    if (rem <= 0) {
+      setUntil(k, 0);
+      setFail(k, 0);
+      return 0;
+    }
+    return Math.max(1, Math.ceil(rem / 60000));
+  }
+  function isLocked(k) {
+    return remainingMins(k) > 0 || getFail(k) >= MAX_ATTEMPTS;
+  }
+
+  function applyLockUi(scope, inputId, btnId, errId, msg) {
+    var k = makeKeys(scope);
+    if (!getUntil(k)) setUntil(k, Date.now() + LOCK_MS);
+    var mins = remainingMins(k) || 15;
+    var inp = document.getElementById(inputId);
+    var btn = document.getElementById(btnId);
+    var err = document.getElementById(errId);
+    if (inp) inp.disabled = true;
+    if (btn) btn.disabled = true;
+    if (err) {
+      err.textContent = msg || ('連續輸錯 3 次密碼，已鎖定 15 分鐘（剩餘約 ' + mins + ' 分鐘）。');
+    }
+  }
+
+  function clearLockUi(scope, inputId, btnId, errId) {
+    var k = makeKeys(scope);
+    setUntil(k, 0);
+    setFail(k, 0);
+    var inp = document.getElementById(inputId);
+    var btn = document.getElementById(btnId);
+    var err = document.getElementById(errId);
+    if (inp) inp.disabled = false;
+    if (btn) btn.disabled = false;
+    if (err) err.textContent = '';
+  }
+
+  function guardSubmit(scope, inputId, btnId, errId) {
+    var k = makeKeys(scope);
+    if (isLocked(k)) {
+      applyLockUi(scope, inputId, btnId, errId);
+      return false;
+    }
+    var inp = document.getElementById(inputId);
+    if (!inp || !String(inp.value || '').trim()) return true;
+
+    setTimeout(function() {
+      var err = document.getElementById(errId);
+      var txt = err ? String(err.textContent || '').trim() : '';
+      if (!txt) {
+        clearLockUi(scope, inputId, btnId, errId);
+        return;
+      }
+      if (/錯|密碼|失敗|invalid|incorrect|wrong|error/i.test(txt)) {
+        var next = getFail(k) + 1;
+        setFail(k, next);
+        if (next >= MAX_ATTEMPTS) {
+          setUntil(k, Date.now() + LOCK_MS);
+          applyLockUi(scope, inputId, btnId, errId);
+        } else {
+          var left = MAX_ATTEMPTS - next;
+          err.textContent = txt + '（剩餘 ' + left + ' 次機會，錯 3 次鎖定 15 分鐘）';
+        }
+      }
+    }, 600);
+    return true;
+  }
+
+  function attachGuards() {
+    var loginBtn = document.getElementById('login-submit-btn');
+    var loginInp = document.getElementById('login-password');
+    if (loginBtn && !loginBtn._pinGuardAttached) {
+      loginBtn._pinGuardAttached = true;
+      loginBtn.addEventListener('click', function(ev) {
+        if (!guardSubmit('driver_login', 'login-password', 'login-submit-btn', 'login-error-msg')) {
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+        }
+      }, true);
+    }
+    if (loginInp && !loginInp._pinGuardAttached) {
+      loginInp._pinGuardAttached = true;
+      loginInp.addEventListener('keydown', function(ev) {
+        if (ev.key === 'Enter' && isLocked(makeKeys('driver_login'))) {
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+          applyLockUi('driver_login', 'login-password', 'login-submit-btn', 'login-error-msg');
+        }
+      }, true);
+    }
+
+    var pinBtn = document.getElementById('driver-admin-pin-submit-btn');
+    var pinInp = document.getElementById('driver-admin-pin-input');
+    if (pinBtn && !pinBtn._pinGuardAttached) {
+      pinBtn._pinGuardAttached = true;
+      pinBtn.addEventListener('click', function(ev) {
+        if (!guardSubmit('driver_admin_modal', 'driver-admin-pin-input', 'driver-admin-pin-submit-btn', 'driver-admin-pin-error')) {
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+        }
+      }, true);
+    }
+    if (pinInp && !pinInp._pinGuardAttached) {
+      pinInp._pinGuardAttached = true;
+      pinInp.addEventListener('keydown', function(ev) {
+        if (ev.key === 'Enter' && isLocked(makeKeys('driver_admin_modal'))) {
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+          applyLockUi('driver_admin_modal', 'driver-admin-pin-input', 'driver-admin-pin-submit-btn', 'driver-admin-pin-error');
+        }
+      }, true);
+    }
+
+    if (isLocked(makeKeys('driver_login'))) {
+      applyLockUi('driver_login', 'login-password', 'login-submit-btn', 'login-error-msg');
+    }
+    if (isLocked(makeKeys('driver_admin_modal'))) {
+      applyLockUi('driver_admin_modal', 'driver-admin-pin-input', 'driver-admin-pin-submit-btn', 'driver-admin-pin-error');
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', attachGuards);
+  } else {
+    attachGuards();
+  }
+  setTimeout(attachGuards, 300);
+})();
+</script>
   <script src="driver.js"></script>
 </body>
 </html>

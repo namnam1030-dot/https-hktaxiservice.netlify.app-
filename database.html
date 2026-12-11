@@ -737,6 +737,10 @@ const DRIVERS_STORAGE_KEY = 'taxi_dispatch_drivers_v1';
 const DRIVER_ADMIN_UNLOCK_KEY = 'taxi_driver_admin_unlocked_v1';
 const DRIVER_ADMIN_PIN_SESSION_KEY = 'taxi_driver_admin_pin_v1';
 const DEFAULT_DRIVER_ADMIN_PIN = '852852';
+const GATE_PIN_MAX_ATTEMPTS = 3;
+const GATE_PIN_LOCK_DURATION_MS = 15 * 60 * 1000;
+const GATE_PIN_FAIL_KEY = 'taxi_driver_gate_fail_count_v1';
+const GATE_PIN_LOCK_UNTIL_KEY = 'taxi_driver_gate_lock_until_v1';
 
 const ALLOWED_CAR_TYPES = [
   '豐田混能',
@@ -893,7 +897,85 @@ function setUnlockedState(unlocked, pin = '') {
   }
 }
 
+function getGateFailCount() {
+  try {
+    return parseInt(sessionStorage.getItem(GATE_PIN_FAIL_KEY) || '0', 10) || 0;
+  } catch (e) {
+    return 0;
+  }
+}
+
+function setGateFailCount(count) {
+  try {
+    sessionStorage.setItem(GATE_PIN_FAIL_KEY, String(Math.max(0, count)));
+  } catch (e) {}
+}
+
+function getGateLockUntil() {
+  try {
+    return parseInt(sessionStorage.getItem(GATE_PIN_LOCK_UNTIL_KEY) || '0', 10) || 0;
+  } catch (e) {
+    return 0;
+  }
+}
+
+function setGateLockUntil(ts) {
+  try {
+    if (ts > 0) {
+      sessionStorage.setItem(GATE_PIN_LOCK_UNTIL_KEY, String(ts));
+    } else {
+      sessionStorage.removeItem(GATE_PIN_LOCK_UNTIL_KEY);
+    }
+  } catch (e) {}
+}
+
+function getRemainingGateLockMinutes() {
+  const until = getGateLockUntil();
+  if (!until) return 0;
+  const remMs = until - Date.now();
+  if (remMs <= 0) {
+    setGateLockUntil(0);
+    setGateFailCount(0);
+    return 0;
+  }
+  return Math.max(1, Math.ceil(remMs / 60000));
+}
+
+function isGatePinLocked() {
+  return getRemainingGateLockMinutes() > 0 || getGateFailCount() >= GATE_PIN_MAX_ATTEMPTS;
+}
+
+function applyGateLockUi(customMsg) {
+  const input = document.getElementById('gate-pin-input');
+  const btn = document.getElementById('gate-pin-btn');
+  const errEl = document.getElementById('gate-pin-error');
+  const mins = getRemainingGateLockMinutes() || 15;
+  if (!getGateLockUntil()) {
+    setGateLockUntil(Date.now() + GATE_PIN_LOCK_DURATION_MS);
+  }
+  if (input) input.disabled = true;
+  if (btn) btn.disabled = true;
+  if (errEl) {
+    errEl.textContent = customMsg || `連續輸錯 3 次管理密碼，已鎖定 15 分鐘（剩餘約 ${mins} 分鐘）。`;
+  }
+}
+
+function resetGateLockUi() {
+  setGateLockUntil(0);
+  setGateFailCount(0);
+  const input = document.getElementById('gate-pin-input');
+  const btn = document.getElementById('gate-pin-btn');
+  const errEl = document.getElementById('gate-pin-error');
+  if (input) input.disabled = false;
+  if (btn) btn.disabled = false;
+  if (errEl) errEl.textContent = '';
+}
+
 async function verifyGatePin() {
+  if (isGatePinLocked()) {
+    applyGateLockUi();
+    return;
+  }
   const input = document.getElementById('gate-pin-input');
   const errEl = document.getElementById('gate-pin-error');
   const btn = document.getElementById('gate-pin-btn');
@@ -912,12 +994,21 @@ async function verifyGatePin() {
   if (btn) btn.disabled = false;
 
   if (ok) {
+    resetGateLockUi();
     setUnlockedState(true, pin);
   } else {
-    if (errEl) errEl.textContent = '密碼錯誤，請重新輸入';
-    if (input) {
-      input.select();
-      input.focus();
+    const nextFail = getGateFailCount() + 1;
+    setGateFailCount(nextFail);
+    if (nextFail >= GATE_PIN_MAX_ATTEMPTS) {
+      setGateLockUntil(Date.now() + GATE_PIN_LOCK_DURATION_MS);
+      applyGateLockUi();
+    } else {
+      const left = GATE_PIN_MAX_ATTEMPTS - nextFail;
+      if (errEl) errEl.textContent = `密碼錯誤，請重新輸入（剩餘 ${left} 次機會，錯 3 次鎖定 15 分鐘）`;
+      if (input) {
+        input.select();
+        input.focus();
+      }
     }
   }
 }
@@ -1391,6 +1482,9 @@ updateThemeLabel();
     setUnlockedState(true, savedPin);
   } else {
     setUnlockedState(false);
+    if (isGatePinLocked()) {
+      applyGateLockUi();
+    }
   }
 })();
 </script>
