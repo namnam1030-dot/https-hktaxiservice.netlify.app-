@@ -480,20 +480,25 @@
 
   .order-header {
     display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 8px;
-    flex-wrap: wrap;
+    flex-direction: column;
+    gap: 6px;
     margin-bottom: 12px;
     padding-bottom: 10px;
     border-bottom: 1px solid var(--border-color);
+  }
+  .order-header-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: nowrap;
+    width: 100%;
   }
   .order-header-left {
     display: flex;
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
-    flex: 1 1 auto;
     min-width: 0;
   }
   .order-header-right {
@@ -504,9 +509,17 @@
     flex-shrink: 0;
     margin-left: auto;
   }
+  .order-header-sub {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    width: 100%;
+  }
   .order-id {
     font-weight: 900;
     color: var(--fare-color);
+    white-space: nowrap;
   }
   .order-time-meta {
     color: var(--text-muted);

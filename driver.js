@@ -2219,21 +2219,26 @@ function extractStaffCreatorName(record) {
 function buildOrderHeaderMetaHtml(record, fallbackCode = '') {
   const codeText = String(record?.bookingId || record?.booking_id || fallbackCode || '').trim();
   const placedTimeStr = formatOrderPlacedTime(record);
-  const staffName = isCurrentUserAdmin() ? extractStaffCreatorName(record) : '';
+  const isAdmin = isCurrentUserAdmin();
+  const staffName = isAdmin ? extractStaffCreatorName(record) : '';
 
-  const metaParts = [];
-  if (staffName) {
-    metaParts.push(`由 ${escapeDriverHtml(staffName)} 落單`);
-  }
-  if (placedTimeStr) {
-    metaParts.push(escapeDriverHtml(placedTimeStr));
+  const idHtml = `<span class="order-id">#${escapeDriverHtml(codeText || '訂單')}</span>`;
+
+  let subParts = [];
+  if (isAdmin && staffName) {
+    subParts.push(`由 ${escapeDriverHtml(staffName)} 落單`);
+    if (placedTimeStr) {
+      subParts.push(escapeDriverHtml(placedTimeStr));
+    }
+  } else if (placedTimeStr) {
+    subParts.push(`落單 ${escapeDriverHtml(placedTimeStr)}`);
   }
 
-  const combinedMeta = metaParts.length > 0
-    ? ` <span class="order-time-meta">· ${metaParts.join(' ')}</span>`
+  const subHtml = subParts.length > 0
+    ? `<div class="order-header-sub"><span class="order-time-meta">${subParts.join(' ')}</span></div>`
     : '';
 
-  return `<span class="order-id">(#${escapeDriverHtml(codeText || '訂單')}${combinedMeta})</span>`;
+  return { idHtml, subHtml };
 }
 
 function formatOrderPlacedTime(order) {
@@ -2848,7 +2853,7 @@ function buildBookingCardHtml(bk) {
     statusHtml = `<span class="status-pill status-claimed">進行中</span>`;
   }
 
-  const headerMetaHtml = buildOrderHeaderMetaHtml(bk, bookingCode || '預約');
+  const { idHtml: bkIdHtml, subHtml: bkSubHtml } = buildOrderHeaderMetaHtml(bk, bookingCode || '預約');
 
   const headerActionsHtml = [];
   if (!isCompleted && isAdmin) {
@@ -2960,14 +2965,17 @@ function buildBookingCardHtml(bk) {
   return `
     <div class="order-card ${escapeDriverHtml(visualStatus)} ${hasModifiedUnread ? 'has-modified-unread' : ''}">
       <div class="order-header">
-        <div class="order-header-left">
-          ${headerMetaHtml}
-          ${headerActionsHtml.join('')}
+        <div class="order-header-top">
+          <div class="order-header-left">
+            ${bkIdHtml}
+            ${headerActionsHtml.join('')}
+          </div>
+          <div class="order-header-right">
+            ${modifiedBadgeHtml}
+            ${statusHtml}
+          </div>
         </div>
-        <div class="order-header-right">
-          ${modifiedBadgeHtml}
-          ${statusHtml}
-        </div>
+        ${bkSubHtml}
       </div>
 
       ${modifiedBoxHtml}
@@ -3168,7 +3176,7 @@ function buildOrderCardHtml(order, isAdmin) {
     statusHtml = `<span class="status-pill status-completed">已完成</span>`;
   }
 
-  const headerMetaHtml = buildOrderHeaderMetaHtml(order);
+  const { idHtml: ordIdHtml, subHtml: ordSubHtml } = buildOrderHeaderMetaHtml(order);
 
   const headerActionsHtml = [];
   if (!isCancelled && order.status === 'open' && isAdmin) {
@@ -3269,13 +3277,16 @@ function buildOrderCardHtml(order, isAdmin) {
   return `
     <div class="order-card ${escapeDriverHtml(visualStatus)}">
       <div class="order-header">
-        <div class="order-header-left">
-          ${headerMetaHtml}
-          ${headerActionsHtml.join('')}
+        <div class="order-header-top">
+          <div class="order-header-left">
+            ${ordIdHtml}
+            ${headerActionsHtml.join('')}
+          </div>
+          <div class="order-header-right">
+            ${statusHtml}
+          </div>
         </div>
-        <div class="order-header-right">
-          ${statusHtml}
-        </div>
+        ${ordSubHtml}
       </div>
 
       ${auditSectionHtml}
