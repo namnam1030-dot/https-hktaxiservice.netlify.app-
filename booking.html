@@ -796,6 +796,8 @@ function verifyInternalPinAndSubmit() {
                 staffName: String(res.staffName || '工作人員').trim()
             };
             if (!validateFullBookingBeforeSend()) {
+                staffOrderSession = null;
+                pendingInternalAutoSubmit = false;
                 if (btnEl) btnEl.disabled = false;
                 if (statusEl) {
                     statusEl.className = 'text-xs text-red-400 min-h-[1.5rem] mb-3';
@@ -1845,7 +1847,13 @@ function submitInstantOrderUpdate(data, carDisplayText) {
 }
 
 function submitBookingAfterUpgrade() {
+    if (!validateFullBookingBeforeSend()) {
+        staffOrderSession = null;
+        pendingInternalAutoSubmit = false;
+        return;
+    }
     var data = pendingBookingData;
+    if (!data) return;
     var carDisplayText = data.selectedCarName;
     if (data.selectedCarName === '豐田混能的士') carDisplayText = upgradeChoice ? '接受混能以上任何車款' : '‼️只接受豐田混能的士‼️';
     else if (data.selectedCarName === 'MAXUS MIFA 7') carDisplayText = upgradeChoice ? '接受任何五/六人車款' : '‼️只接受MIFA 7‼️';
