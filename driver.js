@@ -1057,7 +1057,7 @@ function formatAnyTimestamp(rawTs) {
   return normalize24HourTimeStr(str);
 }
 
-function recordLocalOrderAudit(bookingId, statusKey, actorName, detailNote) {
+function recordLocalOrderAudit(bookingId, statusKey, actorName, detailNote, extraOpts = {}) {
   if (!bookingId || statusKey === 'reassigned') return;
   const map = readAuditLogs();
   const key = String(bookingId);
@@ -1066,12 +1066,12 @@ function recordLocalOrderAudit(bookingId, statusKey, actorName, detailNote) {
   const nowTs = Date.now();
   const cleanActor = actorName || currentUser?.name || '系統';
 
-  map[key][statusKey] = {
+  map[key][statusKey] = Object.assign({
     actor: cleanActor,
     time: nowShort,
     ts: nowTs,
     note: detailNote || ''
-  };
+  }, extraOpts && typeof extraOpts === 'object' ? extraOpts : {});
   saveAuditLogs(map);
 }
 
@@ -1214,8 +1214,15 @@ function getOrderAuditEntries(order) {
   const completedTime = formatAnyTimestamp(
     order?.completedAt || order?.completed_at || localMap.completed?.time
   );
+  const completedByAdminFlag = Boolean(
+    order?.completedByAdmin === true ||
+    order?.completed_by_admin === true ||
+    localMap.completed?.byAdmin === true
+  );
   const completedActor = String(
-    order?.completedBy || order?.completed_by || order?.claimedBy?.name || localMap.completed?.actor || ''
+    (completedByAdminFlag
+      ? (localMap.completed?.actor || order?.completedByAdminName || order?.completed_by_admin_name || order?.completedBy || order?.completed_by || '')
+      : (localMap.completed?.actor || order?.completedBy || order?.completed_by || order?.claimedBy?.name || ''))
   ).trim();
   if ((isCompleted || completedTime) && !entries.some(e => e.label === '已完成')) {
     pushLogEntry('已完成', completedActor, completedTime);
@@ -1352,12 +1359,47 @@ function matchesWeeklyOrderQuery(order, rawQuery) {
 }
 
 /* ===== 「管理」彈窗（統一即時單與預約單派單／改派／放出等管理操作） ===== */
+function isInstantOrderOpenStatus(bookingId) {
+  const target = String(bookingId || '').trim();
+  if (!target) return false;
+  const found = (Array.isArray(orders) ? orders : []).find(
+    o => String(o?.bookingId || o?.booking_id || o?.id || '').trim() === target
+  );
+  if (!found) return false;
+  return !isOrderCancelled(found) && String(found.status || '').trim().toLowerCase() === 'open';
+}
+
+function isBookingOrderOpenStatus(bookingCode = '', eventId = '') {
+  const targetCode = String(bookingCode || '').trim().toLowerCase();
+  const targetEvent = String(eventId || '').trim().toLowerCase();
+  if (!targetCode && !targetEvent) return false;
+  const found = (Array.isArray(bookings) ? bookings : []).find(b => {
+    const bCode = String(b?.bookingId || '').trim().toLowerCase();
+    const bId = String(b?.id || '').trim().toLowerCase();
+    return (targetEvent && bId === targetEvent) || (targetCode && (bCode === targetCode || bId === targetCode));
+  });
+  if (!found) return false;
+  const st = String(found.dispatchStatus || '').trim().toLowerCase();
+  if (st === 'completed' || st === 'cancelled' || st === 'canceled') return false;
+  return !isBookingInProgress(found);
+}
+
 function openManageModal(bookingId, targetKind = 'instant', bookingCode = '', eventId = '') {
   if (!isCurrentUserAdmin()) return;
   activeManageBookingId = String(bookingId || '');
   activeManageTargetKind = targetKind === 'booking' ? 'booking' : 'instant';
   activeManageBookingCode = String(bookingCode || bookingId || '');
   activeManageEventId = String(eventId || '');
+
+  const isPendingOpen = activeManageTargetKind === 'booking'
+    ? isBookingOrderOpenStatus(activeManageBookingCode, activeManageEventId)
+    : isInstantOrderOpenStatus(activeManageBookingId);
+
+  const completeBtn = document.querySelector('#manage-modal-backdrop .manage-choice-btn.complete');
+  if (completeBtn) {
+    completeBtn.classList.toggle('hidden', isPendingOpen);
+    completeBtn.disabled = isPendingOpen;
+  }
 
   const backdrop = document.getElementById('manage-modal-backdrop');
   const idEl = document.getElementById('manage-target-order-id');
@@ -1387,11 +1429,18 @@ async function manageTriggerComplete() {
   const kind = activeManageTargetKind;
   const bCode = activeManageBookingCode;
   const eId = activeManageEventId;
+  const isPendingOpen = kind === 'booking'
+    ? isBookingOrderOpenStatus(bCode, eId)
+    : isInstantOrderOpenStatus(id);
   closeManageModal();
+  if (isPendingOpen) {
+    alert('待接單狀態禁止直接完成，請先接單或派單。');
+    return;
+  }
   if (kind === 'booking') {
     if (bCode || eId) await adminUpdateBooking(bCode, eId, 'complete');
   } else if (id) {
-    await completeOrder(id);
+    await completeOrder(id, { fromAdminManage: true });
   }
 }
 
@@ -3550,14 +3599,25 @@ async function releaseOrder(bookingId) {
   }
 }
 
-async function completeOrder(bookingId) {
+async function completeOrder(bookingId, options = {}) {
   if (!currentUser) return;
+  if (isInstantOrderOpenStatus(bookingId)) {
+    alert('待接單狀態禁止直接完成，請先接單或派單。');
+    return;
+  }
+
+  const actorName = String(currentUser.name || currentUser.loginCode || currentUser.id || '系統').trim();
+  const adminActor = isCurrentUserAdmin();
   const payload = {
     action: 'complete',
-    bookingId
+    bookingId,
+    completedBy: actorName,
+    completedByName: actorName
   };
-  if (isCurrentUserAdmin()) {
+  if (adminActor) {
     payload.adminId = currentUser.id;
+    payload.completedByAdmin = true;
+    payload.completedByAdminName = actorName;
   } else {
     payload.driverId = currentUser.id;
   }
@@ -3573,7 +3633,9 @@ async function completeOrder(bookingId) {
       alert(data.error || '更新失敗');
       return;
     }
-    recordLocalOrderAudit(bookingId, 'completed', currentUser.name);
+    recordLocalOrderAudit(bookingId, 'completed', actorName, '', {
+      byAdmin: Boolean(adminActor || options?.fromAdminManage)
+    });
     await refreshOrders();
   } catch (e) {
     alert('更新請求失敗');
