@@ -1267,17 +1267,17 @@
         <button type="button" class="btn-secondary" onclick="closeManageModal()" style="padding:4px 10px;">關閉</button>
       </div>
       <div class="manage-action-list">
-        <button type="button" class="manage-choice-btn complete" onclick="manageTriggerComplete()">
-          <span><i class="fa-solid fa-check"></i> 完成</span>
-          <span>標記已完成</span>
+        <button type="button" class="manage-choice-btn reassign" onclick="manageTriggerReassign()">
+          <span><i class="fa-solid fa-user-check"></i> 派單</span>
+          <span>指派司機給訂單</span>
         </button>
         <button type="button" class="manage-choice-btn release" onclick="manageTriggerRelease()">
           <span><i class="fa-solid fa-rotate-left"></i> 放出</span>
           <span>退回待接單</span>
         </button>
-        <button type="button" class="manage-choice-btn reassign" onclick="manageTriggerReassign()">
-          <span><i class="fa-solid fa-repeat"></i> 改派</span>
-          <span>改派其他司機</span>
+        <button type="button" class="manage-choice-btn complete" onclick="manageTriggerComplete()">
+          <span><i class="fa-solid fa-check"></i> 完成</span>
+          <span>標記已完成</span>
         </button>
         <button type="button" class="manage-choice-btn cancel" onclick="manageTriggerCancel()">
           <span><i class="fa-solid fa-ban"></i> 取消</span>

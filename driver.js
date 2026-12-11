@@ -1408,16 +1408,47 @@ async function manageTriggerRelease() {
   }
 }
 
+function resolveDispatchModeForTarget(id, kind, bCode, eId) {
+  if (kind === 'booking') {
+    const targetCode = String(bCode || id || '').trim().toLowerCase();
+    const targetEvent = String(eId || '').trim().toLowerCase();
+    const bk = (Array.isArray(bookings) ? bookings : []).find(item => {
+      const itemCode = String(item?.bookingId || '').trim().toLowerCase();
+      const itemId = String(item?.id || '').trim().toLowerCase();
+      return (targetEvent && itemId === targetEvent) || (targetCode && (itemCode === targetCode || itemId === targetCode));
+    });
+    if (bk) {
+      const hasDriver = Boolean(String(bk.assignedDriverName || bk.claimedBy?.name || '').trim());
+      const st = String(bk.dispatchStatus || '').trim().toLowerCase();
+      return (hasDriver || st === 'assigned' || st === 'claimed' || st === 'in_progress') ? 'reassign' : 'assign';
+    }
+    return 'assign';
+  }
+
+  const targetOrderId = String(id || bCode || '').trim().toLowerCase();
+  const ord = (Array.isArray(orders) ? orders : []).find(item => {
+    const itemId = String(item?.bookingId || item?.booking_id || item?.id || '').trim().toLowerCase();
+    return targetOrderId && itemId === targetOrderId;
+  });
+  if (ord) {
+    const st = String(ord.status || '').trim().toLowerCase();
+    const hasDriver = Boolean(String(ord.claimedBy?.name || ord.claimedBy?.id || '').trim());
+    return (st === 'claimed' || hasDriver) ? 'reassign' : 'assign';
+  }
+  return 'assign';
+}
+
 async function manageTriggerReassign() {
   const id = activeManageBookingId;
   const kind = activeManageTargetKind;
   const bCode = activeManageBookingCode;
   const eId = activeManageEventId;
+  const dispatchMode = resolveDispatchModeForTarget(id, kind, bCode, eId);
   closeManageModal();
   if (kind === 'booking') {
-    await openDispatchModal(bCode || id, 'reassign', 'booking', eId);
+    await openDispatchModal(bCode || id, dispatchMode, 'booking', eId);
   } else if (id) {
-    await openDispatchModal(id, 'reassign', 'instant', '');
+    await openDispatchModal(id, dispatchMode, 'instant', '');
   }
 }
 
