@@ -6,12 +6,128 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS'
 };
 
+const MAX_LOOKUP_ATTEMPTS = 3;
+const LOOKUP_LOCK_DURATION_MS = 15 * 60 * 1000;
+const memoryLookupRateLimits = new Map();
+
 function ok(body) {
   return { statusCode: 200, headers: CORS_HEADERS, body: JSON.stringify(body) };
 }
 function err(code, message, extra) {
   const payload = Object.assign({ success: false, error: message }, extra || {});
   return { statusCode: code, headers: CORS_HEADERS, body: JSON.stringify(payload) };
+}
+
+function getClientIp(event) {
+  const h = (event && event.headers) || {};
+  const forwarded = h['x-nf-client-connection-ip'] || h['x-forwarded-for'] || h['X-Forwarded-For'] || '';
+  return String(forwarded).split(',')[0].trim() || 'unknown-ip';
+}
+
+function formatRemainingLockText(remainingMs) {
+  const totalSec = Math.max(1, Math.ceil(remainingMs / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  if (mins > 0 && secs > 0) return `${mins} 分 ${secs} 秒`;
+  if (mins > 0) return `${mins} 分鐘`;
+  return `${secs} 秒`;
+}
+
+async function sbLookupRateRequest(path, options = {}) {
+  const supabaseUrl = process.env.SUPABASE_URL;
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!supabaseUrl || !serviceRoleKey) return null;
+
+  const cleanUrl = supabaseUrl.replace(/\/+$/, '');
+  const res = await fetch(`${cleanUrl}/rest/v1/${path}`, {
+    ...options,
+    headers: {
+      apikey: serviceRoleKey,
+      Authorization: `Bearer ${serviceRoleKey}`,
+      'Content-Type': 'application/json',
+      Prefer: 'return=representation',
+      ...(options.headers || {})
+    }
+  });
+  const text = await res.text();
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = text;
+  }
+  if (!res.ok) {
+    throw new Error(typeof data === 'string' ? data : (data?.message || `Supabase error (${res.status})`));
+  }
+  return data;
+}
+
+async function checkLookupRateLimit(rateKey) {
+  const nowMs = Date.now();
+  try {
+    const rows = await sbLookupRateRequest(`auth_rate_limits?rate_key=eq.${encodeURIComponent(rateKey)}&limit=1`);
+    const rec = Array.isArray(rows) ? rows[0] : null;
+    if (rec && rec.locked_until) {
+      const lockMs = Date.parse(rec.locked_until);
+      if (Number.isFinite(lockMs) && lockMs > nowMs) {
+        return {
+          locked: true,
+          remainingMs: lockMs - nowMs,
+          failCount: Number(rec.fail_count) || MAX_LOOKUP_ATTEMPTS
+        };
+      }
+    }
+    return { locked: false, remainingMs: 0, failCount: rec ? Number(rec.fail_count) || 0 : 0 };
+  } catch {
+    const mem = memoryLookupRateLimits.get(rateKey);
+    if (mem && mem.lockedUntil && mem.lockedUntil > nowMs) {
+      return {
+        locked: true,
+        remainingMs: mem.lockedUntil - nowMs,
+        failCount: mem.failCount || MAX_LOOKUP_ATTEMPTS
+      };
+    }
+    return { locked: false, remainingMs: 0, failCount: mem ? mem.failCount || 0 : 0 };
+  }
+}
+
+async function recordLookupFailure(rateKey) {
+  const nowMs = Date.now();
+  const current = await checkLookupRateLimit(rateKey);
+  const nextCount = (current.locked ? MAX_LOOKUP_ATTEMPTS : current.failCount) + 1;
+  const shouldLock = nextCount >= MAX_LOOKUP_ATTEMPTS;
+  const lockedUntilIso = shouldLock ? new Date(nowMs + LOOKUP_LOCK_DURATION_MS).toISOString() : null;
+
+  memoryLookupRateLimits.set(rateKey, {
+    failCount: nextCount,
+    lockedUntil: shouldLock ? nowMs + LOOKUP_LOCK_DURATION_MS : 0
+  });
+
+  try {
+    await sbLookupRateRequest('auth_rate_limits?on_conflict=rate_key', {
+      method: 'POST',
+      headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
+      body: JSON.stringify([{
+        rate_key: rateKey,
+        fail_count: nextCount,
+        locked_until: lockedUntilIso,
+        updated_at: new Date(nowMs).toISOString()
+      }])
+    });
+  } catch {}
+
+  return {
+    locked: shouldLock,
+    remainingAttempts: Math.max(0, MAX_LOOKUP_ATTEMPTS - nextCount),
+    remainingMs: shouldLock ? LOOKUP_LOCK_DURATION_MS : 0
+  };
+}
+
+async function clearLookupRateLimit(rateKey) {
+  memoryLookupRateLimits.delete(rateKey);
+  try {
+    await sbLookupRateRequest(`auth_rate_limits?rate_key=eq.${encodeURIComponent(rateKey)}`, { method: 'DELETE' });
+  } catch {}
 }
 
 function getCalendarClient() {
@@ -22,63 +138,6 @@ function getCalendarClient() {
     scopes: ['https://www.googleapis.com/auth/calendar']
   });
   return google.calendar({ version: 'v3', auth });
-}
-
-function parseDiscordWebhook(url) {
-  if (!url) return null;
-  const m = String(url).match(/\/webhooks\/(\d+)\/([^\/?#]+)/);
-  return m ? { id: m[1], token: m[2] } : null;
-}
-
-async function deleteExternalBookingMessages(ext) {
-  const tgToken = process.env.TELEGRAM_BOT_TOKEN;
-  const tgChatId = ext.telegramChatId || ext.tgChatId || process.env.TELEGRAM_CHAT_ID_INSTANT;
-  const tgMsgId = ext.telegramMessageId || ext.tgMessageId || '';
-
-  const dcBotToken = process.env.DISCORD_BOT_TOKEN;
-  const dcChannelId = ext.discordChannelId || ext.dcChannelId || '';
-  const dcMsgId = ext.discordMessageId || ext.dcMessageId || '';
-  const dcWebhook = process.env.DISCORD_WEBHOOK_INSTANT || '';
-
-  const tasks = [];
-
-  if (tgToken && tgChatId && tgMsgId) {
-    const parsedId = parseInt(String(tgMsgId).trim(), 10);
-    if (Number.isFinite(parsedId)) {
-      tasks.push(
-        fetch(`https://api.telegram.org/bot${tgToken}/deleteMessage`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ chat_id: String(tgChatId), message_id: parsedId })
-        }).catch(function (e) { console.warn('[Lookup Cancel] 刪 TG 失敗：', e?.message || e); })
-      );
-    }
-  }
-
-  if (dcMsgId) {
-    const cleanDcMsgId = String(dcMsgId).trim();
-    if (dcBotToken && dcChannelId) {
-      tasks.push(
-        fetch(`https://discord.com/api/v10/channels/${encodeURIComponent(String(dcChannelId).trim())}/messages/${encodeURIComponent(cleanDcMsgId)}`, {
-          method: 'DELETE',
-          headers: { Authorization: `Bot ${dcBotToken}` }
-        }).catch(function (e) { console.warn('[Lookup Cancel] 刪 DC Bot 訊息失敗：', e?.message || e); })
-      );
-    } else if (dcWebhook) {
-      const wh = parseDiscordWebhook(dcWebhook);
-      if (wh) {
-        tasks.push(
-          fetch(`https://discord.com/api/webhooks/${wh.id}/${wh.token}/messages/${encodeURIComponent(cleanDcMsgId)}`, {
-            method: 'DELETE'
-          }).catch(function (e) { console.warn('[Lookup Cancel] 刪 DC Webhook 訊息失敗：', e?.message || e); })
-        );
-      }
-    }
-  }
-
-  if (tasks.length > 0) {
-    await Promise.allSettled(tasks);
-  }
 }
 
 function extractPhoneFromDescription(description) {
@@ -182,7 +241,22 @@ exports.handler = async (event) => {
       return err(400, '請輸入電話號碼或最後 4 位數字');
     }
 
-    console.log('[Lookup] 查詢 bookingId:', inputBookingId, '，action:', action, '，內部訪問:', isInternalAccess ? '是' : '否');
+    const clientIp = getClientIp(event);
+    const rateKey = `lookup:${clientIp}:${inputBookingId}`;
+
+    if (!isInternalAccess) {
+      const lockState = await checkLookupRateLimit(rateKey);
+      if (lockState.locked) {
+        return err(
+          429,
+          `查詢驗證錯誤次數過多，已鎖定，請於 ${formatRemainingLockText(lockState.remainingMs)} 後再試`,
+          {
+            locked: true,
+            retryAfterSec: Math.max(1, Math.ceil(lockState.remainingMs / 1000))
+          }
+        );
+      }
+    }
 
     const calendar = getCalendarClient();
 
@@ -194,7 +268,18 @@ exports.handler = async (event) => {
 
     const items = res.data.items || [];
     if (items.length === 0) {
-      console.log('[Lookup] 搵唔到 bookingId');
+      if (!isInternalAccess) {
+        const failState = await recordLookupFailure(rateKey);
+        if (failState.locked) {
+          return err(429, '連續輸錯 3 次查詢資料，已暫停查詢 15 分鐘', {
+            locked: true,
+            retryAfterSec: Math.ceil(LOOKUP_LOCK_DURATION_MS / 1000)
+          });
+        }
+        return err(404, `搵唔到呢個預約編號（還剩 ${failState.remainingAttempts} 次機會）`, {
+          remainingAttempts: failState.remainingAttempts
+        });
+      }
       return err(404, '搵唔到呢個預約編號');
     }
 
@@ -203,53 +288,75 @@ exports.handler = async (event) => {
 
     if (!isInternalAccess) {
       let phoneMatch = false;
-      let matchSource = '';
 
       if (ext.phone && isPhoneMatched(ext.phone, inputPhone)) {
         phoneMatch = true;
-        matchSource = 'extendedProperties';
       }
 
       if (!phoneMatch) {
         const descPhone = extractPhoneFromDescription(ev.description);
         if (descPhone && isPhoneMatched(descPhone, inputPhone)) {
           phoneMatch = true;
-          matchSource = 'description';
         }
       }
 
       if (!phoneMatch) {
-        console.log('[Lookup] 電話唔匹配');
-        return err(403, '預約編號或電話唔正確');
+        const failState = await recordLookupFailure(rateKey);
+        if (failState.locked) {
+          return err(429, '連續輸錯 3 次預約編號或電話，已暫停查詢 15 分鐘', {
+            locked: true,
+            retryAfterSec: Math.ceil(LOOKUP_LOCK_DURATION_MS / 1000)
+          });
+        }
+        return err(403, `預約編號或電話唔正確（還剩 ${failState.remainingAttempts} 次機會）`, {
+          remainingAttempts: failState.remainingAttempts
+        });
       }
 
-      console.log('[Lookup] 成功，匹配方式：', matchSource);
-    } else {
-      console.log('[Lookup] 內部訪問，跳過電話驗證');
+      await clearLookupRateLimit(rateKey);
     }
 
-    // ===== 取消預約單（一併刪除日曆事件、TG 及 DC 訊息）=====
+    // ===== 取消預約單 =====
     if (action === 'cancel') {
-      await deleteExternalBookingMessages(ext);
-
-      try {
-        await calendar.events.delete({
-          calendarId: process.env.GOOGLE_CALENDAR_ID,
-          eventId: ev.id
+      const currentStatus = String(ext.status || ext.dispatchStatus || '').trim().toLowerCase();
+      if (currentStatus === 'cancelled' || currentStatus === 'canceled') {
+        return ok({
+          success: true,
+          alreadyCancelled: true,
+          bookingId: inputBookingId,
+          message: '此預約訂單已經取消'
         });
-      } catch (delErr) {
-        if (!(delErr && (delErr.code === 404 || delErr.code === 410 || delErr.status === 404 || delErr.status === 410))) {
-          throw delErr;
-        }
       }
 
-      console.log('[Lookup] 已刪除預約單日曆事件及外部訊息:', inputBookingId);
+      const nextSummary = String(ev.summary || '').startsWith('❌ 【已取消】')
+        ? String(ev.summary || '')
+        : '❌ 【已取消】 ' + String(ev.summary || '');
+
+      const cancelNote = '\n❌ 客人已自行取消訂單（' + new Date().toLocaleString('zh-HK', { timeZone: 'Asia/Hong_Kong', hour12: false }) + '）';
+      const nextDescription = String(ev.description || '').includes('客人已自行取消訂單')
+        ? String(ev.description || '')
+        : String(ev.description || '') + cancelNote;
+
+      await calendar.events.patch({
+        calendarId: process.env.GOOGLE_CALENDAR_ID,
+        eventId: ev.id,
+        requestBody: {
+          summary: nextSummary,
+          description: nextDescription,
+          extendedProperties: {
+            private: Object.assign({}, ext, {
+              status: 'cancelled',
+              dispatchStatus: 'cancelled'
+            })
+          }
+        }
+      });
+
       return ok({
         success: true,
-        deleted: true,
         bookingId: inputBookingId,
         status: 'cancelled',
-        message: '已成功取消並刪除預約訂單及相關訊息'
+        message: '已成功取消預約訂單'
       });
     }
 
