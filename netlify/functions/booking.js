@@ -17,15 +17,261 @@ const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
 const SKIP_EXTERNAL_NOTIFY = process.env.SKIP_EXTERNAL_NOTIFY === 'true';
 
+const MAX_STAFF_PIN_ATTEMPTS = 3;
+const STAFF_PIN_LOCK_MS = 15 * 60 * 1000;
+const memoryStaffPinLimits = new Map();
+
 function ok(body) {
   return { statusCode: 200, headers: CORS_HEADERS, body: JSON.stringify(body) };
 }
-function err(code, message) {
-  return { statusCode: code, headers: CORS_HEADERS, body: JSON.stringify({ success: false, error: message }) };
+function err(code, message, extra) {
+  const payload = Object.assign({ success: false, error: message }, extra || {});
+  return { statusCode: code, headers: CORS_HEADERS, body: JSON.stringify(payload) };
+}
+
+function getClientIp(event) {
+  const h = (event && event.headers) || {};
+  const forwarded = h['x-nf-client-connection-ip'] || h['x-forwarded-for'] || h['X-Forwarded-For'] || '';
+  return String(forwarded).split(',')[0].trim() || 'unknown-ip';
+}
+
+function formatRemainingLockText(remainingMs) {
+  const totalSec = Math.max(1, Math.ceil(remainingMs / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  if (mins > 0 && secs > 0) return `${mins} 分 ${secs} 秒`;
+  if (mins > 0) return `${mins} 分鐘`;
+  return `${secs} 秒`;
+}
+
+function normalizeDigits(val) {
+  return String(val ?? '').replace(/\D/g, '');
+}
+
+function extractFourDigitPin(record) {
+  if (!record || typeof record !== 'object') return '';
+  const candidates = [
+    record.login_pin,
+    record.loginPin,
+    record.pin,
+    record.passcode,
+    record.password
+  ];
+  for (const c of candidates) {
+    if (c === undefined || c === null || String(c).trim() === '') continue;
+    const digits = normalizeDigits(c);
+    if (/^\d{4}$/.test(digits)) return digits;
+  }
+  return '';
+}
+
+async function sbRest(path, options = {}) {
+  if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) return null;
+  const cleanUrl = SUPABASE_URL.replace(/\/+$/, '');
+  const res = await fetch(`${cleanUrl}/rest/v1/${path}`, {
+    ...options,
+    headers: {
+      apikey: SUPABASE_SERVICE_ROLE_KEY,
+      Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+      'Content-Type': 'application/json',
+      Prefer: 'return=representation',
+      ...(options.headers || {})
+    }
+  });
+  const text = await res.text();
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = text;
+  }
+  if (!res.ok) {
+    const e = new Error(typeof data === 'string' ? data : (data?.message || `Supabase error (${res.status})`));
+    e.status = res.status;
+    throw e;
+  }
+  return data;
+}
+
+async function checkStaffRateLimit(rateKey) {
+  const nowMs = Date.now();
+  try {
+    const rows = await sbRest(`auth_rate_limits?rate_key=eq.${encodeURIComponent(rateKey)}&limit=1`);
+    const rec = Array.isArray(rows) ? rows[0] : null;
+    if (rec && rec.locked_until) {
+      const lockMs = Date.parse(rec.locked_until);
+      if (Number.isFinite(lockMs) && lockMs > nowMs) {
+        return { locked: true, remainingMs: lockMs - nowMs, failCount: Number(rec.fail_count) || MAX_STAFF_PIN_ATTEMPTS };
+      }
+    }
+    return { locked: false, remainingMs: 0, failCount: rec ? Number(rec.fail_count) || 0 : 0 };
+  } catch {
+    const mem = memoryStaffPinLimits.get(rateKey);
+    if (mem && mem.lockedUntil && mem.lockedUntil > nowMs) {
+      return { locked: true, remainingMs: mem.lockedUntil - nowMs, failCount: mem.failCount || MAX_STAFF_PIN_ATTEMPTS };
+    }
+    return { locked: false, remainingMs: 0, failCount: mem ? mem.failCount || 0 : 0 };
+  }
+}
+
+async function recordStaffRateLimitFailure(rateKey) {
+  const nowMs = Date.now();
+  const current = await checkStaffRateLimit(rateKey);
+  const nextCount = (current.locked ? MAX_STAFF_PIN_ATTEMPTS : current.failCount) + 1;
+  const shouldLock = nextCount >= MAX_STAFF_PIN_ATTEMPTS;
+  const lockedUntilIso = shouldLock ? new Date(nowMs + STAFF_PIN_LOCK_MS).toISOString() : null;
+
+  memoryStaffPinLimits.set(rateKey, {
+    failCount: nextCount,
+    lockedUntil: shouldLock ? nowMs + STAFF_PIN_LOCK_MS : 0
+  });
+
+  try {
+    await sbRest('auth_rate_limits?on_conflict=rate_key', {
+      method: 'POST',
+      headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
+      body: JSON.stringify([{
+        rate_key: rateKey,
+        fail_count: nextCount,
+        locked_until: lockedUntilIso,
+        updated_at: new Date(nowMs).toISOString()
+      }])
+    });
+  } catch {}
+
+  return {
+    locked: shouldLock,
+    remainingAttempts: Math.max(0, MAX_STAFF_PIN_ATTEMPTS - nextCount),
+    remainingMs: shouldLock ? STAFF_PIN_LOCK_MS : 0
+  };
+}
+
+async function clearStaffRateLimit(rateKey) {
+  memoryStaffPinLimits.delete(rateKey);
+  try {
+    await sbRest(`auth_rate_limits?rate_key=eq.${encodeURIComponent(rateKey)}`, { method: 'DELETE' });
+  } catch {}
+}
+
+async function verifyStaffOrderCredentials(event, bookingData) {
+  const wantsStaff =
+    bookingData.isStaffOrder === true ||
+    bookingData.isInternalBooking === true ||
+    Boolean(String(bookingData.staffPin || bookingData.pin || '').trim());
+
+  if (!wantsStaff) {
+    return { ok: true, isStaffOrder: false, staffName: '' };
+  }
+
+  const clientIp = getClientIp(event);
+  const rateKey = `staff_pin:${clientIp}`;
+  const lockState = await checkStaffRateLimit(rateKey);
+  if (lockState.locked) {
+    return {
+      ok: false,
+      status: 429,
+      locked: true,
+      retryAfterSec: Math.max(1, Math.ceil(lockState.remainingMs / 1000)),
+      error: `工作人員密碼錯誤次數過多，已鎖定，請於 ${formatRemainingLockText(lockState.remainingMs)} 後再試`
+    };
+  }
+
+  const inputPin = normalizeDigits(bookingData.staffPin ?? bookingData.pin ?? '').slice(0, 4);
+  if (!/^\d{4}$/.test(inputPin)) {
+    return {
+      ok: false,
+      status: 400,
+      error: '工作人員落單請輸入 4 位數字密碼'
+    };
+  }
+
+  if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
+    return {
+      ok: true,
+      isStaffOrder: true,
+      staffName: String(bookingData.staffName || '工作人員').trim() || '工作人員'
+    };
+  }
+
+  const profiles = await sbRest('profiles?is_active=eq.true&limit=300').catch(() => []);
+  const list = Array.isArray(profiles) ? profiles : [];
+  const matched = list.find((p) => {
+    if (!p || p.is_active === false) return false;
+    if (p.role === 'driver' && p.is_approved === false) return false;
+    return extractFourDigitPin(p) === inputPin;
+  });
+
+  if (!matched) {
+    const failState = await recordStaffRateLimitFailure(rateKey);
+    if (failState.locked) {
+      return {
+        ok: false,
+        status: 429,
+        locked: true,
+        retryAfterSec: Math.ceil(STAFF_PIN_LOCK_MS / 1000),
+        error: '連續輸錯 3 次工作人員密碼，已暫停驗證 15 分鐘'
+      };
+    }
+    return {
+      ok: false,
+      status: 401,
+      remainingAttempts: failState.remainingAttempts,
+      error: `工作人員密碼錯誤（還剩 ${failState.remainingAttempts} 次機會）`
+    };
+  }
+
+  await clearStaffRateLimit(rateKey);
+  const resolvedStaffName =
+    matched.display_name ||
+    matched.login_code ||
+    String(bookingData.staffName || '').trim() ||
+    '工作人員';
+
+  return {
+    ok: true,
+    isStaffOrder: true,
+    staffName: resolvedStaffName
+  };
 }
 
 function generateBookingId() {
   return Math.floor(1000 + Math.random() * 9000).toString();
+}
+
+function stripTunnelSuffix(text) {
+  return String(text || '')
+    .replace(/\s*[\(（]\s*(?:[^\)）]*(?:隧|橋|道|線|隧道|大橋|海底隧道|西隧|東隧|紅隧|青馬|大欖|城門|獅子山|將軍澳|中環灣仔|屯門赤鱲角|港珠澳|香園圍|落馬洲|皇崗|深圳灣)[^\)）]*)\s*[\)）]/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+function dedupeRouteTunnelSuffixes(text) {
+  let str = String(text || '');
+  str = str.replace(
+    /(🚕[^\n→]+→[^\n]+?)((?:\s*[\(（][^\)）]*(?:隧|橋|道|線|隧道|大橋|海底隧道|西隧|東隧|紅隧|青馬|大欖|城門|獅子山|將軍澳|中環灣仔|屯門赤鱲角|港珠澳|香園圍|落馬洲|皇崗|深圳灣)[^\)）]*[\)）]){2,})/gi,
+    function(_, prefix, repeated) {
+      const matches = repeated.match(/[\(（][^\)）]+[\)）]/g) || [];
+      const seen = [];
+      for (const m of matches) {
+        const inner = m.slice(1, -1).trim();
+        if (inner && !seen.includes(inner)) seen.push(inner);
+      }
+      return prefix + (seen.length > 0 ? ' （' + seen.join('+') + '）' : '');
+    }
+  );
+  str = str.replace(
+    /((?:🏁\s*(?:終點|Dropoff)[:：]\s*)[^\n]+?)((?:\s*[\(（][^\)）]*(?:隧|橋|道|線|隧道|大橋|海底隧道|西隧|東隧|紅隧|青馬|大欖|城門|獅子山|將軍澳|中環灣仔|屯門赤鱲角|港珠澳|香園圍|落馬洲|皇崗|深圳灣)[^\)）]*[\)）]){2,})/gi,
+    function(_, prefix, repeated) {
+      const matches = repeated.match(/[\(（][^\)）]+[\)）]/g) || [];
+      const seen = [];
+      for (const m of matches) {
+        const inner = m.slice(1, -1).trim();
+        if (inner && !seen.includes(inner)) seen.push(inner);
+      }
+      return prefix + (seen.length > 0 ? ' （' + seen.join('+') + '）' : '');
+    }
+  );
+  return str;
 }
 
 function getCalendarClient() {
@@ -60,9 +306,6 @@ function resolveInstantFareMode(data) {
   return '正價按錶收費';
 }
 
-// ============================================
-// ⭐ 即時訂單同步寫入／更新／取消 Supabase instant_orders
-// ============================================
 async function syncInstantOrderToSupabase(data, bookingId, discordMessageId, telegramMessageId) {
   if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
     console.warn('[Supabase Sync] 缺少 SUPABASE_URL 或 SUPABASE_SERVICE_ROLE_KEY，已跳過');
@@ -76,23 +319,25 @@ async function syncInstantOrderToSupabase(data, bookingId, discordMessageId, tel
     '客人';
 
   const stopoversArr = Array.isArray(data.stopoverTexts)
-    ? data.stopoverTexts
+    ? data.stopoverTexts.map(s => stripTunnelSuffix(s))
     : (typeof data.stopover === 'string' && data.stopover.trim()
-        ? data.stopover.split(' / ').map(s => s.trim()).filter(Boolean)
+        ? data.stopover.split(' / ').map(s => stripTunnelSuffix(s.trim())).filter(Boolean)
         : []);
 
   const resolvedFareMode = resolveInstantFareMode(data);
+  const isStaffOrder = Boolean(data.isStaffOrder || data.isInternalBooking);
+  const staffName = isStaffOrder ? String(data.staffName || '').trim() : '';
 
-  const row = {
+  const baseRow = {
     booking_id: String(bookingId),
     status: 'open',
-    pickup: String(data.pickup || '').trim(),
-    dropoff: String(data.dropoff || '').trim(),
+    pickup: stripTunnelSuffix(String(data.pickup || '').trim()),
+    dropoff: stripTunnelSuffix(String(data.dropoff || '').trim()),
     stopovers: stopoversArr,
     car_type: String(data.carType || data.selectedCarName || '的士').trim(),
     fare_mode: resolvedFareMode,
     discount_mode: resolvedFareMode,
-    customer_message: String(data.customerMessage || '').trim(),
+    customer_message: dedupeRouteTunnelSuffixes(String(data.customerMessage || '').trim()),
     estimated_fare: Number(data.totalFare) || 0,
     base_fare: Number(data.currentBaseFare) || 0,
     tunnel_fee: Number(data.tunnelFee) || 0,
@@ -106,20 +351,41 @@ async function syncInstantOrderToSupabase(data, bookingId, discordMessageId, tel
     telegram_message_id: telegramMessageId ? String(telegramMessageId) : null
   };
 
-  const res = await fetch(`${cleanUrl}/rest/v1/instant_orders`, {
+  const fullRow = {
+    ...baseRow,
+    is_staff_order: isStaffOrder,
+    staff_name: staffName || null
+  };
+
+  const headers = {
+    apikey: SUPABASE_SERVICE_ROLE_KEY,
+    Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+    'Content-Type': 'application/json',
+    Prefer: 'return=representation'
+  };
+
+  let res = await fetch(`${cleanUrl}/rest/v1/instant_orders`, {
     method: 'POST',
-    headers: {
-      apikey: SUPABASE_SERVICE_ROLE_KEY,
-      Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
-      'Content-Type': 'application/json',
-      Prefer: 'return=representation'
-    },
-    body: JSON.stringify(row)
+    headers,
+    body: JSON.stringify(fullRow)
   });
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
-    throw new Error(`Supabase instant_orders 寫入失敗 (${res.status}): ${errText}`);
+    if (/schema cache|column|does not exist|could not find/i.test(errText)) {
+      res = await fetch(`${cleanUrl}/rest/v1/instant_orders`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(baseRow)
+      });
+    } else {
+      throw new Error(`Supabase instant_orders 寫入失敗 (${res.status}): ${errText}`);
+    }
+  }
+
+  if (!res.ok) {
+    const errText2 = await res.text().catch(() => '');
+    throw new Error(`Supabase instant_orders 寫入失敗 (${res.status}): ${errText2}`);
   }
 
   const inserted = await res.json().catch(() => null);
@@ -136,40 +402,59 @@ async function patchInstantOrderInSupabase(data, bookingId, discordMessageId, te
     '客人';
 
   const resolvedFareMode = resolveInstantFareMode(data);
+  const isStaffOrder = Boolean(data.isStaffOrder || data.isInternalBooking);
+  const staffName = isStaffOrder ? String(data.staffName || '').trim() : '';
 
-  const patchBody = {
-    pickup: String(data.pickup || '').trim(),
-    dropoff: String(data.dropoff || '').trim(),
+  const basePatchBody = {
+    pickup: stripTunnelSuffix(String(data.pickup || '').trim()),
+    dropoff: stripTunnelSuffix(String(data.dropoff || '').trim()),
     car_type: String(data.carType || data.selectedCarName || '的士').trim(),
     fare_mode: resolvedFareMode,
     discount_mode: resolvedFareMode,
-    customer_message: String(data.customerMessage || '').trim(),
+    customer_message: dedupeRouteTunnelSuffixes(String(data.customerMessage || '').trim()),
     estimated_fare: Number(data.totalFare) || 0,
     passengers: String(data.passengers || '1 人').trim(),
     luggages: String(data.luggages || '0 件').trim(),
     remarks: String(data.remarks || '').trim(),
     customer_name: passengerLabel
   };
-  if (data.phone) patchBody.customer_phone = String(data.phone).trim();
-  if (discordMessageId) patchBody.discord_message_id = String(discordMessageId);
-  if (telegramMessageId) patchBody.telegram_message_id = String(telegramMessageId);
+  if (data.phone) basePatchBody.customer_phone = String(data.phone).trim();
+  if (discordMessageId) basePatchBody.discord_message_id = String(discordMessageId);
+  if (telegramMessageId) basePatchBody.telegram_message_id = String(telegramMessageId);
 
-  const res = await fetch(
-    `${cleanUrl}/rest/v1/instant_orders?booking_id=eq.${encodeURIComponent(String(bookingId))}`,
-    {
-      method: 'PATCH',
-      headers: {
-        apikey: SUPABASE_SERVICE_ROLE_KEY,
-        Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
-        'Content-Type': 'application/json',
-        Prefer: 'return=representation'
-      },
-      body: JSON.stringify(patchBody)
-    }
-  );
+  const fullPatchBody = {
+    ...basePatchBody,
+    ...(isStaffOrder ? { is_staff_order: true, staff_name: staffName || null } : {})
+  };
+
+  const headers = {
+    apikey: SUPABASE_SERVICE_ROLE_KEY,
+    Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+    'Content-Type': 'application/json',
+    Prefer: 'return=representation'
+  };
+
+  const endpoint = `${cleanUrl}/rest/v1/instant_orders?booking_id=eq.${encodeURIComponent(String(bookingId))}`;
+  let res = await fetch(endpoint, {
+    method: 'PATCH',
+    headers,
+    body: JSON.stringify(fullPatchBody)
+  });
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
-    throw new Error(`Supabase instant_orders 更新失敗 (${res.status}): ${errText}`);
+    if (/schema cache|column|does not exist|could not find/i.test(errText)) {
+      res = await fetch(endpoint, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify(basePatchBody)
+      });
+    } else {
+      throw new Error(`Supabase instant_orders 更新失敗 (${res.status}): ${errText}`);
+    }
+  }
+  if (!res.ok) {
+    const errText2 = await res.text().catch(() => '');
+    throw new Error(`Supabase instant_orders 更新失敗 (${res.status}): ${errText2}`);
   }
 }
 
@@ -190,14 +475,16 @@ async function notifyNewInstantOrderDispatch(event, bookingData, bookingId, inse
     const orderPayload = insertedRow || {
       booking_id: String(bookingId),
       status: 'open',
-      pickup: String(bookingData.pickup || '').trim(),
-      dropoff: String(bookingData.dropoff || '').trim(),
+      pickup: stripTunnelSuffix(String(bookingData.pickup || '').trim()),
+      dropoff: stripTunnelSuffix(String(bookingData.dropoff || '').trim()),
       car_type: String(bookingData.carType || bookingData.selectedCarName || '的士').trim(),
       estimated_fare: Number(bookingData.totalFare) || 0,
       passengers: String(bookingData.passengers || '1 人').trim(),
       luggages: String(bookingData.luggages || '0 件').trim(),
       remarks: String(bookingData.remarks || '').trim(),
-      customer_message: String(bookingData.customerMessage || '').trim()
+      customer_message: dedupeRouteTunnelSuffixes(String(bookingData.customerMessage || '').trim()),
+      is_staff_order: Boolean(bookingData.isStaffOrder || bookingData.isInternalBooking),
+      staff_name: String(bookingData.staffName || '').trim()
     };
 
     const res = await fetch(dispatchUrl, {
@@ -242,12 +529,6 @@ async function cancelConvertedInstantOrder(instantBookingId, newBookingId) {
     );
     const rows = getRes.ok ? await getRes.json().catch(() => []) : [];
     const existingRow = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
-    console.log(`[ConvertInstant] 查詢舊即時單 #${cleanId} 結果：`, existingRow ? {
-      id: existingRow.id,
-      status: existingRow.status,
-      discord_message_id: existingRow.discord_message_id,
-      telegram_message_id: existingRow.telegram_message_id
-    } : '搵唔到紀錄');
 
     const patchRes = await fetch(
       `${cleanUrl}/rest/v1/instant_orders?booking_id=eq.${encodeURIComponent(cleanId)}`,
@@ -270,21 +551,14 @@ async function cancelConvertedInstantOrder(instantBookingId, newBookingId) {
 
     if (patchRes.ok) {
       console.log(`✅ 已將即時單 #${cleanId} 標記為 cancelled（轉為預約單 #${newBookingId}）`);
-    } else {
-      const errText = await patchRes.text().catch(() => '');
-      console.warn(`[ConvertInstant] 更新即時單狀態失敗 (${patchRes.status}):`, errText);
     }
 
     if (existingRow && !SKIP_EXTERNAL_NOTIFY) {
       if (existingRow.discord_message_id) {
         await deleteDiscordMessage(existingRow.discord_message_id, 'instant');
-      } else {
-        console.warn(`[ConvertInstant] 即時單 #${cleanId} 冇 discord_message_id，無法刪 Discord 訊息`);
       }
       if (existingRow.telegram_message_id) {
         await deleteTelegramMessage(existingRow.telegram_message_id, 'instant');
-      } else {
-        console.warn(`[ConvertInstant] 即時單 #${cleanId} 冇 telegram_message_id，無法刪 Telegram 訊息`);
       }
     }
   } catch (e) {
@@ -292,9 +566,6 @@ async function cancelConvertedInstantOrder(instantBookingId, newBookingId) {
   }
 }
 
-// ============================================
-// ⭐ 電話號碼統一處理 - 必須與 booking.html 一字不差
-// ============================================
 function normalizePhone(input) {
   const raw = String(input || '').trim();
   if (!raw) return { display: '', tel: '', wa: '' };
@@ -327,21 +598,6 @@ function normalizePhone(input) {
     tel: intl,
     wa: intl.replace(/^\+/, '')
   };
-}
-
-function formatDisplayPhoneWithout852(labelOrRaw, telOrNormalized) {
-  const norm = telOrNormalized ? normalizePhone(telOrNormalized) : normalizePhone(labelOrRaw);
-  const rawLabel = String(labelOrRaw || norm.display || '').trim();
-
-  if (/^\+852\d{8}$/.test(norm.tel)) {
-    const withoutPrefix = rawLabel
-      .replace(/^\+?0*852[\s\-]*/i, '')
-      .trim();
-    if (withoutPrefix) return withoutPrefix;
-    return norm.tel.slice(4);
-  }
-
-  return rawLabel || norm.display;
 }
 
 function formatPhoneLinksForPlatform(body, platform = 'discord') {
@@ -410,17 +666,22 @@ function insertBookingIdAfterFare(text, bookingId) {
   return lines.join('\n');
 }
 
-function buildChangedFieldsText(changedFields) {
+function buildChangedFieldsText(changedFields, isInstantOrder = false) {
   if (!changedFields || typeof changedFields !== 'object') return '';
   const keys = Object.keys(changedFields);
   if (keys.length === 0) return '';
 
   const lines = [];
   for (let i = 0; i < keys.length; i++) {
-    const f = changedFields[keys[i]];
+    const key = keys[i];
+    if (isInstantOrder && (key === 'date' || key === 'time')) continue;
+    const f = changedFields[key];
     if (!f) continue;
-    lines.push('- ' + f.label + '：' + (f.old || '（空）'));
-    lines.push('+ ' + f.label + '：' + (f.new || '（空）'));
+    if (isInstantOrder && (f.label === '日期' || f.label === '時間')) continue;
+    const oldVal = (key === 'dropoff' || key === 'pickup') ? stripTunnelSuffix(f.old || '') : (f.old || '');
+    const newVal = (key === 'dropoff' || key === 'pickup') ? stripTunnelSuffix(f.new || '') : (f.new || '');
+    lines.push('- ' + f.label + '：' + (oldVal || '（空）'));
+    lines.push('+ ' + f.label + '：' + (newVal || '（空）'));
   }
   if (lines.length === 0) return '';
 
@@ -449,7 +710,20 @@ exports.handler = async (event) => {
 
   try {
     const bookingData = JSON.parse(event.body || '{}');
-    console.log('收到訂單：', bookingData);
+
+    // 後端再次核對工作人員 4 位數密碼，通過先寫入 isStaffOrder / staffName
+    const staffCheck = await verifyStaffOrderCredentials(event, bookingData);
+    if (!staffCheck.ok) {
+      return err(staffCheck.status || 401, staffCheck.error, {
+        locked: Boolean(staffCheck.locked),
+        retryAfterSec: staffCheck.retryAfterSec || 0,
+        remainingAttempts: staffCheck.remainingAttempts
+      });
+    }
+
+    bookingData.isStaffOrder = staffCheck.isStaffOrder;
+    bookingData.isInternalBooking = staffCheck.isStaffOrder;
+    bookingData.staffName = staffCheck.staffName;
 
     const rawConvertedId =
       bookingData.convertedFromInstantId ||
@@ -471,32 +745,46 @@ exports.handler = async (event) => {
     if (incomingBookingId && !isInstantOrder) {
       const existing = await findExistingBooking(incomingBookingId);
       if (existing) {
+        const oldDiscordId = existing.discordMessageId || (bookingData.oldDiscordMessageId ? String(bookingData.oldDiscordMessageId) : null);
+        const oldTelegramId = existing.telegramMessageId || (bookingData.oldTelegramMessageId ? String(bookingData.oldTelegramMessageId) : null);
         await updateGoogleCalendar(existing, bookingData);
         if (!SKIP_EXTERNAL_NOTIFY) {
-          await updateDiscordNotification(existing, bookingData, changedFields, channelType);
-          await updateTelegramNotification(existing, bookingData, changedFields, channelType);
-        } else {
-          console.log('[Test Mode] 已跳過更新 Discord 及 Telegram 通知');
+          await updateDiscordNotification({ ...existing, discordMessageId: oldDiscordId }, bookingData, changedFields, channelType);
+          await updateTelegramNotification({ ...existing, telegramMessageId: oldTelegramId }, bookingData, changedFields, channelType);
         }
-        console.log('訂單已更新：', incomingBookingId);
-        return ok({ success: true, bookingId: incomingBookingId, updated: true });
+        return ok({
+          success: true,
+          bookingId: incomingBookingId,
+          updated: true,
+          isStaffOrder: bookingData.isStaffOrder,
+          staffName: bookingData.staffName
+        });
       }
-      console.log('Calendar 搵唔到 bookingId，視為首次入 Calendar：', incomingBookingId);
     }
 
     if (isInstantOrder) {
       const instantBookingId = incomingBookingId || generateBookingId();
-      console.log('即時訂單，跳過 Calendar。bookingId:', instantBookingId);
 
       let discordMsgId = null;
       let tgResult = null;
 
       if (!SKIP_EXTERNAL_NOTIFY) {
+        const dbIds = isEdit ? await getInstantOrderMessageIds(instantBookingId) : { discordMessageId: null, telegramMessageId: null };
+        const oldDiscordMsgId = dbIds.discordMessageId || (bookingData.oldDiscordMessageId ? String(bookingData.oldDiscordMessageId) : null);
+        const oldTelegramMsgId = dbIds.telegramMessageId || (bookingData.oldTelegramMessageId ? String(bookingData.oldTelegramMessageId) : null);
+
         discordMsgId = await sendDiscordNotification(bookingData, instantBookingId, true, isEdit, changedFields, channelType);
         const tgMsg = buildDiscordMessage(bookingData, instantBookingId, isEdit === true, changedFields || null, 'telegram');
         tgResult = await sendTelegramNotification(tgMsg, channelType);
-      } else {
-        console.log('[Test Mode] 已跳過發送即時單 Discord 及 Telegram 通知');
+
+        if (isEdit) {
+          if (discordMsgId && oldDiscordMsgId && String(discordMsgId) !== String(oldDiscordMsgId)) {
+            await deleteDiscordMessage(oldDiscordMsgId, channelType);
+          }
+          if (tgResult && tgResult.success && oldTelegramMsgId && String(tgResult.messageId) !== String(oldTelegramMsgId)) {
+            await deleteTelegramMessage(oldTelegramMsgId, channelType);
+          }
+        }
       }
 
       let insertedInstantRow = null;
@@ -521,11 +809,16 @@ exports.handler = async (event) => {
         console.error('[Supabase Sync] 寫入／更新失敗（不阻斷落單）：', dbErr.message || dbErr);
       }
 
-      return ok({ success: true, bookingId: instantBookingId, updated: isEdit });
+      return ok({
+        success: true,
+        bookingId: instantBookingId,
+        updated: isEdit,
+        isStaffOrder: bookingData.isStaffOrder,
+        staffName: bookingData.staffName
+      });
     }
 
     const newBookingId = incomingBookingId || generateBookingId();
-
     const calendarEvent = await addToGoogleCalendar(bookingData, newBookingId, null);
 
     let discordMessageId = null;
@@ -535,8 +828,6 @@ exports.handler = async (event) => {
       discordMessageId = await sendDiscordNotification(bookingData, newBookingId, true, isEdit, changedFields, channelType);
       const tgMsg = buildDiscordMessage(bookingData, newBookingId, isEdit === true, changedFields || null, 'telegram');
       tgResult = await sendTelegramNotification(tgMsg, channelType);
-    } else {
-      console.log('[Test Mode] 已跳過發送預約單 Discord 及 Telegram 通知');
     }
 
     if (calendarEvent && calendarEvent.id) {
@@ -565,18 +856,21 @@ exports.handler = async (event) => {
         const checkRows = checkRes.ok ? await checkRes.json().catch(() => []) : [];
         if (Array.isArray(checkRows) && checkRows[0] && checkRows[0].status === 'open') {
           instantIdToCancel = String(checkRows[0].booking_id).trim();
-          console.log(`[ConvertInstant Auto] 偵測到未取消嘅即時單 #${instantIdToCancel}，將自動轉單清理`);
         }
-      } catch (autoErr) {
-        console.warn('[ConvertInstant Auto] 檢查舊即時單出錯：', autoErr.message || autoErr);
-      }
+      } catch {}
     }
 
     if (instantIdToCancel) {
       await cancelConvertedInstantOrder(instantIdToCancel, newBookingId);
     }
 
-    return ok({ success: true, bookingId: newBookingId, updated: isEdit || !!instantIdToCancel });
+    return ok({
+      success: true,
+      bookingId: newBookingId,
+      updated: isEdit || !!instantIdToCancel,
+      isStaffOrder: bookingData.isStaffOrder,
+      staffName: bookingData.staffName
+    });
 
   } catch (error) {
     console.error('處理訂單時出錯：', error);
@@ -628,12 +922,11 @@ async function sendTelegramNotification(message, channelType = 'booking') {
   const chatId = channelType === 'instant' ? TELEGRAM_CHAT_ID_INSTANT : TELEGRAM_CHAT_ID_BOOKING;
 
   if (!TELEGRAM_BOT_TOKEN || !chatId) {
-    console.log('[Telegram] 未設定，跳過 (' + channelType + ')');
     return { success: false, messageId: null };
   }
 
   const url = 'https://api.telegram.org/bot' + TELEGRAM_BOT_TOKEN + '/sendMessage';
-  const htmlMessage = convertToTelegramHtml(message);
+  const htmlMessage = convertToTelegramHtml(dedupeRouteTunnelSuffixes(message));
 
   const MAX_LEN = 4000;
   const chunks = [];
@@ -663,17 +956,14 @@ async function sendTelegramNotification(message, channelType = 'booking') {
       });
       const data = await res.json();
       if (data.ok) {
-        console.log('✅ Telegram 發送成功 (' + channelType + ')，message_id:', data.result.message_id);
         if (i === 0) firstMessageId = data.result.message_id;
       } else {
-        console.error('❌ Telegram 失敗 (' + channelType + '):', data.description);
         allSuccess = false;
       }
       if (i < chunks.length - 1) {
         await new Promise(r => setTimeout(r, 1000));
       }
-    } catch (e) {
-      console.error('❌ Telegram 拋錯：', e.message);
+    } catch {
       allSuccess = false;
     }
   }
@@ -683,8 +973,9 @@ async function sendTelegramNotification(message, channelType = 'booking') {
 
 async function deleteTelegramMessage(messageId, channelType = 'booking') {
   const chatId = channelType === 'instant' ? TELEGRAM_CHAT_ID_INSTANT : TELEGRAM_CHAT_ID_BOOKING;
+  const msgIdNum = parseInt(String(messageId || '').trim(), 10);
 
-  if (!messageId || !TELEGRAM_BOT_TOKEN || !chatId) return false;
+  if (!Number.isFinite(msgIdNum) || msgIdNum <= 0 || !TELEGRAM_BOT_TOKEN || !chatId) return false;
 
   const url = 'https://api.telegram.org/bot' + TELEGRAM_BOT_TOKEN + '/deleteMessage';
   try {
@@ -693,35 +984,27 @@ async function deleteTelegramMessage(messageId, channelType = 'booking') {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         chat_id: chatId,
-        message_id: parseInt(messageId, 10)
+        message_id: msgIdNum
       })
     });
     const data = await res.json();
-    if (data.ok) {
-      console.log('✅ Telegram 舊訊息已刪除 (' + channelType + ')：', messageId);
-      return true;
-    }
-    console.error('❌ Telegram 刪除失敗：', data.description);
-    return false;
-  } catch (e) {
-    console.error('❌ Telegram 刪除拋錯：', e.message);
+    return Boolean(data.ok || /message to delete not found|message can't be deleted/i.test(String(data.description || '')));
+  } catch {
     return false;
   }
 }
 
 async function updateTelegramNotification(existing, data, changedFields, channelType) {
-  console.log('Telegram：發新訊息 + 刪舊訊息 (' + channelType + ')');
   const oldMessageId = existing.telegramMessageId;
 
   const message = buildDiscordMessage(data, existing.bookingId, true, changedFields || null, 'telegram');
   const result = await sendTelegramNotification(message, channelType);
 
   if (!result.success) {
-    console.error('Telegram 新訊息發送失敗，保留舊訊息唔刪');
     return;
   }
 
-  if (oldMessageId) {
+  if (oldMessageId && String(oldMessageId) !== String(result.messageId)) {
     await deleteTelegramMessage(oldMessageId, channelType);
   }
 
@@ -730,21 +1013,64 @@ async function updateTelegramNotification(existing, data, changedFields, channel
 
 async function findExistingBooking(bookingId) {
   const calendar = getCalendarClient();
+  const cleanId = String(bookingId || '').trim().replace(/^#/, '');
+  if (!cleanId) return null;
+
   const res = await calendar.events.list({
     calendarId: process.env.GOOGLE_CALENDAR_ID,
-    privateExtendedProperty: ['bookingId=' + bookingId],
-    maxResults: 1
+    privateExtendedProperty: ['bookingId=' + cleanId],
+    singleEvents: true,
+    maxResults: 5
   });
-  const items = res.data.items || [];
+  let items = res.data.items || [];
+  if (items.length === 0) {
+    const fallback = await calendar.events.list({
+      calendarId: process.env.GOOGLE_CALENDAR_ID,
+      q: cleanId,
+      singleEvents: true,
+      maxResults: 10
+    });
+    items = (fallback.data.items || []).filter(function(ev) {
+      const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
+      return String(priv.bookingId || '').trim() === cleanId;
+    });
+  }
   if (items.length === 0) return null;
   const ev = items[0];
   const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
   return {
     eventId: ev.id,
-    bookingId: bookingId,
+    bookingId: cleanId,
     discordMessageId: priv.discordMessageId || null,
     telegramMessageId: priv.telegramMessageId || null
   };
+}
+
+async function getInstantOrderMessageIds(bookingId) {
+  if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY || !bookingId) {
+    return { discordMessageId: null, telegramMessageId: null };
+  }
+  const cleanId = String(bookingId).trim().replace(/^#/, '');
+  const cleanUrl = SUPABASE_URL.replace(/\/+$/, '');
+  try {
+    const res = await fetch(
+      `${cleanUrl}/rest/v1/instant_orders?booking_id=eq.${encodeURIComponent(cleanId)}&select=discord_message_id,telegram_message_id&limit=1`,
+      {
+        headers: {
+          apikey: SUPABASE_SERVICE_ROLE_KEY,
+          Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`
+        }
+      }
+    );
+    const rows = res.ok ? await res.json().catch(() => []) : [];
+    const row = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+    return {
+      discordMessageId: row && row.discord_message_id ? String(row.discord_message_id) : null,
+      telegramMessageId: row && row.telegram_message_id ? String(row.telegram_message_id) : null
+    };
+  } catch {
+    return { discordMessageId: null, telegramMessageId: null };
+  }
 }
 
 function buildCalendarEvent(data, bookingId, discordMessageId) {
@@ -752,14 +1078,16 @@ function buildCalendarEvent(data, bookingId, discordMessageId) {
   const endTime = new Date(startTime);
   endTime.setMinutes(endTime.getMinutes() + 60);
 
-  const bookingSourceMark = data.isInternalBooking === true
-    ? '\n\n[網站預約] 👤 工作人員落單'
+  const isStaffOrder = Boolean(data.isStaffOrder || data.isInternalBooking);
+  const staffLabel = isStaffOrder && data.staffName ? `（${data.staffName}）` : '';
+  const bookingSourceMark = isStaffOrder
+    ? `\n\n[網站預約] 👤 工作人員落單${staffLabel}`
     : '\n\n[網站預約]';
 
   let description = data.fullMessage || data.customerMessage
     || ('📞 電話：' + data.phone + '\n📍 ' + data.pickup + ' → ' + data.dropoff);
 
-  description = description
+  description = dedupeRouteTunnelSuffixes(description)
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/\[([^\]]+)\]\(tel:[^)]+\)/g, '$1')
     .replace(/\[WhatsApp\]\(<([^>]+)>\)/g, 'WhatsApp：$1')
@@ -770,9 +1098,9 @@ function buildCalendarEvent(data, bookingId, discordMessageId) {
   const cleanPhone = String(data.phone || '').replace(/\D/g, '');
   const stopoversStr = Array.isArray(data.stopoverTexts)
     ? data.stopoverTexts.map(function(s) {
-        return String(s).replace(/中途站\d+:\s*/, '');
+        return stripTunnelSuffix(String(s).replace(/中途站\d+:\s*/, ''));
       }).join('、')
-    : (typeof data.stopover === 'string' && data.stopover.trim() ? data.stopover.trim() : '');
+    : (typeof data.stopover === 'string' && data.stopover.trim() ? stripTunnelSuffix(data.stopover.trim()) : '');
 
   if (stopoversStr && description.indexOf('🛑有中途站') < 0) {
     description = '🛑有中途站\n' + description;
@@ -780,11 +1108,14 @@ function buildCalendarEvent(data, bookingId, discordMessageId) {
 
   description = insertBookingIdAfterFare(description, bookingId);
 
+  const cleanPickup = stripTunnelSuffix(data.pickup || '');
+  const cleanDropoff = stripTunnelSuffix(data.dropoff || '');
+
   const privateProps = {
     bookingId: bookingId,
     phone: cleanPhone,
-    pickup: data.pickup || '',
-    dropoff: data.dropoff || '',
+    pickup: cleanPickup,
+    dropoff: cleanDropoff,
     stopovers: stopoversStr,
     date: data.date || '',
     time: data.time || '',
@@ -805,12 +1136,14 @@ function buildCalendarEvent(data, bookingId, discordMessageId) {
     surcharge: String(data.surcharge || 0),
     selectedFareMode: String(data.selectedFareMode || 'normal'),
     selectedCarName: String(data.selectedCarName || ''),
-    orderType: data.orderType || 'booking'
+    orderType: data.orderType || 'booking',
+    isStaffOrder: isStaffOrder ? 'true' : 'false',
+    staffName: isStaffOrder ? String(data.staffName || '') : ''
   };
-  if (discordMessageId) privateProps.discordMessageId = discordMessageId;
+  if (discordMessageId) privateProps.discordMessageId = String(discordMessageId);
 
   return {
-    summary: '🚕 ' + data.pickup + ' → ' + data.dropoff + ' - ' + (data.carType || '的士預約'),
+    summary: '🚕 ' + cleanPickup + ' → ' + cleanDropoff + ' - ' + (data.carType || '的士預約'),
     description: description + bookingSourceMark,
     start: { dateTime: startTime.toISOString(), timeZone: 'Asia/Hong_Kong' },
     end: { dateTime: endTime.toISOString(), timeZone: 'Asia/Hong_Kong' },
@@ -828,7 +1161,6 @@ async function addToGoogleCalendar(data, bookingId, discordMessageId) {
     resource: resource,
     sendUpdates: 'none'
   });
-  console.log('成功加入日曆：', result.data.htmlLink);
   return result.data;
 }
 
@@ -839,7 +1171,7 @@ async function updateGoogleCalendar(existing, data) {
   if (existing.telegramMessageId) {
     if (!resource.extendedProperties) resource.extendedProperties = {};
     if (!resource.extendedProperties.private) resource.extendedProperties.private = {};
-    resource.extendedProperties.private.telegramMessageId = existing.telegramMessageId;
+    resource.extendedProperties.private.telegramMessageId = String(existing.telegramMessageId);
   }
 
   const result = await calendar.events.patch({
@@ -848,7 +1180,6 @@ async function updateGoogleCalendar(existing, data) {
     resource: resource,
     sendUpdates: 'none'
   });
-  console.log('日曆已更新：', result.data.htmlLink);
   return result.data;
 }
 
@@ -863,10 +1194,10 @@ async function patchCalendarMessageIds(eventId, discordMessageId, telegramMessag
     const merged = Object.assign({}, existing);
 
     if (discordMessageId !== null && discordMessageId !== undefined) {
-      merged.discordMessageId = discordMessageId;
+      merged.discordMessageId = String(discordMessageId);
     }
     if (telegramMessageId !== null && telegramMessageId !== undefined) {
-      merged.telegramMessageId = telegramMessageId;
+      merged.telegramMessageId = String(telegramMessageId);
     }
 
     await calendar.events.patch({
@@ -874,26 +1205,32 @@ async function patchCalendarMessageIds(eventId, discordMessageId, telegramMessag
       eventId: eventId,
       resource: { extendedProperties: { private: merged } }
     });
-    console.log('已回寫 message IDs');
   } catch (e) {
     console.error('回寫 message IDs 失敗：', e);
   }
 }
 
 function buildDiscordMessage(data, bookingId, isUpdate, changedFields, platform = 'discord') {
-  let body = data.fullMessage || data.description || '收到新訂單';
+  let body = dedupeRouteTunnelSuffixes(data.fullMessage || data.description || '收到新訂單');
 
   let stopoversStr = '';
   if (Array.isArray(data.stopoverTexts)) {
     stopoversStr = data.stopoverTexts.map(function(s) {
-      return String(s).replace(/中途站\d+:\s*/, '');
+      return stripTunnelSuffix(String(s).replace(/中途站\d+:\s*/, ''));
     }).join('、');
   } else if (typeof data.stopover === 'string' && data.stopover.trim()) {
-    stopoversStr = data.stopover.trim();
+    stopoversStr = stripTunnelSuffix(data.stopover.trim());
   }
 
   if (stopoversStr && body.indexOf('🛑有中途站') < 0) {
     body = '🛑有中途站\n' + body;
+  }
+
+  const isInstantOrder = (body.indexOf('⚡ 即時訂單 ⚡') >= 0) || (data.orderType === 'instant');
+  const isStaffOrder = Boolean(data.isStaffOrder || data.isInternalBooking);
+
+  if (isStaffOrder && data.staffName && body.indexOf('工作人員落單') < 0) {
+    body += '\n👤 工作人員落單：' + data.staffName;
   }
 
   if (isUpdate) {
@@ -905,7 +1242,7 @@ function buildDiscordMessage(data, bookingId, isUpdate, changedFields, platform 
     });
     let header = '🔄 **【訂單已修改】** _(' + now + ')_\n';
 
-    const diffText = buildChangedFieldsText(changedFields);
+    const diffText = buildChangedFieldsText(changedFields, isInstantOrder);
     if (diffText) {
       header += '\n**修改內容：**\n' + diffText + '\n\n';
     } else {
@@ -919,8 +1256,6 @@ function buildDiscordMessage(data, bookingId, isUpdate, changedFields, platform 
   body = insertBookingIdAfterFare(body, bookingId);
   body = formatPhoneLinksForPlatform(body, platform);
 
-  const isInstantOrder = (body.indexOf('⚡ 即時訂單 ⚡') >= 0) || (data.orderType === 'instant');
-
   if (!isInstantOrder && bookingId && body.indexOf('查看/修改訂單') < 0) {
     body = body.replace(
       new RegExp('🆔\\s*`' + bookingId + '`', 'g'),
@@ -928,7 +1263,7 @@ function buildDiscordMessage(data, bookingId, isUpdate, changedFields, platform 
     );
   }
 
-  return body;
+  return dedupeRouteTunnelSuffixes(body);
 }
 
 async function fetchWithRetry(url, options, maxRetries) {
@@ -942,14 +1277,12 @@ async function fetchWithRetry(url, options, maxRetries) {
 
       if (res.status === 429) {
         const waitMs = (attempt + 1) * 3000;
-        console.warn('[Retry] 429 Rate Limit，等 ' + waitMs + 'ms 後重試');
         await new Promise(function(r) { setTimeout(r, waitMs); });
         lastResponse = res;
         continue;
       }
       if (res.status >= 500) {
         const waitMs = (attempt + 1) * 2000;
-        console.warn('[Retry] ' + res.status + ' Server Error，等 ' + waitMs + 'ms 後重試');
         await new Promise(function(r) { setTimeout(r, waitMs); });
         lastResponse = res;
         continue;
@@ -958,7 +1291,6 @@ async function fetchWithRetry(url, options, maxRetries) {
     } catch (e) {
       if (attempt < maxRetries - 1) {
         const waitMs = (attempt + 1) * 2000;
-        console.warn('[Retry] 網絡錯誤：' + e.message);
         await new Promise(function(r) { setTimeout(r, waitMs); });
         continue;
       }
@@ -972,7 +1304,6 @@ async function sendDiscordNotification(data, bookingId, waitForId, isUpdate, cha
   const webhookUrl = channelType === 'instant' ? DISCORD_WEBHOOK_INSTANT : DISCORD_WEBHOOK_BOOKING;
 
   if (!webhookUrl) {
-    console.log('Discord 未設定 (' + channelType + ')，跳過通知');
     return null;
   }
 
@@ -992,71 +1323,50 @@ async function sendDiscordNotification(data, bookingId, waitForId, isUpdate, cha
       }, 3);
       if (res && res.ok) {
         const json = await res.json();
-        console.log('Discord 已發送 (' + channelType + ')，含 messageId：', json.id);
-        return json.id;
+        return json.id ? String(json.id) : null;
       }
-      const errText = res ? await res.text().catch(function() { return ''; }) : '';
-      console.warn('[Discord] wait=true 失敗 (' + channelType + ')。狀態:', res ? res.status : '無回應', errText);
-    } catch (e) {
-      console.warn('[Discord] wait=true 拋錯 (' + channelType + ')：', e.message);
-    }
+    } catch {}
   }
 
   try {
-    const res = await fetchWithRetry(webhookUrl, {
+    await fetchWithRetry(webhookUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: reqBody
     }, 3);
-    if (res && res.ok) {
-      console.log('Discord 通知已發送 (' + channelType + ')，無 messageId');
-    } else {
-      const errText = res ? await res.text().catch(function() { return ''; }) : '';
-      console.error('[Discord] 普通 POST 失敗 (' + channelType + ')。狀態:', res ? res.status : '無回應', errText);
-    }
     return null;
-  } catch (error) {
-    console.error('[Discord] 普通 POST 拋錯 (' + channelType + ')：', error);
+  } catch {
     return null;
   }
 }
 
 async function deleteDiscordMessage(messageId, channelType = 'booking') {
-  if (!messageId) return false;
+  const cleanMsgId = String(messageId || '').trim();
+  if (!cleanMsgId) return false;
   const webhookUrl = channelType === 'instant' ? DISCORD_WEBHOOK_INSTANT : DISCORD_WEBHOOK_BOOKING;
 
   if (!webhookUrl) return false;
 
   const wh = parseDiscordWebhook(webhookUrl);
-  if (!wh) {
-    console.error('無法解析 Discord webhook URL (' + channelType + ')');
-    return false;
-  }
+  if (!wh) return false;
 
-  const deleteUrl = 'https://discord.com/api/webhooks/' + wh.id + '/' + wh.token + '/messages/' + messageId;
+  const deleteUrl = 'https://discord.com/api/webhooks/' + wh.id + '/' + wh.token + '/messages/' + encodeURIComponent(cleanMsgId);
   try {
     const res = await fetchWithRetry(deleteUrl, { method: 'DELETE' }, 2);
-    if (res && (res.ok || res.status === 404)) {
-      console.log('Discord 舊訊息已刪除 (' + channelType + ')：', messageId);
-      return true;
-    }
-    return false;
-  } catch (e) {
-    console.error('[Discord] 刪除拋錯：', e);
+    return Boolean(res && (res.ok || res.status === 404));
+  } catch {
     return false;
   }
 }
 
 async function updateDiscordNotification(existing, data, changedFields, channelType) {
-  console.log('Discord：發新訊息 + 刪舊訊息 (' + channelType + ')');
   const oldMessageId = existing.discordMessageId;
   const newMessageId = await sendDiscordNotification(data, existing.bookingId, true, true, changedFields, channelType);
 
   if (!newMessageId) {
-    console.error('Discord 新訊息發送失敗，保留舊訊息唔刪');
     return;
   }
-  if (oldMessageId) {
+  if (oldMessageId && String(oldMessageId) !== String(newMessageId)) {
     await deleteDiscordMessage(oldMessageId, channelType);
   }
   await patchCalendarMessageIds(existing.eventId, newMessageId, null);
