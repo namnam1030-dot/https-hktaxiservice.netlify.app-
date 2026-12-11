@@ -2256,8 +2256,8 @@ function buildOrderHeaderMetaHtml(record, fallbackCode = '') {
   const idHtml = `<span class="order-id">#${escapeDriverHtml(codeText || '訂單')}</span>`;
 
   let subParts = [];
-  if (isAdmin && staffName) {
-    subParts.push(`由 ${escapeDriverHtml(staffName)} 落單`);
+  if (isAdmin) {
+    subParts.push(staffName ? `由 ${escapeDriverHtml(staffName)} 落單` : '網站自助落單');
     if (placedTimeStr) {
       subParts.push(escapeDriverHtml(placedTimeStr));
     }
