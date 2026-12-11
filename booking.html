@@ -495,9 +495,9 @@
             <div class="text-brand-yellow text-3xl mb-2"><i class="fa-solid fa-user-shield"></i></div>
             <h3 class="text-lg font-extrabold text-white mb-1">內部專用代落單</h3>
             <p class="text-xs text-gray-300 mb-3 leading-relaxed">
-                請輸入 8 位數字密碼（輸入後核對接單系統 4 位數密碼，輸入錯 3 次將停用）：
+                請輸入接單系統 4 位數工作人員密碼（輸入錯 3 次將鎖定 15 分鐘）：
             </p>
-            <input type="password" id="internal-pin-input" inputmode="numeric" maxlength="8" placeholder="請輸入 8 位數字密碼"
+            <input type="password" id="internal-pin-input" inputmode="numeric" maxlength="4" placeholder="請輸入 4 位數字密碼"
                 onkeydown="if(event.key==='Enter'){event.preventDefault();verifyInternalPinAndSubmit();}"
                 class="w-full bg-brand-dark border border-gray-700 rounded-xl py-2.5 px-3 text-white text-center tracking-widest text-base focus:outline-none focus:border-brand-yellow mb-2">
             <p id="internal-pin-status" class="text-xs text-red-400 min-h-[1.5rem] mb-3"></p>
@@ -590,7 +590,7 @@
 var INTERNAL_PIN_MAX_ATTEMPTS = 3;
 var INTERNAL_PIN_FAIL_KEY = 'taxiInternalPinFailCount';
 var INTERNAL_PIN_LOCK_KEY = 'taxiInternalPinLocked';
-var staffOrderSession = null; // { staffName: '...', staffToken: '...' }
+var staffOrderSession = null; // { isStaffOrder: true, staffPin: '1234' }
 var pendingInternalAutoSubmit = false;
 
 function getInternalFailCount() {
@@ -609,7 +609,7 @@ function isInternalPinLocked() {
     } catch(e) { return false; }
 }
 
-function lockInternalPin() {
+function lockInternalPin(customMsg) {
     try { sessionStorage.setItem(INTERNAL_PIN_LOCK_KEY, '1'); } catch(e) {}
     var inputEl = document.getElementById('internal-pin-input');
     var btnEl = document.getElementById('internal-pin-submit-btn');
@@ -618,11 +618,11 @@ function lockInternalPin() {
     if (btnEl) btnEl.disabled = true;
     if (statusEl) {
         statusEl.className = 'text-xs text-red-400 font-bold min-h-[1.5rem] mb-3';
-        statusEl.textContent = '已連續輸入錯誤 3 次，內部專用密碼已停用。';
+        statusEl.textContent = customMsg || '連續輸錯 3 次工作人員密碼，已暫停驗證 15 分鐘。';
     }
 }
 
-function openInternalPinModal() {
+function openInternalPinModal(presetErrorMsg) {
     var modal = document.getElementById('internal-pin-modal');
     var inputEl = document.getElementById('internal-pin-input');
     var btnEl = document.getElementById('internal-pin-submit-btn');
@@ -633,7 +633,7 @@ function openInternalPinModal() {
     document.body.style.overflow = 'hidden';
 
     if (isInternalPinLocked()) {
-        lockInternalPin();
+        lockInternalPin(presetErrorMsg);
         return;
     }
 
@@ -644,9 +644,14 @@ function openInternalPinModal() {
     }
     if (btnEl) btnEl.disabled = false;
     if (statusEl) {
-        statusEl.className = 'text-xs text-gray-400 min-h-[1.5rem] mb-3';
-        var left = Math.max(0, INTERNAL_PIN_MAX_ATTEMPTS - getInternalFailCount());
-        statusEl.textContent = '剩餘嘗試次數：' + left + ' 次';
+        if (presetErrorMsg) {
+            statusEl.className = 'text-xs text-red-400 min-h-[1.5rem] mb-3';
+            statusEl.textContent = presetErrorMsg;
+        } else {
+            statusEl.className = 'text-xs text-gray-400 min-h-[1.5rem] mb-3';
+            var left = Math.max(0, INTERNAL_PIN_MAX_ATTEMPTS - getInternalFailCount());
+            statusEl.textContent = '剩餘嘗試次數：' + left + ' 次';
+        }
     }
 }
 
@@ -664,81 +669,31 @@ function verifyInternalPinAndSubmit() {
     }
 
     var inputEl = document.getElementById('internal-pin-input');
-    var btnEl = document.getElementById('internal-pin-submit-btn');
     var statusEl = document.getElementById('internal-pin-status');
     var rawVal = inputEl ? String(inputEl.value || '').trim() : '';
     var digitsOnly = rawVal.replace(/\D/g, '');
 
-    if (!/^\d{8}$/.test(digitsOnly) && !/^\d{4}$/.test(digitsOnly)) {
+    if (!/^\d{4}$/.test(digitsOnly)) {
         if (statusEl) {
             statusEl.className = 'text-xs text-red-400 min-h-[1.5rem] mb-3';
-            statusEl.textContent = '請輸入 8 位數字密碼（或 4 位接單密碼）。';
+            statusEl.textContent = '請輸入接單系統 4 位數字密碼。';
         }
         return;
     }
 
-    // 實際核對接單系統 4 位數密碼（若輸入 8 位則以 4 位接單碼比對）
-    var pinToVerify = digitsOnly.length >= 4 ? digitsOnly.slice(-4) : digitsOnly;
-
-    if (btnEl) btnEl.disabled = true;
-    if (statusEl) {
-        statusEl.className = 'text-xs text-brand-yellow min-h-[1.5rem] mb-3';
-        statusEl.textContent = '正在驗證管理員密碼...';
-    }
-
-    fetch('/.netlify/functions/verify-staff-pin', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pin: pinToVerify, enteredRaw: digitsOnly })
-    })
-    .then(function(r) {
-        return r.text().then(function(text) {
-            try { return JSON.parse(text); } catch(e) { throw new Error('INVALID_RESPONSE'); }
-        });
-    })
-    .then(function(res) {
-        if (res && res.success) {
-            setInternalFailCount(0);
-            staffOrderSession = {
-                staffName: String(res.staffName || '管理員').trim(),
-                staffToken: String(res.staffToken || '').trim(),
-                pin: pinToVerify
-            };
-            closeInternalPinModal();
-            pendingInternalAutoSubmit = true;
-            submitBooking();
-        } else {
-            var nextFail = getInternalFailCount() + 1;
-            setInternalFailCount(nextFail);
-            if (nextFail >= INTERNAL_PIN_MAX_ATTEMPTS) {
-                lockInternalPin();
-            } else {
-                if (btnEl) btnEl.disabled = false;
-                if (inputEl) { inputEl.value = ''; inputEl.focus(); }
-                if (statusEl) {
-                    statusEl.className = 'text-xs text-red-400 min-h-[1.5rem] mb-3';
-                    statusEl.textContent = (res && res.error ? res.error : '密碼錯誤') + '（剩餘 ' + (INTERNAL_PIN_MAX_ATTEMPTS - nextFail) + ' 次）';
-                }
-            }
-        }
-    })
-    .catch(function() {
-        if (btnEl) btnEl.disabled = false;
-        if (statusEl) {
-            statusEl.className = 'text-xs text-red-400 min-h-[1.5rem] mb-3';
-            statusEl.textContent = '驗證服務暫時無法連線，請稍後再試。';
-        }
-    });
+    // 做法 A：由 booking-v6.js 後端直接核對 4 位數密碼並送出訂單
+    staffOrderSession = {
+        isStaffOrder: true,
+        staffPin: digitsOnly
+    };
+    closeInternalPinModal();
+    pendingInternalAutoSubmit = true;
+    submitBooking();
 }
 
 function appendStaffMarkToMessages(customerMessage, fullMessage) {
-    if (!staffOrderSession || !staffOrderSession.staffName) {
-        return { customerMessage: customerMessage, fullMessage: fullMessage };
-    }
-    var markText = '🧑‍💼 內部代落單：' + staffOrderSession.staffName;
-    var updatedCustomer = customerMessage ? (customerMessage + '\n' + markText) : markText;
-    var updatedFull = fullMessage ? (fullMessage + '\n' + markText) : markText;
-    return { customerMessage: updatedCustomer, fullMessage: updatedFull };
+    // 做法 A：實際工作人員名稱由 booking-v6.js 核對 PIN 後自動寫入，避免前端重複加入未解析名稱
+    return { customerMessage: customerMessage, fullMessage: fullMessage };
 }
 
 function normalizePhone(input) {
@@ -1910,9 +1865,9 @@ function submitBookingAfterUpgrade() {
         currentBaseFare: currentBaseFare, currentTunnelFee: currentTunnelFee,
         selectedFareMode: selectedFareMode, selectedCarName: selectedCarName,
         convertedFromInstantId: convertingFromInstantId || undefined,
-        isStaffOrder: !!staffOrderSession,
-        staffName: staffOrderSession ? staffOrderSession.staffName : undefined,
-        staffToken: staffOrderSession ? staffOrderSession.staffToken : undefined
+        isStaffOrder: !!(staffOrderSession && staffOrderSession.isStaffOrder),
+        isInternalBooking: !!(staffOrderSession && staffOrderSession.isStaffOrder),
+        staffPin: staffOrderSession ? staffOrderSession.staffPin : undefined
     };
 
     var submitBtn = document.getElementById('booking-submit-btn');
@@ -1922,7 +1877,7 @@ function submitBookingAfterUpgrade() {
     }
     sessionStorage.setItem('taxiSubmitting', '1');
 
-    fetch('/.netlify/functions/booking', {
+    fetch('/.netlify/functions/booking-v6', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(bookingData)
@@ -1955,6 +1910,10 @@ function submitBookingAfterUpgrade() {
                     }));
                 } catch(e) {}
                 sessionStorage.removeItem('taxiSubmitting');
+                if (staffOrderSession && staffOrderSession.isStaffOrder) {
+                    setInternalFailCount(0);
+                    try { sessionStorage.removeItem(INTERNAL_PIN_LOCK_KEY); } catch(e) {}
+                }
                 staffOrderSession = null;
                 pendingInternalAutoSubmit = false;
                 if (submitBtn) {
@@ -2017,12 +1976,28 @@ function submitBookingAfterUpgrade() {
             }
         } else {
             sessionStorage.removeItem('taxiSubmitting');
+            var wasStaffAttempt = !!(staffOrderSession && staffOrderSession.isStaffOrder);
+            staffOrderSession = null;
             pendingInternalAutoSubmit = false;
             if (submitBtn) {
                 submitBtn.disabled = false;
                 submitBtn.innerHTML = '<i class="fa-solid fa-calendar-check text-lg"></i> ' + translations[currentLang].btn_confirm_booking;
             }
-            showAppAlert(currentLang === 'en' ? 'Booking failed. Please try again.' : '預約送出失敗，請重試。');
+            if (wasStaffAttempt && res && res.error) {
+                if (res.locked) {
+                    setInternalFailCount(INTERNAL_PIN_MAX_ATTEMPTS);
+                    openInternalPinModal(res.error);
+                } else {
+                    if (typeof res.remainingAttempts === 'number') {
+                        setInternalFailCount(Math.max(0, INTERNAL_PIN_MAX_ATTEMPTS - res.remainingAttempts));
+                    } else {
+                        setInternalFailCount(getInternalFailCount() + 1);
+                    }
+                    openInternalPinModal(res.error);
+                }
+            } else {
+                showAppAlert((res && res.error) ? res.error : (currentLang === 'en' ? 'Booking failed. Please try again.' : '預約送出失敗，請重試。'));
+            }
         }
     })
     .catch(function(error) {
