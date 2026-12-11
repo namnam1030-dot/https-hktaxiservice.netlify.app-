@@ -65,6 +65,21 @@ function extractFourDigitPin(record) {
   return '';
 }
 
+function isAdminProfile(record) {
+  if (!record || typeof record !== 'object') return false;
+  if (record.is_admin === true || record.isAdmin === true) return true;
+  const roleVal = String(record.role || record.user_role || '').trim().toLowerCase();
+  return ['admin', 'super_admin', 'superadmin', '管理員', '管理'].includes(roleVal);
+}
+
+function requiresAdminRole(bookingData, forceAdmin = false) {
+  if (forceAdmin) return true;
+  if (!bookingData || typeof bookingData !== 'object') return false;
+  if (bookingData.requireAdmin === true || bookingData.isInternalBooking === true) return true;
+  const reqRole = String(bookingData.requiredRole || '').trim().toLowerCase();
+  return reqRole === 'admin' || reqRole === '管理員';
+}
+
 async function sbRest(path, options = {}) {
   if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) return null;
   const cleanUrl = SUPABASE_URL.replace(/\/+$/, '');
@@ -153,14 +168,16 @@ async function clearStaffRateLimit(rateKey) {
   } catch {}
 }
 
-async function verifyStaffOrderCredentials(event, bookingData) {
+async function verifyStaffOrderCredentials(event, bookingData, options = {}) {
+  const adminRequired = requiresAdminRole(bookingData, Boolean(options.forceAdmin));
   const wantsStaff =
+    adminRequired ||
     bookingData.isStaffOrder === true ||
     bookingData.isInternalBooking === true ||
     Boolean(String(bookingData.staffPin || bookingData.pin || '').trim());
 
   if (!wantsStaff) {
-    return { ok: true, isStaffOrder: false, staffName: '' };
+    return { ok: true, isStaffOrder: false, isAdmin: false, role: '', staffName: '' };
   }
 
   const clientIp = getClientIp(event);
@@ -172,7 +189,7 @@ async function verifyStaffOrderCredentials(event, bookingData) {
       status: 429,
       locked: true,
       retryAfterSec: Math.max(1, Math.ceil(lockState.remainingMs / 1000)),
-      error: `工作人員密碼錯誤次數過多，已鎖定，請於 ${formatRemainingLockText(lockState.remainingMs)} 後再試`
+      error: `密碼錯誤次數過多，已鎖定，請於 ${formatRemainingLockText(lockState.remainingMs)} 後再試`
     };
   }
 
@@ -181,7 +198,7 @@ async function verifyStaffOrderCredentials(event, bookingData) {
     return {
       ok: false,
       status: 400,
-      error: '工作人員落單請輸入 4 位數字密碼'
+      error: adminRequired ? '內部專用落單請輸入 4 位數字管理員密碼' : '工作人員落單請輸入 4 位數字密碼'
     };
   }
 
@@ -189,7 +206,9 @@ async function verifyStaffOrderCredentials(event, bookingData) {
     return {
       ok: true,
       isStaffOrder: true,
-      staffName: String(bookingData.staffName || '工作人員').trim() || '工作人員'
+      isAdmin: adminRequired,
+      role: adminRequired ? 'admin' : 'staff',
+      staffName: String(bookingData.staffName || (adminRequired ? '管理員' : '工作人員')).trim() || '管理員'
     };
   }
 
@@ -198,38 +217,45 @@ async function verifyStaffOrderCredentials(event, bookingData) {
   const matched = list.find((p) => {
     if (!p || p.is_active === false) return false;
     if (p.role === 'driver' && p.is_approved === false) return false;
-    return extractFourDigitPin(p) === inputPin;
+    if (extractFourDigitPin(p) !== inputPin) return false;
+    if (adminRequired && !isAdminProfile(p)) return false;
+    return true;
   });
 
   if (!matched) {
     const failState = await recordStaffRateLimitFailure(rateKey);
+    const errLabel = adminRequired ? '管理員密碼錯誤或權限不足' : '工作人員密碼錯誤';
     if (failState.locked) {
       return {
         ok: false,
         status: 429,
         locked: true,
         retryAfterSec: Math.ceil(STAFF_PIN_LOCK_MS / 1000),
-        error: '連續輸錯 3 次工作人員密碼，已暫停驗證 15 分鐘'
+        error: `連續輸錯 3 次${adminRequired ? '管理員' : '工作人員'}密碼，已暫停驗證 15 分鐘`
       };
     }
     return {
       ok: false,
       status: 401,
       remainingAttempts: failState.remainingAttempts,
-      error: `工作人員密碼錯誤（還剩 ${failState.remainingAttempts} 次機會）`
+      error: `${errLabel}（還剩 ${failState.remainingAttempts} 次機會）`
     };
   }
 
   await clearStaffRateLimit(rateKey);
+  const matchedIsAdmin = isAdminProfile(matched);
+  const resolvedRole = matchedIsAdmin ? 'admin' : String(matched.role || 'staff').trim();
   const resolvedStaffName =
     matched.display_name ||
     matched.login_code ||
     String(bookingData.staffName || '').trim() ||
-    '工作人員';
+    (matchedIsAdmin ? '管理員' : '工作人員');
 
   return {
     ok: true,
     isStaffOrder: true,
+    isAdmin: matchedIsAdmin,
+    role: resolvedRole,
     staffName: resolvedStaffName
   };
 }
@@ -711,12 +737,18 @@ exports.handler = async (event) => {
   try {
     const bookingData = JSON.parse(event.body || '{}');
 
-    // 純粹核對工作人員 PIN：只驗證並回傳結果，不建單、不寫入資料庫、不發通知
+    // 純粹核對管理員 PIN：只驗證並回傳結果，不建單、不寫入資料庫、不發通知
     if (bookingData.action === 'verify-staff-pin') {
-      const pinCheck = await verifyStaffOrderCredentials(event, {
-        ...bookingData,
-        isStaffOrder: true
-      });
+      const pinCheck = await verifyStaffOrderCredentials(
+        event,
+        {
+          ...bookingData,
+          isStaffOrder: true,
+          requireAdmin: true,
+          requiredRole: 'admin'
+        },
+        { forceAdmin: true }
+      );
       if (!pinCheck.ok) {
         return err(pinCheck.status || 401, pinCheck.error, {
           locked: Boolean(pinCheck.locked),
@@ -728,11 +760,13 @@ exports.handler = async (event) => {
         success: true,
         verified: true,
         isStaffOrder: true,
+        isAdmin: true,
+        role: 'admin',
         staffName: pinCheck.staffName
       });
     }
 
-    // 後端再次核對工作人員 4 位數密碼，通過先寫入 isStaffOrder / staffName
+    // 後端再次核對工作人員／管理員 4 位數密碼，通過先寫入 isStaffOrder / staffName
     const staffCheck = await verifyStaffOrderCredentials(event, bookingData);
     if (!staffCheck.ok) {
       return err(staffCheck.status || 401, staffCheck.error, {
@@ -744,6 +778,8 @@ exports.handler = async (event) => {
 
     bookingData.isStaffOrder = staffCheck.isStaffOrder;
     bookingData.isInternalBooking = staffCheck.isStaffOrder;
+    bookingData.isAdmin = staffCheck.isAdmin;
+    bookingData.role = staffCheck.role;
     bookingData.staffName = staffCheck.staffName;
 
     const rawConvertedId =
@@ -778,6 +814,8 @@ exports.handler = async (event) => {
           bookingId: incomingBookingId,
           updated: true,
           isStaffOrder: bookingData.isStaffOrder,
+          isAdmin: bookingData.isAdmin,
+          role: bookingData.role,
           staffName: bookingData.staffName
         });
       }
@@ -835,6 +873,8 @@ exports.handler = async (event) => {
         bookingId: instantBookingId,
         updated: isEdit,
         isStaffOrder: bookingData.isStaffOrder,
+        isAdmin: bookingData.isAdmin,
+        role: bookingData.role,
         staffName: bookingData.staffName
       });
     }
@@ -890,6 +930,8 @@ exports.handler = async (event) => {
       bookingId: newBookingId,
       updated: isEdit || !!instantIdToCancel,
       isStaffOrder: bookingData.isStaffOrder,
+      isAdmin: bookingData.isAdmin,
+      role: bookingData.role,
       staffName: bookingData.staffName
     });
 
