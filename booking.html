@@ -587,6 +587,43 @@
     </div>
 
 <script>
+function formatRealError(err, meta) {
+    var parts = [];
+    if (meta && meta.url) parts.push('URL: ' + meta.url);
+    if (meta && meta.status) parts.push('Status: ' + meta.status);
+    if (err) {
+        if (err.name) parts.push('Type: ' + err.name);
+        if (err.message) parts.push('Msg: ' + err.message);
+        if (err.stack) {
+            var firstStack = String(err.stack).split('\n').slice(0, 3).join(' | ');
+            parts.push('Stack: ' + firstStack);
+        }
+    }
+    return parts.length ? parts.join('\n') : String(err || 'Unknown error');
+}
+
+function fetchJsonDebug(url, options) {
+    return fetch(url, options).then(function(res) {
+        return res.text().then(function(rawText) {
+            var parsed = null;
+            try {
+                parsed = rawText ? JSON.parse(rawText) : null;
+            } catch (parseErr) {
+                var e1 = new Error('Non-JSON: ' + rawText.slice(0, 180));
+                e1.status = res.status;
+                throw e1;
+            }
+            if (!res.ok) {
+                var serverMsg = (parsed && (parsed.error || parsed.message)) || rawText.slice(0, 180);
+                var e2 = new Error(serverMsg);
+                e2.status = res.status;
+                throw e2;
+            }
+            return parsed;
+        });
+    });
+}
+
 var INTERNAL_PIN_MAX_ATTEMPTS = 3;
 var INTERNAL_PIN_FAIL_KEY = 'taxiInternalPinFailCount';
 var INTERNAL_PIN_LOCK_KEY = 'taxiInternalPinLocked';
@@ -669,6 +706,7 @@ function verifyInternalPinAndSubmit() {
     }
 
     var inputEl = document.getElementById('internal-pin-input');
+    var btnEl = document.getElementById('internal-pin-submit-btn');
     var statusEl = document.getElementById('internal-pin-status');
     var rawVal = inputEl ? String(inputEl.value || '').trim() : '';
     var digitsOnly = rawVal.replace(/\D/g, '');
@@ -681,14 +719,65 @@ function verifyInternalPinAndSubmit() {
         return;
     }
 
-    // 做法 A：由 booking-v6.js 後端直接核對 4 位數密碼並送出訂單
-    staffOrderSession = {
-        isStaffOrder: true,
-        staffPin: digitsOnly
-    };
-    closeInternalPinModal();
-    pendingInternalAutoSubmit = true;
-    submitBooking();
+    if (btnEl) btnEl.disabled = true;
+    if (statusEl) {
+        statusEl.className = 'text-xs text-brand-yellow min-h-[1.5rem] mb-3';
+        statusEl.textContent = '正在驗證工作人員密碼...';
+    }
+
+    fetchJsonDebug('/.netlify/functions/booking-v6', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            action: 'verify-staff-pin',
+            isStaffOrder: true,
+            staffPin: digitsOnly
+        })
+    })
+    .then(function(res) {
+        if (res && res.success) {
+            setInternalFailCount(0);
+            try { sessionStorage.removeItem(INTERNAL_PIN_LOCK_KEY); } catch(e) {}
+            staffOrderSession = {
+                isStaffOrder: true,
+                staffPin: digitsOnly,
+                staffName: String(res.staffName || '工作人員').trim()
+            };
+            closeInternalPinModal();
+            pendingInternalAutoSubmit = true;
+            submitBooking();
+        } else {
+            if (res && res.locked) {
+                setInternalFailCount(INTERNAL_PIN_MAX_ATTEMPTS);
+                lockInternalPin(res.error);
+            } else {
+                if (res && typeof res.remainingAttempts === 'number') {
+                    setInternalFailCount(Math.max(0, INTERNAL_PIN_MAX_ATTEMPTS - res.remainingAttempts));
+                } else {
+                    setInternalFailCount(getInternalFailCount() + 1);
+                }
+                if (isInternalPinLocked()) {
+                    lockInternalPin(res && res.error ? res.error : undefined);
+                } else {
+                    if (btnEl) btnEl.disabled = false;
+                    if (inputEl) { inputEl.value = ''; inputEl.focus(); }
+                    if (statusEl) {
+                        statusEl.className = 'text-xs text-red-400 min-h-[1.5rem] mb-3';
+                        statusEl.textContent = (res && res.error) ? res.error : '工作人員密碼錯誤';
+                    }
+                }
+            }
+        }
+    })
+    .catch(function(err) {
+        if (btnEl) btnEl.disabled = false;
+        var detail = formatRealError(err, { url: '/.netlify/functions/booking-v6', status: err && err.status });
+        if (statusEl) {
+            statusEl.className = 'text-xs text-red-400 min-h-[1.5rem] mb-3 whitespace-pre-line text-left';
+            statusEl.textContent = detail;
+        }
+        showAppAlert('PIN 驗證除錯詳情：\n' + detail);
+    });
 }
 
 function appendStaffMarkToMessages(customerMessage, fullMessage) {
@@ -1619,15 +1708,10 @@ function submitInstantOrderUpdate(data, carDisplayText) {
         payload.staffToken = staffOrderSession.staffToken;
     }
 
-    fetch('/.netlify/functions/passenger-order', {
+    fetchJsonDebug('/.netlify/functions/passenger-order', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
-    })
-    .then(function(response) {
-        return response.text().then(function(text) {
-            try { return JSON.parse(text); } catch (e) { throw new Error('INVALID_RESPONSE'); }
-        });
     })
     .then(function(resData) {
         sessionStorage.removeItem('taxiSubmitting');
@@ -1695,7 +1779,7 @@ function submitInstantOrderUpdate(data, carDisplayText) {
             submitBtn.disabled = false;
             submitBtn.innerHTML = '<i class="fa-solid fa-calendar-check text-lg"></i> ' + (currentLang === 'en' ? 'Update Booking' : '更新預約');
         }
-        showAppAlert(currentLang === 'en' ? 'Network error. Please try again.' : '網絡錯誤，請重試。');
+        showAppAlert('即時單更新除錯詳情：\n' + formatRealError(err, { url: '/.netlify/functions/passenger-order', status: err && err.status }));
     });
 }
 
@@ -1877,15 +1961,10 @@ function submitBookingAfterUpgrade() {
     }
     sessionStorage.setItem('taxiSubmitting', '1');
 
-    fetch('/.netlify/functions/booking-v6', {
+    fetchJsonDebug('/.netlify/functions/booking-v6', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(bookingData)
-    })
-    .then(function(response) {
-        return response.text().then(function(text) {
-            try { return JSON.parse(text); } catch (e) { throw new Error('INVALID_RESPONSE'); }
-        });
     })
     .then(function(res) {
         if (res.success) {
@@ -2008,7 +2087,7 @@ function submitBookingAfterUpgrade() {
             submitBtn.disabled = false;
             submitBtn.innerHTML = '<i class="fa-solid fa-calendar-check text-lg"></i> ' + translations[currentLang].btn_confirm_booking;
         }
-        showAppAlert(currentLang === 'en' ? 'Network error. Please try again.' : '網絡錯誤，請重試。');
+        showAppAlert('送單除錯詳情：\n' + formatRealError(error, { url: '/.netlify/functions/booking-v6', status: error && error.status }));
     });
 }
 
