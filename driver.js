@@ -1348,19 +1348,110 @@ function matchesWeeklyOrderQuery(order, rawQuery) {
   return hay.includes(qLower);
 }
 
-/* ===== 「管理」彈窗 ===== */
-function openManageModal(bookingId) {
+/* ===== 「管理」彈窗（統一派單、改派、放出、完成、取消） ===== */
+let activeManageContext = {
+  bookingId: '',
+  kind: 'instant', // 'instant' | 'booking'
+  eventId: '',
+  isClaimed: false,
+  isCompleted: false
+};
+
+function renderManageModalChoices() {
+  const listEl = document.querySelector('#manage-modal-backdrop .manage-action-list');
+  if (!listEl) return;
+
+  const { bookingId, kind, eventId, isClaimed, isCompleted } = activeManageContext;
+  const safeId = escapeDriverHtml(bookingId || eventId);
+  const safeEventId = escapeDriverHtml(eventId);
+  const buttons = [];
+
+  if (!isCompleted && !isClaimed) {
+    buttons.push(`
+      <button type="button" class="manage-choice-btn reassign" onclick="manageTriggerAssign()">
+        <span><i class="fa-solid fa-paper-plane"></i> 派單</span>
+        <span>指派司機接單</span>
+      </button>
+    `);
+  }
+
+  if (!isCompleted && isClaimed) {
+    buttons.push(`
+      <button type="button" class="manage-choice-btn reassign" onclick="manageTriggerReassign()">
+        <span><i class="fa-solid fa-repeat"></i> 改派</span>
+        <span>改派其他司機</span>
+      </button>
+    `);
+    buttons.push(`
+      <button type="button" class="manage-choice-btn release" onclick="manageTriggerRelease()">
+        <span><i class="fa-solid fa-rotate-left"></i> 放出</span>
+        <span>退回待接單</span>
+      </button>
+    `);
+    if (kind === 'booking') {
+      buttons.push(`
+        <button type="button" class="manage-choice-btn complete" onclick="manageTriggerContacted()">
+          <span><i class="fa-solid fa-phone-volume"></i> 已聯絡</span>
+          <span>標記已聯絡客人</span>
+        </button>
+      `);
+    }
+  }
+
+  if (!isCompleted && kind === 'instant') {
+    buttons.push(`
+      <button type="button" class="manage-choice-btn complete" onclick="manageTriggerComplete()">
+        <span><i class="fa-solid fa-check"></i> 完成</span>
+        <span>標記已完成</span>
+      </button>
+    `);
+  }
+
+  if (!isCompleted && kind === 'instant') {
+    buttons.push(`
+      <button type="button" class="manage-choice-btn cancel" onclick="manageTriggerCancel()">
+        <span><i class="fa-solid fa-ban"></i> 取消</span>
+        <span>取消此訂單</span>
+      </button>
+    `);
+  }
+
+  if (buttons.length === 0) {
+    buttons.push(`
+      <div class="empty-state" style="padding:16px 8px;">此訂單目前沒有可執行的管理操作</div>
+    `);
+  }
+
+  listEl.innerHTML = buttons.join('');
+}
+
+function openManageModal(bookingId, kind = 'instant', eventId = '', isClaimed = false, isCompleted = false) {
   if (!isCurrentUserAdmin()) return;
-  activeManageBookingId = String(bookingId || '');
+  activeManageBookingId = String(bookingId || eventId || '');
+  activeManageContext = {
+    bookingId: String(bookingId || ''),
+    kind: kind === 'booking' ? 'booking' : 'instant',
+    eventId: String(eventId || ''),
+    isClaimed: Boolean(isClaimed),
+    isCompleted: Boolean(isCompleted)
+  };
   const backdrop = document.getElementById('manage-modal-backdrop');
   const idEl = document.getElementById('manage-target-order-id');
   if (!backdrop) return;
   if (idEl) idEl.textContent = activeManageBookingId ? `#${activeManageBookingId}` : '';
+  renderManageModalChoices();
   backdrop.classList.remove('hidden');
 }
 
 function closeManageModal() {
   activeManageBookingId = '';
+  activeManageContext = {
+    bookingId: '',
+    kind: 'instant',
+    eventId: '',
+    isClaimed: false,
+    isCompleted: false
+  };
   const backdrop = document.getElementById('manage-modal-backdrop');
   if (backdrop) backdrop.classList.add('hidden');
 }
@@ -1371,28 +1462,46 @@ function handleManageBackdropClick(event) {
   }
 }
 
-async function manageTriggerComplete() {
-  const id = activeManageBookingId;
+async function manageTriggerAssign() {
+  const ctx = Object.assign({}, activeManageContext);
   closeManageModal();
-  if (id) await completeOrder(id);
+  await openDispatchModal(ctx.bookingId, 'assign', ctx.kind, ctx.eventId);
+}
+
+async function manageTriggerComplete() {
+  const ctx = Object.assign({}, activeManageContext);
+  closeManageModal();
+  if (ctx.bookingId) await completeOrder(ctx.bookingId);
 }
 
 async function manageTriggerRelease() {
-  const id = activeManageBookingId;
+  const ctx = Object.assign({}, activeManageContext);
   closeManageModal();
-  if (id) await releaseOrder(id);
+  if (ctx.kind === 'booking') {
+    await adminUpdateBooking(ctx.bookingId, ctx.eventId, 'release');
+  } else if (ctx.bookingId) {
+    await releaseOrder(ctx.bookingId);
+  }
+}
+
+async function manageTriggerContacted() {
+  const ctx = Object.assign({}, activeManageContext);
+  closeManageModal();
+  if (ctx.kind === 'booking') {
+    await adminUpdateBooking(ctx.bookingId, ctx.eventId, 'contacted');
+  }
 }
 
 async function manageTriggerReassign() {
-  const id = activeManageBookingId;
+  const ctx = Object.assign({}, activeManageContext);
   closeManageModal();
-  if (id) await openDispatchModal(id, 'reassign', 'instant', '');
+  await openDispatchModal(ctx.bookingId, 'reassign', ctx.kind, ctx.eventId);
 }
 
 async function manageTriggerCancel() {
-  const id = activeManageBookingId;
+  const ctx = Object.assign({}, activeManageContext);
   closeManageModal();
-  if (id) await cancelOrder(id);
+  if (ctx.bookingId) await cancelOrder(ctx.bookingId);
 }
 
 /* ===== 派單 / 改派彈窗（支援即時單及預約單） ===== */
@@ -2130,6 +2239,86 @@ function formatOrderPlacedTime(order) {
   return direct;
 }
 
+function extractStaffCreatorName(record) {
+  if (!record || typeof record !== 'object') return '';
+
+  const roleStr = String(
+    record.createdByRole ?? record.created_by_role ??
+    record.creatorRole ?? record.creator_role ??
+    record.orderSource ?? record.order_source ??
+    record.source ?? ''
+  ).trim().toLowerCase();
+
+  const hasStaffFlag = Boolean(
+    record.createdByStaff === true ||
+    record.created_by_staff === true ||
+    record.isStaffOrder === true ||
+    record.is_staff_order === true ||
+    record.staffId || record.staff_id ||
+    /staff|dispatcher|admin|工作人員|落單員|內部/.test(roleStr)
+  );
+
+  const candidates = [
+    record.createdByName, record.created_by_name,
+    record.staffName, record.staff_name,
+    record.bookedByName, record.booked_by_name,
+    record.creatorName, record.creator_name,
+    record.operatorName, record.operator_name,
+    record.orderCreator, record.order_creator,
+    record.createdBy, record.created_by,
+    record.bookedBy, record.booked_by
+  ];
+
+  for (const val of candidates) {
+    if (!val) continue;
+    if (typeof val === 'string') {
+      const s = val.trim();
+      if (!s) continue;
+      if (/^(?:customer|passenger|guest|web|app|admin|system|null|undefined|客人|客戶|網上落單)$/i.test(s)) {
+        continue;
+      }
+      if (hasStaffFlag || record.staffName || record.staff_name || record.createdByStaff || record.created_by_staff || record.isStaffOrder || record.is_staff_order || record.bookedBy || record.booked_by) {
+        return s;
+      }
+    } else if (typeof val === 'object') {
+      const n = String(val.name || val.displayName || val.display_name || '').trim();
+      const r = String(val.role || val.type || '').trim().toLowerCase();
+      if (n && (hasStaffFlag || /staff|dispatcher|admin|工作人員|落單員/.test(r))) {
+        return n;
+      }
+    }
+  }
+
+  const rawText = [
+    record.customerMessage, record.customer_message,
+    record.summaryText, record.summary_text,
+    record.remarks, record.remark, record.note
+  ].filter(Boolean).join('\n');
+
+  const tagMatch = rawText.match(/(?:工作人員|落單人員|代客落單|由)[\s:：]*([^\s
+，,。；;／/()（）]{1,20})\s*落單/i);
+  if (tagMatch && tagMatch[1]) {
+    const candidate = tagMatch[1].trim();
+    if (!/^(?:客人|客戶|網上|系統)$/.test(candidate)) {
+      return candidate;
+    }
+  }
+
+  return '';
+}
+
+function buildOrderHeaderMetaHtml(record, placedTimeStr, isAdmin) {
+  const staffCreator = isAdmin ? extractStaffCreatorName(record) : '';
+  if (staffCreator) {
+    const timePart = placedTimeStr ? ` ${escapeDriverHtml(placedTimeStr)}` : '';
+    return `<span class="order-time-meta">· 由 ${escapeDriverHtml(staffCreator)} 落單${timePart}</span>`;
+  }
+  if (placedTimeStr) {
+    return `<span class="order-time-meta">· 落單 ${escapeDriverHtml(placedTimeStr)}</span>`;
+  }
+  return '';
+}
+
 function getOrderRawMessage(order) {
   if (!order || typeof order !== 'object') return '';
   return [
@@ -2474,11 +2663,38 @@ function extractExtraCustomerFields(order) {
   addItem('📅 日期', dateVal);
   addItem(flightVal ? '⏰ 降落時間' : '⏰ 時間', timeVal);
   addItem('✈️ 航班編號', flightVal);
-  addItem('👥 人數', passengersVal);
-  addItem('🧳 行李件數', luggagesVal);
 
-  if (hasPetRaw === true || String(hasPetRaw || '').trim() === '✅') addItem('🐶 寵物', '✅');
-  if (hasWheelchairRaw === true || String(hasWheelchairRaw || '').trim() === '✅') addItem('♿️ 輪椅放置尾箱', '✅');
+  const luggageItem = items.find(it => normalizeCanonicalFieldKey(it.label) === 'luggages');
+  const petItem = items.find(it => normalizeCanonicalFieldKey(it.label) === 'pet');
+  const wheelchairItem = items.find(it => normalizeCanonicalFieldKey(it.label) === 'wheelchair');
+
+  const luggageNum = luggageItem
+    ? (Number(String(luggageItem.value || '').replace(/[^\d.]/g, '')) || 0)
+    : (Number(String(luggagesVal || '').replace(/[^\d.]/g, '')) || 0);
+
+  const hasLuggageSelected = luggageNum > 0 || Boolean(luggageItem && !isMeaninglessValue(luggageItem.value));
+  const hasPetSelected = Boolean(petItem) || hasPetRaw === true || String(hasPetRaw || '').trim() === '✅';
+  const hasWheelchairSelected = Boolean(wheelchairItem) || hasWheelchairRaw === true || String(hasWheelchairRaw || '').trim() === '✅';
+  const hasExtraService = hasLuggageSelected || hasPetSelected || hasWheelchairSelected;
+
+  const paxItemIdx = items.findIndex(it => normalizeCanonicalFieldKey(it.label) === 'passengers');
+  const paxRawCandidate = paxItemIdx >= 0 ? items[paxItemIdx].value : passengersVal;
+  if (paxItemIdx >= 0) {
+    items.splice(paxItemIdx, 1);
+  }
+
+  if (!isMeaninglessValue(paxRawCandidate)) {
+    const paxDigits = String(paxRawCandidate).match(/\d+(?:\.\d+)?/);
+    const paxCount = paxDigits ? Number(paxDigits[0]) : NaN;
+    const isOnlyOneDefault = (paxCount === 1) || /^(?:1(?:\s*(?:人|位))?|一人|一位)$/i.test(String(paxRawCandidate).trim());
+    if (!isOnlyOneDefault || hasExtraService) {
+      items.push({ label: '👥 人數', value: normalize24HourTimeStr(String(paxRawCandidate).trim()) });
+    }
+  }
+
+  if (!luggageItem) addItem('🧳 行李件數', luggagesVal);
+  if (!petItem && (hasPetRaw === true || String(hasPetRaw || '').trim() === '✅')) addItem('🐶 寵物', '✅');
+  if (!wheelchairItem && (hasWheelchairRaw === true || String(hasWheelchairRaw || '').trim() === '✅')) addItem('♿️ 輪椅放置尾箱', '✅');
   if (paymentsVal && !['現金', 'Cash'].includes(String(paymentsVal).trim())) addItem('💳 付款方式', paymentsVal);
   if (isWechatRaw === true) addItem('💚 備注', '微訊客戶');
 
@@ -2693,7 +2909,7 @@ function buildBookingCardHtml(bk) {
   const isContacted = status === 'contacted' || Boolean(contactedByName || contactedAt);
   const isClaimed = !isCompleted && (inProgress || Boolean(assignedName) || isContacted);
   const visualStatus = isCompleted ? 'completed' : (isClaimed ? 'claimed' : 'open');
-  const canViewCustomerInfo = isAdmin || (isAssignedToMe && isClaimed);
+  const canViewCustomerInfo = Boolean(!isCompleted && isClaimed);
 
   let statusHtml = `<span class="status-pill status-open">待接單</span>`;
   if (isCompleted) {
@@ -2705,34 +2921,19 @@ function buildBookingCardHtml(bk) {
   }
 
   const placedTimeStr = formatOrderPlacedTime(bk);
-  const orderTimeHtml = placedTimeStr
-    ? `<span class="order-time-meta">· 落單 ${escapeDriverHtml(placedTimeStr)}</span>`
-    : '';
+  const orderTimeHtml = buildOrderHeaderMetaHtml(bk, placedTimeStr, isAdmin);
 
   const headerActionsHtml = [];
-  if (!isCompleted && !isClaimed && isAdmin) {
+  if (isAdmin && !isCompleted) {
     headerActionsHtml.push(
-      `<button type="button" class="btn-header-mini btn-header-dispatch" onclick="openDispatchModal('${escapeDriverHtml(bookingCode)}', 'assign', 'booking', '${escapeDriverHtml(eventId)}')" title="派單">
-         <i class="fa-solid fa-paper-plane"></i> 派單
+      `<button type="button" class="btn-header-mini btn-header-manage" onclick="openManageModal('${escapeDriverHtml(bookingCode)}', 'booking', '${escapeDriverHtml(eventId)}', ${isClaimed ? 'true' : 'false'}, ${isCompleted ? 'true' : 'false'})" title="管理">
+         <i class="fa-solid fa-wrench"></i> 管理
        </button>`
     );
-  }
-  if (!isCompleted && isClaimed) {
-    if (isAdmin) {
-      headerActionsHtml.push(
-        `<button type="button" class="btn-header-mini btn-header-manage" onclick="openDispatchModal('${escapeDriverHtml(bookingCode)}', 'reassign', 'booking', '${escapeDriverHtml(eventId)}')" title="改派司機">
-           <i class="fa-solid fa-paper-plane"></i> 改派
-         </button>`
-      );
-      headerActionsHtml.push(
-        `<button type="button" class="btn-secondary btn-header-mini" onclick="adminUpdateBooking('${escapeDriverHtml(bookingCode)}', '${escapeDriverHtml(eventId)}', 'release')" title="放出">放出</button>`
-      );
-    }
-    if (isAdmin || isAssignedToMe) {
-      headerActionsHtml.push(
-        `<button type="button" class="btn-secondary btn-header-mini" onclick="adminUpdateBooking('${escapeDriverHtml(bookingCode)}', '${escapeDriverHtml(eventId)}', 'contacted')" title="已聯絡">已聯絡</button>`
-      );
-    }
+  } else if (!isCompleted && isClaimed && isAssignedToMe) {
+    headerActionsHtml.push(
+      `<button type="button" class="btn-secondary btn-header-mini" onclick="adminUpdateBooking('${escapeDriverHtml(bookingCode)}', '${escapeDriverHtml(eventId)}', 'contacted')" title="已聯絡">已聯絡</button>`
+    );
   }
 
   const modifiedBadgeHtml = hasModifiedUnread
@@ -3023,7 +3224,7 @@ function buildOrderCardHtml(order, isAdmin) {
   const visualStatus = isCancelled ? 'cancelled' : (order.status || 'open');
   const isMine = order.claimedBy && currentUser && String(order.claimedBy.id) === String(currentUser.id);
   const cleanCustomerPhone = cleanHkPhoneDigits(order.customerPhone);
-  const canViewCustomerInfo = isAdmin || (isMine && visualStatus !== 'open');
+  const canViewCustomerInfo = Boolean(!isCancelled && order.status !== 'open' && order.claimedBy);
   const orderPlacedTime = formatOrderPlacedTime(order);
   const stops = extractStops(order);
   const dropoffDisplay = formatDropoffDisplay(order);
@@ -3042,30 +3243,20 @@ function buildOrderCardHtml(order, isAdmin) {
     statusHtml = `<span class="status-pill status-completed">已完成</span>`;
   }
 
-  const orderTimeHtml = orderPlacedTime
-    ? `<span class="order-time-meta">· 落單 ${escapeDriverHtml(orderPlacedTime)}</span>`
-    : '';
+  const orderTimeHtml = buildOrderHeaderMetaHtml(order, orderPlacedTime, isAdmin);
 
   const headerActionsHtml = [];
-  if (!isCancelled && order.status === 'open' && isAdmin) {
+  if (isAdmin && !isCancelled && order.status !== 'completed') {
+    const isOrderClaimed = order.status === 'claimed' || Boolean(order.claimedBy);
     headerActionsHtml.push(
-      `<button type="button" class="btn-header-mini btn-header-dispatch" onclick="openDispatchModal('${escapeDriverHtml(order.bookingId)}', 'assign', 'instant', '')" title="派單">
-         <i class="fa-solid fa-paper-plane"></i> 派單
+      `<button type="button" class="btn-header-mini btn-header-manage" onclick="openManageModal('${escapeDriverHtml(order.bookingId)}', 'instant', '', ${isOrderClaimed ? 'true' : 'false'}, false)" title="管理">
+         <i class="fa-solid fa-wrench"></i> 管理
        </button>`
     );
-  }
-  if (!isCancelled && order.status === 'claimed') {
-    if (isAdmin) {
-      headerActionsHtml.push(
-        `<button type="button" class="btn-header-mini btn-header-manage" onclick="openManageModal('${escapeDriverHtml(order.bookingId)}')" title="管理">
-           <i class="fa-solid fa-wrench"></i> 管理
-         </button>`
-      );
-    } else if (isMine) {
-      headerActionsHtml.push(
-        `<button type="button" class="btn-secondary btn-header-mini" onclick="completeOrder('${escapeDriverHtml(order.bookingId)}')" title="完成">完成</button>`
-      );
-    }
+  } else if (!isCancelled && order.status === 'claimed' && isMine) {
+    headerActionsHtml.push(
+      `<button type="button" class="btn-secondary btn-header-mini" onclick="completeOrder('${escapeDriverHtml(order.bookingId)}')" title="完成">完成</button>`
+    );
   }
 
   const auditEntries = isAdmin ? getOrderAuditEntries(order) : [];
