@@ -624,6 +624,55 @@ function fetchJsonDebug(url, options) {
     });
 }
 
+function validateBasicInternalGate() {
+    if (!selectedFareMode && !editingInstantOrderId) {
+        showAppAlert(currentLang === 'en' ? "Please select a fare mode!" : "請先選擇收費模式！");
+        return false;
+    }
+    var routeData = loadRouteDataFromLocalStorage();
+    if (!routeData || !routeData.pickup || !routeData.dropoff) {
+        showAppAlert(currentLang === 'en' ? "Please fill in Pickup and Destination!" : "請必須完整填寫「起點」和「終點」！");
+        return false;
+    }
+    var phone = document.getElementById('phone') ? document.getElementById('phone').value.trim() : '';
+    var cleanPhone = phone.replace(/\D/g, '');
+    if (cleanPhone.length < 8) {
+        showAppAlert(currentLang === 'en' ? "Phone number must be at least 8 digits!" : "聯絡電話不可少於八位數字！");
+        return false;
+    }
+    return true;
+}
+
+function validateFullBookingBeforeSend() {
+    if (!validateBasicInternalGate()) {
+        return false;
+    }
+    var date = document.getElementById('date') ? document.getElementById('date').value : '';
+    var time = document.getElementById('time') ? document.getElementById('time').value : '';
+    if (orderType === 'booking') {
+        if (!date) { showAppAlert(currentLang === 'en' ? "Please select a date!" : "請選擇預約日期！"); return false; }
+        if (!time) { showAppAlert(currentLang === 'en' ? "Please select a time!" : "請選擇預約時間！"); return false; }
+        var selectedDate = new Date(date);
+        var today = new Date(); today.setHours(0, 0, 0, 0);
+        var maxAllowedDate = new Date(today); maxAllowedDate.setDate(maxAllowedDate.getDate() + 4);
+        if (selectedDate < today || selectedDate > maxAllowedDate) {
+            showAppAlert(currentLang === 'en' ? "Booking date must be within 3 days!" : "預約日期必須在未來三日內！");
+            return false;
+        }
+        var targetDateTime = new Date((date + 'T' + time + ':00').replace(/-/g, '/').replace('T', ' '));
+        if (isNaN(targetDateTime.getTime())) {
+            showAppAlert(currentLang === 'en' ? "Invalid date or time format." : "日期或時間格式錯誤。");
+            return false;
+        }
+        var diffMinutes = (targetDateTime.getTime() - Date.now()) / (1000 * 60);
+        if (diffMinutes < 15) {
+            showAppAlert(currentLang === 'en' ? "⚠️ Booking time must be at least 15 minutes later." : "⚠️ 預約時間必須在15分鐘之後！");
+            return false;
+        }
+    }
+    return true;
+}
+
 var INTERNAL_PIN_MAX_ATTEMPTS = 3;
 var INTERNAL_PIN_FAIL_KEY = 'taxiInternalPinFailCount';
 var INTERNAL_PIN_LOCK_KEY = 'taxiInternalPinLocked';
@@ -660,6 +709,9 @@ function lockInternalPin(customMsg) {
 }
 
 function openInternalPinModal(presetErrorMsg) {
+    if (!presetErrorMsg && !validateBasicInternalGate()) {
+        return;
+    }
     var modal = document.getElementById('internal-pin-modal');
     var inputEl = document.getElementById('internal-pin-input');
     var btnEl = document.getElementById('internal-pin-submit-btn');
@@ -738,11 +790,20 @@ function verifyInternalPinAndSubmit() {
         if (res && res.success) {
             setInternalFailCount(0);
             try { sessionStorage.removeItem(INTERNAL_PIN_LOCK_KEY); } catch(e) {}
-            staffOrderSession = {
+            var verifiedStaff = {
                 isStaffOrder: true,
                 staffPin: digitsOnly,
                 staffName: String(res.staffName || '工作人員').trim()
             };
+            if (!validateFullBookingBeforeSend()) {
+                if (btnEl) btnEl.disabled = false;
+                if (statusEl) {
+                    statusEl.className = 'text-xs text-red-400 min-h-[1.5rem] mb-3';
+                    statusEl.textContent = '表單資料未符合送單要求，已取消送出。';
+                }
+                return;
+            }
+            staffOrderSession = verifiedStaff;
             closeInternalPinModal();
             pendingInternalAutoSubmit = true;
             submitBooking();
@@ -2227,6 +2288,11 @@ function submitBooking(event) {
         selectedCarName: selectedCarName, isWechatCustomer: isWechatCustomer
     };
 
+    if (!validateFullBookingBeforeSend()) {
+        staffOrderSession = null;
+        pendingInternalAutoSubmit = false;
+        return;
+    }
     if (!(editingInstantOrderId && orderType === 'instant') && (selectedCarName === '豐田混能的士' || selectedCarName === 'MAXUS MIFA 7')) {
         showUpgradeModal(selectedCarName, passengerCount);
         return;
