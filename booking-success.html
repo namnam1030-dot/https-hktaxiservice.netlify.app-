@@ -458,12 +458,13 @@ const translations = {
         btn_cancel_order: "取消訂單",
         btn_cancelling_order: "正在取消...",
         status_pending_sync: "⏳ 狀態：正等候同事跟進（自動同步中）",
-        status_followed_by: "🚖 狀態：已由同事 {name} 跟進並安排司機",
+        status_followed_by: "🚖 狀態：已有同事接手跟進",
         default_colleague_name: "跟進同事",
         status_completed: "✅ 狀態：已完成",
         status_cancelled: "❌ 狀態：已取消",
         status_auto_cancelled_no_colleague: "❌ 狀態：暫時未有同事接手跟進，如有需要請直接致電",
-        driver_contact_notice: "此訂單現由同事 {name} 跟進並安排司機；如需更改或取消訂單，請直接聯絡跟進同事：",
+        driver_contact_notice: "此訂單現由同事 {name} 跟進並安排司機；如需更改或取消訂單，請直接聯絡該同事：",
+        driver_completed_notice: "多謝支持！期待再次為你服務！",
         btn_call_short: "致電",
         confirm_cancel_instant: "確定要取消呢張即時訂單嗎？取消後將無法復原。",
         confirm_cancel_booking: "確定要取消呢張預約訂單嗎？取消後將無法復原。",
@@ -495,12 +496,13 @@ const translations = {
         btn_cancel_order: "Cancel Order",
         btn_cancelling_order: "Cancelling...",
         status_pending_sync: "⏳ Status: Awaiting colleague to follow up (Auto-syncing)",
-        status_followed_by: "🚖 Status: Followed up & driver arranged by {name}",
+        status_followed_by: "🚖 Status: A colleague has taken over follow-up",
         default_colleague_name: "Assigned Colleague",
         status_completed: "✅ Status: Completed",
         status_cancelled: "❌ Status: Cancelled",
         status_auto_cancelled_no_colleague: "❌ Status: No colleague is following up at the moment. Please call directly if needed.",
         driver_contact_notice: "This order is currently handled by {name} to arrange a driver. For changes or cancellation, please contact {name} directly:",
+        driver_completed_notice: "Thank you for your support! We look forward to serving you again!",
         btn_call_short: "Call",
         confirm_cancel_instant: "Are you sure you want to cancel this instant order? This cannot be undone.",
         confirm_cancel_booking: "Are you sure you want to cancel this booking order? This cannot be undone.",
@@ -720,6 +722,7 @@ function getStatusDisplayText(statusVal) {
 function syncDriverContactBox(normStatus) {
     const driverBox = document.getElementById('assigned-driver-box');
     const noticeEl = document.getElementById('assigned-driver-notice');
+    const actionsEl = document.getElementById('assigned-driver-actions');
     const callLink = document.getElementById('driver-call-link');
     const callLabel = document.getElementById('driver-call-label');
 
@@ -732,14 +735,23 @@ function syncDriverContactBox(normStatus) {
     }
 
     const t = translations[currentLang] || translations.zh;
+    const isCompleted = normStatus === 'completed';
     const colleagueName = getColleagueDisplayName();
     const cleanDriverPhone = normalizeHkPhoneDigits(assignedDriverPhone);
     const contactDigits = cleanDriverPhone.length >= 7 ? cleanDriverPhone : FALLBACK_HOTLINE_HK;
 
     driverBox.classList.remove('hidden');
     if (noticeEl) {
-        noticeEl.textContent = t.driver_contact_notice
-            .replace(/\{name\}/g, colleagueName);
+        if (isCompleted) {
+            noticeEl.textContent = t.driver_completed_notice;
+        } else {
+            noticeEl.textContent = t.driver_contact_notice
+                .replace(/\{name\}/g, colleagueName);
+        }
+    }
+
+    if (actionsEl) {
+        actionsEl.classList.toggle('hidden', isCompleted);
     }
 
     if (callLink) {
