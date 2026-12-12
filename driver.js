@@ -1129,8 +1129,16 @@ function resolveCancelActor(order, localCancel) {
 }
 
 function getOrderAuditEntries(order) {
-  const oid = String(order?.bookingId || order?.booking_id || '');
-  const localMap = readAuditLogs()[oid] || {};
+  const auditStore = readAuditLogs();
+  const candidateKeys = [order?.bookingId, order?.booking_id, order?.id]
+    .map(v => String(v || '').trim())
+    .filter(Boolean);
+  let localMap = {};
+  for (const k of candidateKeys) {
+    if (auditStore[k]) {
+      localMap = Object.assign({}, localMap, auditStore[k]);
+    }
+  }
   const entries = [];
 
   const serverLogs = Array.isArray(order?.reassignmentLogs)
@@ -1214,16 +1222,28 @@ function getOrderAuditEntries(order) {
   const completedTime = formatAnyTimestamp(
     order?.completedAt || order?.completed_at || localMap.completed?.time
   );
+  const localCompletedActor = String(localMap.completed?.actor || '').trim();
   const completedByAdminFlag = Boolean(
     order?.completedByAdmin === true ||
     order?.completed_by_admin === true ||
     localMap.completed?.byAdmin === true
   );
   const completedActor = String(
-    (completedByAdminFlag
-      ? (localMap.completed?.actor || order?.completedByAdminName || order?.completed_by_admin_name || order?.completedBy || order?.completed_by || '')
-      : (localMap.completed?.actor || order?.completedBy || order?.completed_by || order?.claimedBy?.name || ''))
+    (localCompletedActor
+      ? localCompletedActor
+      : (completedByAdminFlag
+          ? (order?.completedByAdminName || order?.completed_by_admin_name || order?.completedBy || order?.completed_by || '')
+          : (order?.completedBy || order?.completed_by || order?.claimedBy?.name || '')))
   ).trim();
+
+  if (localCompletedActor) {
+    const existingCompletedIdx = entries.findIndex(e => e.label === '已完成');
+    if (existingCompletedIdx !== -1) {
+      entries[existingCompletedIdx].actor = localCompletedActor;
+      if (completedTime) entries[existingCompletedIdx].time = completedTime;
+    }
+  }
+
   if ((isCompleted || completedTime) && !entries.some(e => e.label === '已完成')) {
     pushLogEntry('已完成', completedActor, completedTime);
   }
@@ -3633,8 +3653,20 @@ async function completeOrder(bookingId, options = {}) {
       alert(data.error || '更新失敗');
       return;
     }
-    recordLocalOrderAudit(bookingId, 'completed', actorName, '', {
-      byAdmin: Boolean(adminActor || options?.fromAdminManage)
+    const matchedOrder = (Array.isArray(orders) ? orders : []).find(o => {
+      const target = String(bookingId || '').trim();
+      return target && [o?.bookingId, o?.booking_id, o?.id].some(v => String(v || '').trim() === target);
+    });
+    const keysToRecord = Array.from(new Set([
+      String(bookingId || '').trim(),
+      String(matchedOrder?.bookingId || '').trim(),
+      String(matchedOrder?.booking_id || '').trim(),
+      String(matchedOrder?.id || '').trim()
+    ].filter(Boolean)));
+    keysToRecord.forEach(k => {
+      recordLocalOrderAudit(k, 'completed', actorName, '', {
+        byAdmin: Boolean(adminActor || options?.fromAdminManage)
+      });
     });
     await refreshOrders();
   } catch (e) {
