@@ -79,8 +79,44 @@
     .instant-status-text {
         font-size: 19px;
         font-weight: 800;
-        line-height: 1.35;
+        line-height: 1.45;
         color: #FDE047;
+    }
+    .status-waiting-line {
+        display: inline-flex;
+        align-items: baseline;
+    }
+    .status-marquee-dots {
+        display: inline-block;
+        min-width: 1.8em;
+        text-align: left;
+        letter-spacing: 1px;
+        animation: statusDotsMarquee 1.35s steps(4, end) infinite;
+    }
+    @keyframes statusDotsMarquee {
+        0% {
+            opacity: 0.25;
+            transform: translateX(0);
+        }
+        33% {
+            opacity: 0.7;
+            transform: translateX(2px);
+        }
+        66% {
+            opacity: 1;
+            transform: translateX(4px);
+        }
+        100% {
+            opacity: 0.35;
+            transform: translateX(6px);
+        }
+    }
+    .status-sync-subline {
+        display: block;
+        font-size: 17px;
+        font-weight: 700;
+        opacity: 0.9;
+        margin-top: 2px;
     }
     .instant-status-text.is-accepted {
         color: #4ADE80;
@@ -342,7 +378,7 @@
 
                 <div id="booking-id-row" class="hidden bg-black/40 border border-gray-700 rounded-xl p-4 mb-4 text-center">
                     <div id="instant-status-bar" class="hidden instant-status-bar">
-                        <div id="instant-status-text" class="instant-status-text">⏳ 狀態：正等候同事跟進（自動同步中）</div>
+                        <div id="instant-status-text" class="instant-status-text"></div>
                     </div>
 
                     <div id="booking-id-label" class="text-xl text-gray-300 mb-2" data-i18n="booking_id_label">你的預約編號</div>
@@ -461,7 +497,7 @@ const translations = {
         booking_id_label: "你的預約編號",
         btn_cancel_order: "取消訂單",
         btn_cancelling_order: "正在取消...",
-        status_pending_sync: "⏳ 狀態：正等候同事跟進（自動同步中）",
+        status_pending_sync: "⏳ 狀態：正等候同事跟進\n（自動同步中）",
         status_followed_by: "🚖 狀態：已有同事接手跟進",
         default_colleague_name: "跟進同事",
         status_completed: "✅ 狀態：已完成",
@@ -499,7 +535,7 @@ const translations = {
         booking_id_label: "Your Booking ID",
         btn_cancel_order: "Cancel Order",
         btn_cancelling_order: "Cancelling...",
-        status_pending_sync: "⏳ Status: Awaiting colleague to follow up (Auto-syncing)",
+        status_pending_sync: "⏳ Status: Awaiting colleague to follow up\n(Auto-syncing)",
         status_followed_by: "🚖 Status: A colleague has taken over follow-up",
         default_colleague_name: "Assigned Colleague",
         status_completed: "✅ Status: Completed",
@@ -772,6 +808,23 @@ function syncDriverContactBox(normStatus) {
     }
 }
 
+function renderStatusTextContent(el, normStatus) {
+    if (!el) return;
+    if (normStatus === 'pending') {
+        if (currentLang === 'en') {
+            el.innerHTML =
+                '<span class="status-waiting-line">⏳ Status: Awaiting colleague to follow up<span class="status-marquee-dots" aria-hidden="true">。。。</span></span>' +
+                '<span class="status-sync-subline">(Auto-syncing)</span>';
+        } else {
+            el.innerHTML =
+                '<span class="status-waiting-line">⏳ 狀態：正等候同事跟進<span class="status-marquee-dots" aria-hidden="true">。。。</span></span>' +
+                '<span class="status-sync-subline">（自動同步中）</span>';
+        }
+        return;
+    }
+    el.textContent = getStatusDisplayText(normStatus);
+}
+
 function syncInstantButtonsAndStatus() {
     const statusBar = document.getElementById('instant-status-bar');
     const statusTextEl = document.getElementById('instant-status-text');
@@ -789,7 +842,7 @@ function syncInstantButtonsAndStatus() {
         }
     }
     if (statusTextEl) {
-        statusTextEl.textContent = getStatusDisplayText(norm);
+        renderStatusTextContent(statusTextEl, norm);
         statusTextEl.classList.toggle('is-accepted', norm === 'accepted' || norm === 'completed');
         statusTextEl.classList.toggle('is-cancelled', norm === 'cancelled');
     }
@@ -1334,16 +1387,11 @@ function goBackToHome() {
     var modal = document.getElementById('bookingModal');
     if (!modal) return;
     var closeBtn = document.getElementById('bookingModalClose');
-    function openModal() { modal.classList.add('is-open'); modal.setAttribute('aria-hidden', 'false'); document.body.classList.add('modal-lock'); }
     function closeModal() { modal.classList.remove('is-open'); modal.setAttribute('aria-hidden', 'true'); document.body.classList.remove('modal-lock'); }
-    var isUpdate = new URLSearchParams(location.search).get('updated') === '1';
-    var popupKey = isUpdate ? 'bookingUpdatePopupShown' : 'bookingPopupShown';
-    if (sessionStorage.getItem(popupKey) !== '1') {
-        window.addEventListener('load', function () {
-            setTimeout(function () { openModal(); sessionStorage.setItem(popupKey, '1'); }, 200);
-        });
-    }
-    closeBtn.addEventListener('click', closeModal);
+    modal.classList.remove('is-open');
+    modal.setAttribute('aria-hidden', 'true');
+    document.body.classList.remove('modal-lock');
+    if (closeBtn) closeBtn.addEventListener('click', closeModal);
     modal.addEventListener('click', function (e) { if (e.target === modal) closeModal(); });
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && modal.classList.contains('is-open')) closeModal(); });
 })();
