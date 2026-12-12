@@ -382,18 +382,22 @@
 </head>
 <body class="antialiased min-h-screen relative booking-success-page">
 
-    <div id="install-modal" class="hidden fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
-        <div class="bg-brand-gray border border-brand-yellow rounded-2xl p-6 max-w-sm w-full text-center shadow-2xl relative">
-            <button onclick="closeInstallGuide()" class="absolute top-3 right-3 text-gray-400 hover:text-white text-lg">
-                <i class="fa-solid fa-xmark"></i>
-            </button>
-            <div class="text-brand-yellow text-3xl mb-3"><i class="fa-solid fa-circle-down animate-bounce"></i></div>
-            <h3 class="text-lg font-bold text-white mb-2" data-i18n="modal_title">一鍵加入主畫面</h3>
-            <p class="text-xs text-gray-300 mb-4 leading-relaxed" data-i18n="modal_desc">為了方便下次叫車，您可以將本服務加到手機主畫面：</p>
-            <div id="install-guide-content" class="text-left bg-black/60 p-3 rounded-xl text-xs text-gray-300 space-y-2 mb-4 border border-gray-800"></div>
-            <button onclick="closeInstallGuide()" class="w-full bg-brand-yellow text-black font-bold py-2.5 rounded-xl text-xs cursor-pointer" data-i18n="btn_close_guide">了解，關閉</button>
-        </div>
+<div id="install-modal" class="hidden fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
+    <div class="bg-brand-gray border border-brand-yellow rounded-2xl p-6 max-w-sm w-full text-center shadow-2xl relative">
+        <button onclick="closeInstallGuide()" class="absolute top-3 right-3 text-gray-400 hover:text-white text-lg">
+            <i class="fa-solid fa-xmark"></i>
+        </button>
+        <div class="text-brand-yellow text-3xl mb-3"><i class="fa-solid fa-circle-down animate-bounce"></i></div>
+        <!-- 標題：text-lg 改為 text-xl 或 text-2xl -->
+        <h3 class="text-xl font-bold text-white mb-2" data-i18n="modal_title">一鍵加入主畫面</h3>
+        <!-- 描述：text-xs 改為 text-sm 或 text-base -->
+        <p class="text-sm text-gray-300 mb-4 leading-relaxed" data-i18n="modal_desc">為了方便下次叫車，您可以將本服務加到手機主畫面：</p>
+        <!-- 步驟內容：text-xs 改為 text-sm 或 text-base (theme.js 生成的字會繼承這裡的大小) -->
+        <div id="install-guide-content" class="text-left bg-black/60 p-3 rounded-xl text-sm text-gray-300 space-y-2 mb-4 border border-gray-800"></div>
+        <!-- 按鈕：text-xs 改為 text-sm 或 text-base -->
+        <button onclick="closeInstallGuide()" class="w-full bg-brand-yellow text-black font-bold py-2.5 rounded-xl text-sm cursor-pointer" data-i18n="btn_close_guide">了解，關閉</button>
     </div>
+</div>
 
     <main class="w-full min-h-screen flex flex-col items-center justify-center p-4">
         <div class="w-full max-w-2xl">
