@@ -178,6 +178,40 @@
         color: #FFFFFF !important;
         border: 1.5px solid #1D4ED8 !important;
     }
+    .bookmark-home-btn {
+        margin-top: 10px;
+        width: 100%;
+        min-height: 44px;
+        padding: 8px 12px;
+        border-radius: 10px;
+        background-color: #FFF200 !important;
+        color: #000000 !important;
+        border: 1.5px solid #000000 !important;
+        font-size: 20px;
+        font-weight: 800;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        cursor: pointer;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+        animation: bookmarkHomeBlink 1.3s ease-in-out infinite;
+    }
+    .bookmark-home-btn.hidden {
+        display: none !important;
+    }
+    @keyframes bookmarkHomeBlink {
+        0%, 100% {
+            opacity: 1;
+            transform: scale(1);
+            box-shadow: 0 0 0 0 rgba(255, 242, 0, 0.75);
+        }
+        50% {
+            opacity: 0.72;
+            transform: scale(0.985);
+            box-shadow: 0 0 14px 3px rgba(255, 242, 0, 0.45);
+        }
+    }
 
     html.light-theme body .assigned-driver-box {
         background: #DCFCE7 !important;
@@ -296,6 +330,7 @@
         .instant-status-text { font-size: 20px; }
         .edit-order-btn, .cancel-order-btn { font-size: 18px; min-height: 48px; padding: 10px 8px; }
         .driver-action-btn { font-size: 18px; min-height: 40px; padding: 6px 8px; }
+        .bookmark-home-btn { font-size: 18px; min-height: 42px; padding: 8px 10px; }
     }
     body.booking-success-page .mini-float-toggle { pointer-events: auto !important; cursor: pointer !important; }
 
@@ -406,6 +441,10 @@
                                 <span id="driver-call-label">致電</span>
                             </a>
                         </div>
+                        <button type="button" id="bookmark-site-btn" onclick="handleBookmarkSiteClick()" class="bookmark-home-btn hidden">
+                            <i class="fa-solid fa-mobile-screen-button"></i>
+                            <span id="bookmark-site-label">收藏本網站</span>
+                        </button>
                     </div>
                 </div>
 
@@ -508,7 +547,7 @@ const translations = {
         status_followed_by: "🚖 狀態：已有同事接手跟進",
         default_colleague_name: "跟進同事",
         status_completed: "✅ 狀態：已完成",
-        status_cancelled: "❌ 狀態：已取消",
+        status_cancelled: "❌ 狀態：已取消。附近暫時未有的士，請稍後再試，謝謝！",
         status_auto_cancelled_no_colleague: "❌ 狀態：暫時未有同事接手跟進，如有需要請直接致電",
         driver_contact_notice: "此訂單現由同事 {name} 跟進並安排司機；如需更改或取消訂單，請直接聯絡該同事：",
         driver_completed_notice: "多謝支持！期待再次為你服務！",
@@ -546,7 +585,7 @@ const translations = {
         status_followed_by: "🚖 Status: A colleague has taken over follow-up",
         default_colleague_name: "Assigned Colleague",
         status_completed: "✅ Status: Completed",
-        status_cancelled: "❌ Status: Cancelled",
+        status_cancelled: "❌ Status: Cancelled. No taxis available nearby at the moment, please try again later. Thank you!",
         status_auto_cancelled_no_colleague: "❌ Status: No colleague is following up at the moment. Please call directly if needed.",
         driver_contact_notice: "This order is currently handled by {name} to arrange a driver. For changes or cancellation, please contact {name} directly:",
         driver_completed_notice: "Thank you for your support! We look forward to serving you again!",
@@ -799,12 +838,21 @@ function syncDriverContactBox(normStatus) {
         }
     }
 
+    const bookmarkBtn = document.getElementById('bookmark-site-btn');
+    const bookmarkLabel = document.getElementById('bookmark-site-label');
+
     if (actionsEl) {
         actionsEl.classList.toggle('hidden', isCompleted);
         actionsEl.style.display = isCompleted ? 'none' : 'flex';
     }
     if (callLink) {
         callLink.classList.toggle('hidden', isCompleted);
+    }
+    if (bookmarkBtn) {
+        bookmarkBtn.classList.toggle('hidden', !isCompleted);
+    }
+    if (bookmarkLabel) {
+        bookmarkLabel.textContent = currentLang === 'en' ? 'Bookmark This Site' : '收藏本網站';
     }
 
     if (callLink) {
@@ -813,6 +861,15 @@ function syncDriverContactBox(normStatus) {
     if (callLabel) {
         callLabel.textContent = t.btn_call_short;
     }
+}
+
+function handleBookmarkSiteClick() {
+    if (typeof showInstallGuide === 'function') {
+        showInstallGuide();
+        return;
+    }
+    var modal = document.getElementById('install-modal');
+    if (modal) modal.classList.remove('hidden');
 }
 
 function renderStatusTextContent(el, normStatus) {
