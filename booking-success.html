@@ -109,6 +109,10 @@
         flex-direction: row;
         width: 100%;
     }
+    .assigned-driver-actions.hidden,
+    #driver-call-link.hidden {
+        display: none !important;
+    }
     .driver-action-btn {
         flex: 1 1 100%;
         width: 100%;
@@ -744,14 +748,20 @@ function syncDriverContactBox(normStatus) {
     if (noticeEl) {
         if (isCompleted) {
             noticeEl.textContent = t.driver_completed_notice;
+            noticeEl.style.marginBottom = '0';
         } else {
             noticeEl.textContent = t.driver_contact_notice
                 .replace(/\{name\}/g, colleagueName);
+            noticeEl.style.marginBottom = '';
         }
     }
 
     if (actionsEl) {
         actionsEl.classList.toggle('hidden', isCompleted);
+        actionsEl.style.display = isCompleted ? 'none' : 'flex';
+    }
+    if (callLink) {
+        callLink.classList.toggle('hidden', isCompleted);
     }
 
     if (callLink) {
