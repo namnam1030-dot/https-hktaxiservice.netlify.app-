@@ -64,6 +64,18 @@ function isCurrentUserAdmin() {
   return Boolean(currentUser && String(currentUser.role || '').toLowerCase() === 'admin');
 }
 
+function getCurrentActorPhone() {
+  if (!currentUser || typeof currentUser !== 'object') return '';
+  const rawPhone =
+    currentUser.phone ||
+    currentUser.mobile ||
+    currentUser.tel ||
+    currentUser.contactPhone ||
+    currentUser.contact_phone ||
+    '';
+  return cleanHkPhoneDigits(rawPhone) || String(rawPhone || '').trim();
+}
+
 /* ===== 24 小時制時間正規化（避免 24:15 顯示） ===== */
 function normalizeHour24(hourStr) {
   const h = String(hourStr || '').padStart(2, '0');
@@ -119,13 +131,14 @@ function saveInstantShippedMap(map) {
   } catch (e) {}
 }
 
-function setInstantOrderShippedLocal(bookingId, actorName) {
+function setInstantOrderShippedLocal(bookingId, actorName, actorPhone = '') {
   const key = String(bookingId || '').trim();
   if (!key) return;
   const map = readInstantShippedMap();
   map[key] = {
     shipped: true,
     shippedBy: String(actorName || currentUser?.name || '管理員').trim(),
+    shippedByPhone: String(actorPhone || getCurrentActorPhone() || '').trim(),
     shippedAt: formatNowHkShort(),
     ts: Date.now()
   };
@@ -156,6 +169,19 @@ function isInstantOrderShipped(order) {
     .filter(Boolean);
   const map = readInstantShippedMap();
   return keys.some(k => Boolean(map[k] && map[k].shipped));
+}
+
+function isInstantOrderActiveInProgress(order) {
+  if (!order || typeof order !== 'object') return false;
+  if (isOrderCancelled(order)) return false;
+  const st = String(order.status || order.dispatchStatus || '').trim().toLowerCase();
+  if (st === 'completed' || st === 'done' || st === 'finished' || st === 'open' || st === 'pending') {
+    return false;
+  }
+  if (st === 'claimed' || st === 'shipped' || st === 'in_progress' || st === 'assigned' || st === 'accepted') {
+    return true;
+  }
+  return isInstantOrderShipped(order);
 }
 
 /* ===== 預約單本地跟進、客人修改偵測與已讀狀態 ===== */
@@ -522,7 +548,7 @@ function getCurrentBucketKeys(bucketKey) {
   if (bucketKey === 'claimed') {
     return (Array.isArray(orders) ? orders : [])
       .filter(o => {
-        if (isOrderCancelled(o) || String(o.status || '').toLowerCase() !== 'claimed') return false;
+        if (!isInstantOrderActiveInProgress(o)) return false;
         if (isAdmin) return true;
         return Boolean(o.claimedBy && currentUser && String(o.claimedBy.id) === String(currentUser.id));
       })
@@ -552,7 +578,7 @@ function getCurrentBucketKeys(bucketKey) {
   if (bucketKey === 'weekly_data') {
     if (!isAdmin) return [];
     return (Array.isArray(orders) ? orders : [])
-      .filter(o => isWithinDays(o, 7) && (isOrderCancelled(o) || o.status === 'claimed' || o.status === 'completed'))
+      .filter(o => isWithinDays(o, 7) && (isOrderCancelled(o) || isInstantOrderActiveInProgress(o) || o.status === 'completed'))
       .map(getOrderUniqueKey)
       .filter(Boolean);
   }
@@ -3240,8 +3266,8 @@ function renderOrders() {
     .sort(compareOrdersNewestPlaced);
 
   const activeInstantOrders = (isAdmin
-    ? orders.filter(o => !isOrderCancelled(o) && o.status === 'claimed')
-    : orders.filter(o => !isOrderCancelled(o) && o.status === 'claimed' && o.claimedBy && String(o.claimedBy.id) === String(currentUser.id))
+    ? orders.filter(o => isInstantOrderActiveInProgress(o))
+    : orders.filter(o => isInstantOrderActiveInProgress(o) && o.claimedBy && String(o.claimedBy.id) === String(currentUser.id))
   ).sort(compareOrdersNewestPlaced);
 
   const bookingsTabList = (isAdmin
@@ -3263,7 +3289,7 @@ function renderOrders() {
         .filter(o => isWithinDays(o, 7))
         .filter(o => {
           if (isOrderCancelled(o)) return true;
-          return o.status === 'claimed' || o.status === 'completed';
+          return isInstantOrderActiveInProgress(o) || o.status === 'completed';
         })
         .sort((a, b) => getOrderReferenceMs(b) - getOrderReferenceMs(a))
     : [];
@@ -3281,7 +3307,7 @@ function renderOrders() {
   const weeklyQuery = currentTab === 'weekly' && weeklySearchInput ? weeklySearchInput.value : '';
 
   if (isAdmin) {
-    const wkClaimed = weeklyAllOrders.filter(o => !isOrderCancelled(o) && o.status === 'claimed');
+    const wkClaimed = weeklyAllOrders.filter(o => isInstantOrderActiveInProgress(o));
     const wkCompleted = weeklyAllOrders.filter(o => !isOrderCancelled(o) && o.status === 'completed');
     const wkCancelled = weeklyAllOrders.filter(o => isOrderCancelled(o));
 
@@ -3337,7 +3363,7 @@ function renderOrders() {
     listToRender = completedRecentOrders;
   } else if (currentTab === 'weekly' && isAdmin) {
     if (weeklyFilter === 'claimed') {
-      listToRender = weeklyAllOrders.filter(o => !isOrderCancelled(o) && o.status === 'claimed');
+      listToRender = weeklyAllOrders.filter(o => isInstantOrderActiveInProgress(o));
     } else if (weeklyFilter === 'completed') {
       listToRender = weeklyAllOrders.filter(o => !isOrderCancelled(o) && o.status === 'completed');
     } else if (weeklyFilter === 'cancelled') {
@@ -3368,7 +3394,8 @@ function renderOrders() {
 function buildOrderCardHtml(order, isAdmin) {
   const isCancelled = isOrderCancelled(order);
   const isShipped = isInstantOrderShipped(order);
-  const visualStatus = isCancelled ? 'cancelled' : (order.status || 'open');
+  const isActiveInProg = isInstantOrderActiveInProgress(order);
+  const visualStatus = isCancelled ? 'cancelled' : (order.status === 'completed' ? 'completed' : (isActiveInProg ? 'claimed' : (order.status || 'open')));
   const isMine = order.claimedBy && currentUser && String(order.claimedBy.id) === String(currentUser.id);
   const cleanCustomerPhone = cleanHkPhoneDigits(order.customerPhone);
   const canViewCustomerInfo = Boolean(visualStatus !== 'open' && (isMine || isAdmin));
@@ -3401,7 +3428,7 @@ function buildOrderCardHtml(order, isAdmin) {
        </button>`
     );
   }
-  if (!isCancelled && order.status === 'claimed') {
+  if (!isCancelled && isActiveInProg) {
     if (isAdmin) {
       headerActionsHtml.push(
         `<button type="button" class="btn-header-mini btn-header-manage" onclick="openManageModal('${escapeDriverHtml(order.bookingId)}', 'instant', '${escapeDriverHtml(order.bookingId)}', '')" title="管理">
@@ -3474,7 +3501,7 @@ function buildOrderCardHtml(order, isAdmin) {
         </div>
       `;
     }
-  } else if (!isCancelled && order.status === 'claimed') {
+  } else if (!isCancelled && isActiveInProg) {
     if (canViewCustomerInfo && cleanCustomerPhone) {
       actionsHtml = `
         <div class="action-row">
@@ -3577,6 +3604,7 @@ async function claimOrder(bookingId) {
 async function claimBookingOrder(bookingId, eventId) {
   if (!currentUser) return;
   const targetCode = String(currentUser.loginCode || currentUser.id || '').trim();
+  const actorPhone = getCurrentActorPhone();
   const patch = {
     dispatchStatus: 'assigned',
     assignedDriverId: currentUser.id,
@@ -3598,6 +3626,7 @@ async function claimBookingOrder(bookingId, eventId) {
         subAction: 'claim',
         driverId: currentUser.id,
         adminId: currentUser.id,
+        actorPhone: actorPhone,
         bookingId,
         eventId,
         targetDriverLoginCode: targetCode
@@ -3619,6 +3648,7 @@ async function adminAssignOrder(bookingId, targetDriverLoginCode, mode = 'assign
   if (!isCurrentUserAdmin()) return;
   const driver = findDriverByCode(targetDriverLoginCode);
   const apiAction = mode === 'reassign' ? 'reassign' : 'assign';
+  const adminPhone = getCurrentActorPhone();
 
   try {
     const res = await fetch(DISPATCH_API_URL, {
@@ -3627,6 +3657,9 @@ async function adminAssignOrder(bookingId, targetDriverLoginCode, mode = 'assign
       body: JSON.stringify({
         action: apiAction,
         adminId: currentUser.id,
+        adminName: currentUser.name || '',
+        adminPhone: adminPhone,
+        dispatcherPhone: adminPhone,
         bookingId,
         targetDriverLoginCode
       })
@@ -3650,6 +3683,7 @@ async function adminUpdateBooking(bookingId, eventId, subAction, targetDriverLog
   if (subAction === 'shipped' && !confirm(`確定要將預約單 #${bookingId || eventId} 標記為已出貨嗎？`)) return;
 
   const targetDriver = targetDriverLoginCode ? findDriverByCode(targetDriverLoginCode) : null;
+  const actorPhone = getCurrentActorPhone();
   if (subAction === 'assign' || subAction === 'reassign') {
     const patch = {
       dispatchStatus: 'assigned',
@@ -3690,6 +3724,7 @@ async function adminUpdateBooking(bookingId, eventId, subAction, targetDriverLog
     const patch = {
       dispatchStatus: 'shipped',
       shippedByName: currentUser.name || '',
+      shippedByPhone: actorPhone,
       shippedAt: formatNowHkShort()
     };
     updateLocalBookingMeta(eventId, patch);
@@ -3705,6 +3740,8 @@ async function adminUpdateBooking(bookingId, eventId, subAction, targetDriverLog
         subAction,
         adminId: currentUser.id,
         driverId: currentUser.id,
+        actorPhone: actorPhone,
+        adminPhone: actorPhone,
         bookingId,
         eventId,
         targetDriverLoginCode
@@ -3728,6 +3765,7 @@ async function shippedOrder(bookingId) {
   if (!confirm(`確定要將訂單 #${targetId} 標記為已出貨嗎？`)) return;
 
   const actorName = String(currentUser.name || currentUser.loginCode || currentUser.id || '管理員').trim();
+  const actorPhone = getCurrentActorPhone();
 
   try {
     const res = await fetch(DISPATCH_API_URL, {
@@ -3739,6 +3777,9 @@ async function shippedOrder(bookingId) {
         adminId: currentUser.id,
         shippedBy: actorName,
         shippedByName: actorName,
+        shippedByPhone: actorPhone,
+        dispatcherPhone: actorPhone,
+        adminPhone: actorPhone,
         bookingId: targetId
       })
     });
@@ -3747,8 +3788,9 @@ async function shippedOrder(bookingId) {
       alert(data.error || '標記已出貨失敗，請重試。');
       return;
     }
-    setInstantOrderShippedLocal(targetId, actorName);
+    setInstantOrderShippedLocal(targetId, actorName, actorPhone);
     recordLocalOrderAudit(targetId, 'shipped', actorName);
+    switchTab('claimed');
     await refreshOrders();
   } catch (e) {
     alert('網絡錯誤，未能標記已出貨，請稍後再試');

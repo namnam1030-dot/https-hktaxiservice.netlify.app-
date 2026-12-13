@@ -1349,6 +1349,64 @@
   </div>
 
   <script>
+  window.getCurrentDispatchAdminInfo = function() {
+    try {
+      var nameEl = document.getElementById('current-user-name');
+      var domName = nameEl ? String(nameEl.textContent || '').trim() : '';
+      var keys = Object.keys(localStorage);
+      for (var i = 0; i < keys.length; i++) {
+        var k = keys[i];
+        if (!/profile|user|session|admin|driver|auth/i.test(k)) continue;
+        var raw = localStorage.getItem(k);
+        if (!raw) continue;
+        if (raw[0] === '{') {
+          var obj = JSON.parse(raw);
+          var candidate = obj.user || obj.profile || obj.currentUser || obj;
+          if (candidate && (candidate.name || candidate.phone || candidate.mobile || candidate.tel)) {
+            return {
+              id: candidate.id || null,
+              name: candidate.name || candidate.full_name || candidate.username || (domName !== '-' ? domName : ''),
+              phone: String(candidate.phone || candidate.mobile || candidate.tel || '').trim()
+            };
+          }
+        }
+      }
+      if (domName && domName !== '-') {
+        return { id: null, name: domName, phone: '' };
+      }
+    } catch (e) {}
+    return { id: null, name: '', phone: '' };
+  };
+
+  window.resolveOrderDispatcherPhone = function(order, fallbackPhone) {
+    var fallback = String(fallbackPhone || '68815441').trim();
+    if (!order || typeof order !== 'object') return fallback;
+
+    var logs = order.reassignment_logs;
+    if (typeof logs === 'string') {
+      try { logs = JSON.parse(logs); } catch (e) { logs = null; }
+    }
+    if (Array.isArray(logs)) {
+      for (var i = logs.length - 1; i >= 0; i--) {
+        var entry = logs[i];
+        if (!entry || typeof entry !== 'object') continue;
+        var p = entry.phone || entry.admin_phone || entry.dispatcher_phone || entry.by_phone || '';
+        if (String(p).trim() !== '') {
+          return String(p).trim();
+        }
+      }
+    }
+
+    var directPhone = order.dispatcher_phone || order.admin_phone || order.dispatched_by_phone || '';
+    if (String(directPhone).trim() !== '') {
+      return String(directPhone).trim();
+    }
+
+    return fallback;
+  };
+  </script>
+
+  <script>
 (function() {
   var MAX_ATTEMPTS = 3;
   var LOCK_MS = 15 * 60 * 1000;
