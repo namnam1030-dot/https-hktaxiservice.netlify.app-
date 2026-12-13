@@ -8,6 +8,7 @@ const AUDIT_LOG_STORAGE_KEY = 'taxi_dispatch_audit_logs_v1';
 const BOOKING_META_STORAGE_KEY = 'taxi_dispatch_booking_meta_v1';
 const BOOKING_SNAPSHOT_STORAGE_KEY = 'taxi_dispatch_booking_snapshots_v1';
 const BOOKING_MODIFIED_STORAGE_KEY = 'taxi_dispatch_booking_modified_v1';
+const INSTANT_SHIPPED_STORAGE_KEY = 'taxi_dispatch_instant_shipped_v1';
 const CLEAN_BADGE_STATE_PREFIX = 'taxi_clean_badge_v2_';
 const RINGTONE_CHOICE_KEY = 'taxi_driver_ringtone_choice';
 const SOUND_ENABLED_KEY = 'taxi_driver_sound_enabled';
@@ -99,6 +100,62 @@ function formatDateParts24Hk(dateObj, includeYear = false) {
     return `${yyyy}-${mo}-${dd} ${hh}:${mm}`;
   }
   return `${mo}/${dd} ${hh}:${mm}`;
+}
+
+/* ===== 即時單本地已出貨狀態暫存 ===== */
+function readInstantShippedMap() {
+  try {
+    const raw = localStorage.getItem(INSTANT_SHIPPED_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function saveInstantShippedMap(map) {
+  try {
+    localStorage.setItem(INSTANT_SHIPPED_STORAGE_KEY, JSON.stringify(map || {}));
+  } catch (e) {}
+}
+
+function setInstantOrderShippedLocal(bookingId, actorName) {
+  const key = String(bookingId || '').trim();
+  if (!key) return;
+  const map = readInstantShippedMap();
+  map[key] = {
+    shipped: true,
+    shippedBy: String(actorName || currentUser?.name || '管理員').trim(),
+    shippedAt: formatNowHkShort(),
+    ts: Date.now()
+  };
+  saveInstantShippedMap(map);
+}
+
+function clearInstantOrderShippedLocal(bookingId) {
+  const key = String(bookingId || '').trim();
+  if (!key) return;
+  const map = readInstantShippedMap();
+  if (map[key]) {
+    delete map[key];
+    saveInstantShippedMap(map);
+  }
+}
+
+function isInstantOrderShipped(order) {
+  if (!order || typeof order !== 'object') return false;
+  if (isOrderCancelled(order) || String(order.status || '').toLowerCase() === 'completed') {
+    return false;
+  }
+  const st = String(order.status || order.dispatchStatus || '').trim().toLowerCase();
+  if (st === 'shipped' || order.shipped === true || Boolean(order.shippedAt || order.shipped_at)) {
+    return true;
+  }
+  const keys = [order.bookingId, order.booking_id, order.id]
+    .map(v => String(v || '').trim())
+    .filter(Boolean);
+  const map = readInstantShippedMap();
+  return keys.some(k => Boolean(map[k] && map[k].shipped));
 }
 
 /* ===== 預約單本地跟進、客人修改偵測與已讀狀態 ===== */
@@ -408,7 +465,7 @@ function compareBookingsNewestPlaced(a, b) {
   return getBookingPlacedTimeMs(b) - getBookingPlacedTimeMs(a);
 }
 
-/* ===== 紅點標記：全部取消舊邏輯，改用乾淨「已看過數量／清單」重新建立 ===== */
+/* ===== 紅點標記 ===== */
 function clearAllBadgeElements() {
   BADGE_ELEMENT_IDS.forEach(elId => {
     const el = document.getElementById(elId);
@@ -1009,7 +1066,7 @@ function syncAvailableDriversFromData(data) {
   }
 }
 
-/* ===== 狀態時間與經手人紀錄（完整處理流水：已接單、已指派、已改派、已放出、已出貨、已完成、已取消） ===== */
+/* ===== 狀態時間與經手人紀錄 ===== */
 function readAuditLogs() {
   try {
     const raw = localStorage.getItem(AUDIT_LOG_STORAGE_KEY);
@@ -1488,7 +1545,6 @@ async function manageTriggerShipped() {
     if (targetOrderId) await shippedOrder(targetOrderId);
   }
 }
-
 window.manageTriggerShipped = manageTriggerShipped;
 
 async function manageTriggerComplete() {
@@ -2631,7 +2687,7 @@ function extractCustomerDisplayName(order) {
     if (msgContact) candidates.unshift(msgContact);
   }
 
-  const withTitle = candidates.find(c => /(?:先生|小姐|女士|生|太|太太|Mr\.?|Ms\.?|Mrs\.?)$/i.test(c));
+  const withTitle = candidates.find(c => /(?:先生|小姐|女士|生|太|太太|Mr\.?|Ms\.?|Mrs\.?) $/i.test(c));
   if (withTitle) return withTitle;
   const picked = candidates[0] || '';
   if (!picked || /^客人$/i.test(picked)) return '';
@@ -3311,6 +3367,7 @@ function renderOrders() {
 
 function buildOrderCardHtml(order, isAdmin) {
   const isCancelled = isOrderCancelled(order);
+  const isShipped = isInstantOrderShipped(order);
   const visualStatus = isCancelled ? 'cancelled' : (order.status || 'open');
   const isMine = order.claimedBy && currentUser && String(order.claimedBy.id) === String(currentUser.id);
   const cleanCustomerPhone = cleanHkPhoneDigits(order.customerPhone);
@@ -3324,12 +3381,14 @@ function buildOrderCardHtml(order, isAdmin) {
   let statusHtml = '';
   if (isCancelled) {
     statusHtml = `<span class="status-pill status-cancelled">已取消</span>`;
+  } else if (order.status === 'completed') {
+    statusHtml = `<span class="status-pill status-completed">已完成</span>`;
+  } else if (isShipped) {
+    statusHtml = `<span class="status-pill status-claimed">已出貨</span>`;
   } else if (order.status === 'open') {
     statusHtml = `<span class="status-pill status-open">待接單</span>`;
-  } else if (order.status === 'claimed') {
-    statusHtml = `<span class="status-pill status-claimed">進行中</span>`;
   } else {
-    statusHtml = `<span class="status-pill status-completed">已完成</span>`;
+    statusHtml = `<span class="status-pill status-claimed">進行中</span>`;
   }
 
   const { idHtml: ordIdHtml, subHtml: ordSubHtml } = buildOrderHeaderMetaHtml(order);
@@ -3664,8 +3723,9 @@ async function adminUpdateBooking(bookingId, eventId, subAction, targetDriverLog
 
 async function shippedOrder(bookingId) {
   if (!isCurrentUserAdmin()) return;
-  if (!bookingId) return;
-  if (!confirm(`確定要將訂單 #${bookingId} 標記為已出貨嗎？`)) return;
+  const targetId = String(bookingId || '').trim();
+  if (!targetId) return;
+  if (!confirm(`確定要將訂單 #${targetId} 標記為已出貨嗎？`)) return;
 
   const actorName = String(currentUser.name || currentUser.loginCode || currentUser.id || '管理員').trim();
 
@@ -3675,10 +3735,11 @@ async function shippedOrder(bookingId) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         action: 'shipped',
+        status: 'shipped',
         adminId: currentUser.id,
         shippedBy: actorName,
         shippedByName: actorName,
-        bookingId
+        bookingId: targetId
       })
     });
     const data = await res.json().catch(() => ({}));
@@ -3686,7 +3747,8 @@ async function shippedOrder(bookingId) {
       alert(data.error || '標記已出貨失敗，請重試。');
       return;
     }
-    recordLocalOrderAudit(bookingId, 'shipped', actorName);
+    setInstantOrderShippedLocal(targetId, actorName);
+    recordLocalOrderAudit(targetId, 'shipped', actorName);
     await refreshOrders();
   } catch (e) {
     alert('網絡錯誤，未能標記已出貨，請稍後再試');
@@ -3711,6 +3773,7 @@ async function releaseOrder(bookingId) {
       alert(data.error || '放出訂單失敗');
       return;
     }
+    clearInstantOrderShippedLocal(bookingId);
     await refreshOrders();
   } catch (e) {
     alert('放出訂單請求失敗');
@@ -3762,6 +3825,7 @@ async function completeOrder(bookingId, options = {}) {
       String(matchedOrder?.id || '').trim()
     ].filter(Boolean)));
     keysToRecord.forEach(k => {
+      clearInstantOrderShippedLocal(k);
       recordLocalOrderAudit(k, 'completed', actorName, '', {
         byAdmin: Boolean(adminActor || options?.fromAdminManage)
       });
@@ -3792,6 +3856,7 @@ async function cancelOrder(bookingId) {
       alert(data.error || '取消訂單失敗');
       return;
     }
+    clearInstantOrderShippedLocal(bookingId);
     recordLocalOrderAudit(bookingId, 'cancelled', currentUser.name);
     await refreshOrders();
   } catch (e) {

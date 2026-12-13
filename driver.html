@@ -993,6 +993,11 @@
     background: var(--sub-bg);
     color: var(--text-main);
   }
+  .manage-choice-btn.shipped {
+    background: rgba(2, 132, 199, 0.16);
+    color: var(--blue);
+    border-color: var(--blue);
+  }
   .manage-choice-btn.complete {
     background: rgba(16, 185, 129, 0.16);
     color: var(--green);
@@ -1274,6 +1279,10 @@
         <button type="button" class="manage-choice-btn release" onclick="manageTriggerRelease()">
           <span><i class="fa-solid fa-rotate-left"></i> 放出</span>
           <span>退回待接單</span>
+        </button>
+        <button type="button" class="manage-choice-btn shipped" onclick="manageTriggerShipped()">
+          <span><i class="fa-solid fa-truck-fast"></i> 已出貨</span>
+          <span>標記已出貨</span>
         </button>
         <button type="button" class="manage-choice-btn complete" onclick="manageTriggerComplete()">
           <span><i class="fa-solid fa-check"></i> 完成</span>
