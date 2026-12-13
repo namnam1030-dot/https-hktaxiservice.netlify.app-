@@ -150,7 +150,7 @@ function mergeBookingWithLocalMeta(bk) {
   const serverStatus = String(bk.dispatchStatus || '').trim().toLowerCase();
 
   if (serverStatus === 'pending' && !String(bk.assignedDriverName || '').trim() && !bk.contacted) {
-    if (localPatch.dispatchStatus === 'assigned' || localPatch.dispatchStatus === 'contacted') {
+    if (localPatch.dispatchStatus === 'assigned' || localPatch.dispatchStatus === 'contacted' || localPatch.dispatchStatus === 'shipped') {
       if (!merged.assignedDriverName && localPatch.assignedDriverName) merged.assignedDriverName = localPatch.assignedDriverName;
       if (!merged.assignedDriverId && localPatch.assignedDriverId) merged.assignedDriverId = localPatch.assignedDriverId;
       if (!merged.assignedDriverLoginCode && localPatch.assignedDriverLoginCode) merged.assignedDriverLoginCode = localPatch.assignedDriverLoginCode;
@@ -159,6 +159,8 @@ function mergeBookingWithLocalMeta(bk) {
       if (!merged.assignedAtIso && localPatch.assignedAtIso) merged.assignedAtIso = localPatch.assignedAtIso;
       if (!merged.contactedByName && localPatch.contactedByName) merged.contactedByName = localPatch.contactedByName;
       if (!merged.contactedAt && localPatch.contactedAt) merged.contactedAt = localPatch.contactedAt;
+      if (!merged.shippedByName && localPatch.shippedByName) merged.shippedByName = localPatch.shippedByName;
+      if (!merged.shippedAt && localPatch.shippedAt) merged.shippedAt = localPatch.shippedAt;
       merged.dispatchStatus = localPatch.dispatchStatus;
     }
     return merged;
@@ -187,6 +189,12 @@ function mergeBookingWithLocalMeta(bk) {
   }
   if (!merged.contactedAt && localPatch.contactedAt) {
     merged.contactedAt = localPatch.contactedAt;
+  }
+  if (!merged.shippedByName && localPatch.shippedByName) {
+    merged.shippedByName = localPatch.shippedByName;
+  }
+  if (!merged.shippedAt && localPatch.shippedAt) {
+    merged.shippedAt = localPatch.shippedAt;
   }
   if (localPatch.dispatchStatus && (!merged.dispatchStatus || merged.dispatchStatus === 'pending')) {
     merged.dispatchStatus = localPatch.dispatchStatus;
@@ -364,7 +372,13 @@ function isBookingInProgress(bk) {
     String(bk.contactedAt || bk.contacted_at || '').trim() ||
     String(bk.contactedByName || bk.contacted_by || '').trim()
   );
-  return hasDriver || isContacted || st === 'assigned' || st === 'claimed' || st === 'in_progress';
+  const isShipped = Boolean(
+    bk.shipped === true ||
+    st === 'shipped' ||
+    String(bk.shippedAt || bk.shipped_at || '').trim() ||
+    String(bk.shippedByName || bk.shipped_by || '').trim()
+  );
+  return hasDriver || isContacted || isShipped || st === 'assigned' || st === 'claimed' || st === 'in_progress';
 }
 
 function isBookingRelevantToCurrentDriver(bk) {
@@ -995,7 +1009,7 @@ function syncAvailableDriversFromData(data) {
   }
 }
 
-/* ===== 狀態時間與經手人紀錄（完整處理流水：已接單、已指派、已改派、已放出、已完成、已取消） ===== */
+/* ===== 狀態時間與經手人紀錄（完整處理流水：已接單、已指派、已改派、已放出、已出貨、已完成、已取消） ===== */
 function readAuditLogs() {
   try {
     const raw = localStorage.getItem(AUDIT_LOG_STORAGE_KEY);
@@ -1164,19 +1178,20 @@ function getOrderAuditEntries(order) {
   serverLogs.forEach(item => {
     if (!item) return;
     if (typeof item === 'string') {
-      const m = item.match(/^(已指派|已改派|已接單|已放出|已完成|已取消)\s*[·：:]\s*(.+)$/);
+      const m = item.match(/^(已指派|已改派|已接單|已放出|已出貨|已完成|已取消)\s*[·：:]\s*(.+)$/);
       const label = m ? m[1] : '處理紀錄';
       const actorPart = m ? m[2].trim() : item.trim();
       pushLogEntry(label, actorPart, order.completedAt || order.completed_at || order.reassignedAt || order.reassigned_at || order.claimedAt || order.claimed_at || '');
     } else if (typeof item === 'object') {
       const rawText = String(item.text || item.note || '').trim();
-      const m = rawText.match(/^(已指派|已改派|已接單|已放出|已完成|已取消)\s*[·：:]\s*(.+)$/);
+      const m = rawText.match(/^(已指派|已改派|已接單|已放出|已出貨|已完成|已取消)\s*[·：:]\s*(.+)$/);
       const kind = String(item.kind || '').trim().toLowerCase();
       const label = m
         ? m[1]
         : (kind === 'assign' ? '已指派' :
            kind === 'claim' ? '已接單' :
            kind === 'release' ? '已放出' :
+           kind === 'shipped' ? '已出貨' :
            kind === 'complete' ? '已完成' :
            kind === 'cancel' ? '已取消' : '已改派');
 
@@ -1216,6 +1231,12 @@ function getOrderAuditEntries(order) {
         order.claimedAt || order.claimed_at || ''
       );
     }
+  }
+
+  const shippedTime = formatAnyTimestamp(order?.shippedAt || order?.shipped_at || localMap.shipped?.time);
+  const shippedActor = String(order?.shippedBy || order?.shipped_by || localMap.shipped?.actor || '').trim();
+  if ((shippedTime || shippedActor) && !entries.some(e => e.label === '已出貨')) {
+    pushLogEntry('已出貨', shippedActor, shippedTime);
   }
 
   const isCompleted = String(order?.status || '').toLowerCase() === 'completed';
@@ -1378,7 +1399,7 @@ function matchesWeeklyOrderQuery(order, rawQuery) {
   return hay.includes(qLower);
 }
 
-/* ===== 「管理」彈窗（統一即時單與預約單派單／改派／放出等管理操作） ===== */
+/* ===== 「管理」彈窗（統一即時單與預約單派單／改派／放出／已出貨／完成／取消管理操作） ===== */
 function isInstantOrderOpenStatus(bookingId) {
   const target = String(bookingId || '').trim();
   if (!target) return false;
@@ -1411,6 +1432,8 @@ function openManageModal(bookingId, targetKind = 'instant', bookingCode = '', ev
   activeManageBookingCode = String(bookingCode || bookingId || '');
   activeManageEventId = String(eventId || '');
 
+  window.__currentManageOrderId = activeManageBookingCode || activeManageBookingId;
+
   const isPendingOpen = activeManageTargetKind === 'booking'
     ? isBookingOrderOpenStatus(activeManageBookingCode, activeManageEventId)
     : isInstantOrderOpenStatus(activeManageBookingId);
@@ -1419,6 +1442,12 @@ function openManageModal(bookingId, targetKind = 'instant', bookingCode = '', ev
   if (completeBtn) {
     completeBtn.classList.toggle('hidden', isPendingOpen);
     completeBtn.disabled = isPendingOpen;
+  }
+
+  const shippedBtn = document.getElementById('manage-shipped-btn');
+  if (shippedBtn) {
+    shippedBtn.classList.remove('hidden');
+    shippedBtn.disabled = false;
   }
 
   const backdrop = document.getElementById('manage-modal-backdrop');
@@ -1434,6 +1463,7 @@ function closeManageModal() {
   activeManageTargetKind = 'instant';
   activeManageBookingCode = '';
   activeManageEventId = '';
+  window.__currentManageOrderId = '';
   const backdrop = document.getElementById('manage-modal-backdrop');
   if (backdrop) backdrop.classList.add('hidden');
 }
@@ -1443,6 +1473,23 @@ function handleManageBackdropClick(event) {
     closeManageModal();
   }
 }
+
+async function manageTriggerShipped() {
+  const id = activeManageBookingId;
+  const kind = activeManageTargetKind;
+  const bCode = activeManageBookingCode;
+  const eId = activeManageEventId;
+  closeManageModal();
+
+  if (kind === 'booking') {
+    if (bCode || eId) await adminUpdateBooking(bCode, eId, 'shipped');
+  } else {
+    const targetOrderId = String(bCode || id || '').trim();
+    if (targetOrderId) await shippedOrder(targetOrderId);
+  }
+}
+
+window.manageTriggerShipped = manageTriggerShipped;
 
 async function manageTriggerComplete() {
   const id = activeManageBookingId;
@@ -2901,7 +2948,6 @@ function buildDriverTrackSectionHtml(record, kind, driverName, driverPlate, driv
     `;
   }
 
-  // 司機帳號登入：唔顯示綠色框的接單司機本人資料；如由管理員指派，喺同一位置寫明由邊位管理員指派
   const assignedByAdmin = isAssignedByAdminRecord(record);
   const assignerName = extractAdminAssignerName(record);
   if (!assignedByAdmin && !assignerName) return '';
@@ -2930,23 +2976,27 @@ function buildBookingCardHtml(bk) {
   const assignedName = String(bk.assignedDriverName || bk.claimedBy?.name || '').trim();
   const assignedPlate = String(bk.assignedDriverPlate || bk.claimedBy?.plate || '').trim();
   const assignedPhone = String(bk.assignedDriverPhone || bk.claimedBy?.phone || '').trim();
-  const assignedPhoneDigits = cleanHkPhoneDigits(assignedPhone);
   const contactedByName = String(bk.contactedByName || bk.contacted_by || '').trim();
   const contactedAt = formatAnyTimestamp(bk.contactedAt || bk.contacted_at || '');
+  const shippedByName = String(bk.shippedByName || bk.shipped_by || '').trim();
+  const shippedAt = formatAnyTimestamp(bk.shippedAt || bk.shipped_at || '');
   const isAssignedToMe = isBookingAssignedToCurrentUser(bk);
   const inProgress = isBookingInProgress(bk);
   const hasModifiedUnread = Boolean(bk.modifiedUnread);
   const modSummaryList = Array.isArray(bk.modifiedSummary) ? bk.modifiedSummary : [];
 
   const isCompleted = status === 'completed';
+  const isShipped = status === 'shipped' || Boolean(shippedByName || shippedAt);
   const isContacted = status === 'contacted' || Boolean(contactedByName || contactedAt);
-  const isClaimed = !isCompleted && (inProgress || Boolean(assignedName) || isContacted);
+  const isClaimed = !isCompleted && (inProgress || Boolean(assignedName) || isContacted || isShipped);
   const visualStatus = isCompleted ? 'completed' : (isClaimed ? 'claimed' : 'open');
   const canViewCustomerInfo = Boolean(isClaimed && (isAssignedToMe || isAdmin));
 
   let statusHtml = `<span class="status-pill status-open">待接單</span>`;
   if (isCompleted) {
     statusHtml = `<span class="status-pill status-completed">已完成</span>`;
+  } else if (isShipped) {
+    statusHtml = `<span class="status-pill status-claimed">已出貨</span>`;
   } else if (isContacted) {
     statusHtml = `<span class="status-pill status-claimed">已聯絡</span>`;
   } else if (isClaimed) {
@@ -2994,13 +3044,19 @@ function buildBookingCardHtml(bk) {
        </div>`
     : '';
 
+  const shippedLine = (shippedByName || shippedAt)
+    ? `<div style="margin-top:4px; font-weight:800;">
+         <i class="fa-solid fa-truck-fast"></i> 已出貨${shippedByName ? `：${escapeDriverHtml(shippedByName)}` : ''}${shippedAt ? `（${escapeDriverHtml(shippedAt)}）` : ''}
+       </div>`
+    : '';
+
   const driverTrackSection = buildDriverTrackSectionHtml(
     bk,
     'booking',
     assignedName,
     assignedPlate,
     assignedPhone,
-    contactedLine
+    `${contactedLine}${shippedLine}`
   );
 
   const scheduledTimeStr = normalize24HourTimeStr(
@@ -3532,6 +3588,7 @@ async function adminUpdateBooking(bookingId, eventId, subAction, targetDriverLog
   if (!currentUser) return;
   if (subAction === 'release' && !confirm(`確定要放出預約單 #${bookingId || eventId} 嗎？`)) return;
   if (subAction === 'contacted' && !confirm(`確定要將預約單 #${bookingId || eventId} 標記為已聯絡嗎？`)) return;
+  if (subAction === 'shipped' && !confirm(`確定要將預約單 #${bookingId || eventId} 標記為已出貨嗎？`)) return;
 
   const targetDriver = targetDriverLoginCode ? findDriverByCode(targetDriverLoginCode) : null;
   if (subAction === 'assign' || subAction === 'reassign') {
@@ -3556,7 +3613,9 @@ async function adminUpdateBooking(bookingId, eventId, subAction, targetDriverLog
       assignedDriverPhone: '',
       assignedAtIso: '',
       contactedByName: '',
-      contactedAt: ''
+      contactedAt: '',
+      shippedByName: '',
+      shippedAt: ''
     };
     updateLocalBookingMeta(eventId, cleanPatch, true);
     updateLocalBookingMeta(bookingId, cleanPatch, true);
@@ -3565,6 +3624,14 @@ async function adminUpdateBooking(bookingId, eventId, subAction, targetDriverLog
       dispatchStatus: 'contacted',
       contactedByName: currentUser.name || '',
       contactedAt: formatNowHkShort()
+    };
+    updateLocalBookingMeta(eventId, patch);
+    updateLocalBookingMeta(bookingId, patch);
+  } else if (subAction === 'shipped') {
+    const patch = {
+      dispatchStatus: 'shipped',
+      shippedByName: currentUser.name || '',
+      shippedAt: formatNowHkShort()
     };
     updateLocalBookingMeta(eventId, patch);
     updateLocalBookingMeta(bookingId, patch);
@@ -3592,6 +3659,37 @@ async function adminUpdateBooking(bookingId, eventId, subAction, targetDriverLog
     await refreshOrders();
   } catch (e) {
     alert('更新預約單請求失敗');
+  }
+}
+
+async function shippedOrder(bookingId) {
+  if (!isCurrentUserAdmin()) return;
+  if (!bookingId) return;
+  if (!confirm(`確定要將訂單 #${bookingId} 標記為已出貨嗎？`)) return;
+
+  const actorName = String(currentUser.name || currentUser.loginCode || currentUser.id || '管理員').trim();
+
+  try {
+    const res = await fetch(DISPATCH_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'shipped',
+        adminId: currentUser.id,
+        shippedBy: actorName,
+        shippedByName: actorName,
+        bookingId
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.success === false) {
+      alert(data.error || '標記已出貨失敗，請重試。');
+      return;
+    }
+    recordLocalOrderAudit(bookingId, 'shipped', actorName);
+    await refreshOrders();
+  } catch (e) {
+    alert('網絡錯誤，未能標記已出貨，請稍後再試');
   }
 }
 
