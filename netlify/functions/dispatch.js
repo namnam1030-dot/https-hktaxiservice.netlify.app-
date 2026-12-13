@@ -3051,6 +3051,87 @@ exports.handler = async function (event) {
         };
       }
 
+      if (action === 'shipped') {
+        const cleanBookingId = String(bookingId).trim().replace(/^#/, '');
+        const currentRows = await sbRequest(
+          `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&limit=1`
+        ).catch(() => []);
+        const currentOrder = Array.isArray(currentRows) ? currentRows[0] : null;
+
+        if (!currentOrder) {
+          return {
+            statusCode: 404,
+            headers,
+            body: JSON.stringify({ success: false, error: '搵唔到該訂單' })
+          };
+        }
+
+        const nowIso = new Date().toISOString();
+        const actorName =
+          adminAuth.adminUser?.display_name ||
+          adminAuth.adminUser?.login_code ||
+          String(body.shippedBy || body.operatorName || '').trim() ||
+          '管理員';
+        const actorPhone = adminAuth.adminUser?.phone || '';
+        const shippedLogText = `已出貨 · ${actorName}`;
+        const prevLogs = Array.isArray(currentOrder?.reassignment_logs)
+          ? currentOrder.reassignment_logs
+          : parseReassignmentLogsFromRow(currentOrder);
+        const nextLogs = [
+          ...prevLogs,
+          {
+            kind: 'shipped',
+            by: actorName,
+            from: null,
+            to: currentOrder?.claimed_by_name || null,
+            at: nowIso,
+            timeLabel: formatTimeHK(nowIso),
+            text: shippedLogText
+          }
+        ];
+
+        const baseShippedPatch = {
+          status: 'shipped',
+          shipped_at: nowIso
+        };
+
+        const fullShippedPatch = {
+          ...baseShippedPatch,
+          shipped_by: actorName,
+          reassignment_logs: nextLogs
+        };
+
+        const updated = await patchOrderSafe(
+          `booking_id=eq.${encodeURIComponent(cleanBookingId)}`,
+          fullShippedPatch,
+          baseShippedPatch
+        );
+
+        const mergedShippedRow = {
+          ...(Array.isArray(updated) && updated[0] ? updated[0] : currentOrder),
+          status: 'shipped',
+          shipped_at: (Array.isArray(updated) && updated[0]?.shipped_at) || nowIso,
+          shipped_by: (Array.isArray(updated) && updated[0]?.shipped_by) || actorName,
+          reassignment_logs:
+            Array.isArray(updated?.[0]?.reassignment_logs) && updated[0].reassignment_logs.length > 0
+              ? updated[0].reassignment_logs
+              : nextLogs
+        };
+
+        return {
+          statusCode: 200,
+          headers,
+          body: JSON.stringify({
+            success: true,
+            status: 'shipped',
+            shippedAt: mergedShippedRow.shipped_at,
+            shippedByName: actorName,
+            shippedByPhone: actorPhone,
+            order: formatOrderForRole(mergedShippedRow, 'admin')
+          })
+        };
+      }
+
       if (action === 'release') {
         const currentRows = await sbRequest(
           `instant_orders?booking_id=eq.${encodeURIComponent(bookingId)}&limit=1`
