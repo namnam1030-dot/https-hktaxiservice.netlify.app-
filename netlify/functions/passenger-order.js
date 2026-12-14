@@ -212,12 +212,27 @@ exports.handler = async function (event) {
     return lines.join('\n');
   }
 
+  function isOrderShipped(row) {
+    if (!row || typeof row !== 'object') return false;
+    const s = String(row.status || '').trim().toLowerCase();
+    if (s === 'shipped' || s === 'matched' || s === 'driver_matched' || s === 'paired') {
+      return true;
+    }
+    return Boolean(row.shipped_at || row.matched_at);
+  }
+
+  function getActiveStartTimestampIso(row) {
+    return row?.claimed_at || row?.accepted_at || row?.assigned_at || row?.updated_at || row?.created_at || null;
+  }
+
   function formatSafeOrder(row) {
-    const isClaimed = row.status === 'claimed' || row.status === 'completed';
+    const shipped = isOrderShipped(row);
+    const isClaimed = shipped || row.status === 'claimed' || row.status === 'completed';
     const rawDriverPhone = isClaimed && row.claimed_by_phone
       ? normalizeDigits(row.claimed_by_phone)
       : '';
     const isCancelled = row.status === 'cancelled';
+    const activeStartAt = getActiveStartTimestampIso(row);
 
     return {
       bookingId: row.booking_id,
@@ -237,6 +252,8 @@ exports.handler = async function (event) {
       driverPhone: rawDriverPhone,
       driverName: isClaimed ? (row.claimed_by_name || '') : '',
       driverPlate: isClaimed ? (row.claimed_by_plate || '') : '',
+      activeStartAt: activeStartAt,
+      shippedAt: row.shipped_at || row.matched_at || null,
       cancelledAt: row.cancelled_at || null,
       cancelledBy: isCancelled ? (row.cancelled_by || '客人自行取消') : null
     };
@@ -286,8 +303,19 @@ exports.handler = async function (event) {
       return row;
     }
 
-    if (status === 'matching' || status === 'pairing' || status === 'assigned' || status === 'accepted') {
-      const refRaw = row.claimed_at || row.updated_at || row.created_at;
+    const isUnshippedInProgressStatus =
+      !isOrderShipped(row) &&
+      (status === 'matching' ||
+        status === 'pairing' ||
+        status === 'assigned' ||
+        status === 'accepted' ||
+        status === 'claimed' ||
+        status === 'in_progress' ||
+        status === 'dispatched' ||
+        status === 'dispatching');
+
+    if (isUnshippedInProgressStatus) {
+      const refRaw = getActiveStartTimestampIso(row);
       const refMs = refRaw ? Date.parse(refRaw) : NaN;
       if (Number.isFinite(refMs) && nowMs - refMs >= MATCHING_TIMEOUT_MS) {
         try {
@@ -319,7 +347,7 @@ exports.handler = async function (event) {
     }
 
     if (status === 'claimed') {
-      const refRaw = row.claimed_at || row.updated_at || row.created_at;
+      const refRaw = getActiveStartTimestampIso(row);
       const refMs = refRaw ? Date.parse(refRaw) : NaN;
       if (Number.isFinite(refMs) && nowMs - refMs >= CLAIMED_TIMEOUT_MS) {
         const doneActorName = row.claimed_by_name || '系統自動完成';
