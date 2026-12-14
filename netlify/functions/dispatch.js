@@ -2649,7 +2649,6 @@ exports.handler = async function (event) {
         }
       }
 
-      /* ===== 司機接單直接跳到成功配對狀態；管理員接單先入配對中，按已出貨才成功配對 ===== */
       if (action === 'claim') {
         const { bookingId, driverId } = body;
         console.log('[DISPATCH DEBUG CLAIM]', { bookingId, driverId });
