@@ -242,6 +242,10 @@ function mapCompletedBookingToOrderItem(bk) {
     startIso: bk.startIso || null,
     status: 'completed',
     statusBucket: 'completed',
+    matchStatus: 'matched',
+    isMatched: true,
+    matchedAt: bk.claimedAt || null,
+    matchedAtIso: bk.claimedAtIso || null,
     eventAtIso: doneAtIso,
     createdAt: bk.createdAt || '剛剛',
     createdAtIso: bk.createdAtIso || null,
@@ -848,7 +852,6 @@ exports.handler = async function (event) {
     return data;
   }
 
-  /* ===== 錯 3 次防撞鎖定（Supabase 優先 + 記憶體降級） ===== */
   async function checkRateLimit(rateKey) {
     const nowMs = Date.now();
     try {
@@ -939,6 +942,7 @@ exports.handler = async function (event) {
       });
     } catch (err) {
       const msg = String(err?.message || '');
+      console.warn('[DISPATCH PATCH WARN]', { filterQuery, message: msg });
       if (fallbackPatch && /schema cache|column|does not exist|could not find/i.test(msg)) {
         return await sbRequest(`instant_orders?${filterQuery}`, {
           method: 'PATCH',
@@ -1118,6 +1122,7 @@ exports.handler = async function (event) {
             text: formatAssignLineText('已指派', byVal, row.claimed_by_name)
           });
         } else {
+          const isDriverMatched = Boolean(row.matched_at) && !row.assigned_by_admin;
           pushLog({
             kind: 'claim',
             by: row.claimed_by_name,
@@ -1125,13 +1130,15 @@ exports.handler = async function (event) {
             to: row.claimed_by_name,
             at: row.claimed_at,
             timeLabel: formatTimeHK(row.claimed_at),
-            text: `已接單 · ${row.claimed_by_name}`
+            text: isDriverMatched
+              ? `已接單 · ${row.claimed_by_name}（已成功配對）`
+              : `已接單 · ${row.claimed_by_name}`
           });
         }
       }
     }
 
-    const shippedAtVal = row.shipped_at || row.matched_at || null;
+    const shippedAtVal = row.shipped_at || null;
     if (shippedAtVal || row.shipped_by) {
       const shipActor = String(row.shipped_by || '管理員').trim();
       pushLog({
@@ -1540,7 +1547,14 @@ exports.handler = async function (event) {
 
   function normalizeOrderStatusBucket(statusVal) {
     const s = String(statusVal || '').trim().toLowerCase();
-    if (s === 'claimed' || s === 'in_progress' || s === 'ongoing' || s === 'active') {
+    if (
+      s === 'claimed' ||
+      s === 'matched' ||
+      s === 'shipped' ||
+      s === 'in_progress' ||
+      s === 'ongoing' ||
+      s === 'active'
+    ) {
       return 'claimed';
     }
     if (s === 'completed' || s === 'done' || s === 'finished') {
@@ -1733,11 +1747,21 @@ exports.handler = async function (event) {
       row.full_message ||
       '';
 
+    const rawStatus = String(row.status || '').trim().toLowerCase();
+    const isMatchedOrder = Boolean(
+      row.claimed_by_profile_id &&
+      (row.matched_at || rawStatus === 'claimed' || rawStatus === 'matched' || rawStatus === 'shipped' || rawStatus === 'completed')
+    );
+
     return {
       id: row.id,
       bookingId: row.booking_id,
       status: row.status,
       statusBucket,
+      matchStatus: isMatchedOrder ? 'matched' : 'unmatched',
+      isMatched: isMatchedOrder,
+      matchedAt: row.matched_at ? formatTimeHK(row.matched_at) : claimedAtDisplay,
+      matchedAtIso: row.matched_at || row.claimed_at || null,
       eventAtIso: eventMs > 0 ? new Date(eventMs).toISOString() : null,
       createdAt: formatTimeHK(row.created_at) || '剛剛',
       createdAtIso: row.created_at || null,
@@ -1839,7 +1863,7 @@ exports.handler = async function (event) {
         continue;
       }
 
-      if (status === 'claimed') {
+      if (status === 'claimed' || status === 'matched') {
         const refRaw = row.claimed_at || row.updated_at || row.created_at;
         const refMs = refRaw ? Date.parse(refRaw) : NaN;
         if (Number.isFinite(refMs) && nowMs - refMs >= CLAIMED_TIMEOUT_MS) {
@@ -1863,7 +1887,7 @@ exports.handler = async function (event) {
 
           try {
             const patched = await patchOrderSafe(
-              `booking_id=eq.${encodeURIComponent(bookingIdStr)}&status=eq.claimed`,
+              `booking_id=eq.${encodeURIComponent(bookingIdStr)}&status=in.(claimed,matched)`,
               {
                 status: 'completed',
                 completed_at: nowIso,
@@ -2078,7 +2102,6 @@ exports.handler = async function (event) {
         };
       }
 
-      /* ===== 工作人員落單 4 位數 PIN 驗證（含錯 3 次防撞鎖定） ===== */
       if (action === 'verify_staff_pin' || action === 'verify-staff-pin') {
         const inputPin = normalizeDigits(body.pin ?? body.staffPin ?? body.password ?? '').slice(0, 4);
         const loginCodeHint = String(body.loginCode || body.staffCode || '').trim();
@@ -2602,8 +2625,11 @@ exports.handler = async function (event) {
         }
       }
 
+      /* ===== 司機接單直接跳到成功配對狀態 ===== */
       if (action === 'claim') {
         const { bookingId, driverId } = body;
+        console.log('[DISPATCH DEBUG CLAIM]', { bookingId, driverId });
+
         if (!bookingId || !driverId || !isUuid(driverId)) {
           return {
             statusCode: 400,
@@ -2645,7 +2671,10 @@ exports.handler = async function (event) {
 
         const nowIso = new Date().toISOString();
         const actorName = driver.display_name || driver.login_code || '司機';
-        const claimLogText = `已接單 · ${actorName}`;
+        const isDriverAccount = String(driver.role || '').toLowerCase() === 'driver';
+        const claimLogText = isDriverAccount
+          ? `已接單 · ${actorName}（已成功配對）`
+          : `已接單 · ${actorName}`;
         const prevLogs = Array.isArray(targetOrder?.reassignment_logs)
           ? targetOrder.reassignment_logs
           : parseReassignmentLogsFromRow(targetOrder);
@@ -2669,7 +2698,8 @@ exports.handler = async function (event) {
           claimed_by_phone: driver.phone,
           claimed_by_plate: driver.plate_no || '',
           assigned_by_admin: false,
-          claimed_at: nowIso
+          claimed_at: nowIso,
+          ...(isDriverAccount ? { matched_at: nowIso } : {})
         };
 
         const fullClaimPatch = {
@@ -2698,17 +2728,34 @@ exports.handler = async function (event) {
 
         const mergedClaimRow = {
           ...updated[0],
-          reassignment_logs: Array.isArray(updated[0].reassignment_logs) && updated[0].reassignment_logs.length > 0
-            ? updated[0].reassignment_logs
-            : nextLogs
+          matched_at: updated[0].matched_at || (isDriverAccount ? nowIso : null),
+          reassignment_logs:
+            Array.isArray(updated[0].reassignment_logs) && updated[0].reassignment_logs.length > 0
+              ? updated[0].reassignment_logs
+              : nextLogs
         };
+
+        const formattedOrder = formatOrderForRole(mergedClaimRow, driver.role || 'driver');
+        if (isDriverAccount) {
+          formattedOrder.matchStatus = 'matched';
+          formattedOrder.isMatched = true;
+          formattedOrder.matchedAt = formatTimeHK(mergedClaimRow.matched_at || nowIso);
+          formattedOrder.matchedAtIso = mergedClaimRow.matched_at || nowIso;
+        }
 
         return {
           statusCode: 200,
           headers,
           body: JSON.stringify({
             success: true,
-            order: formatOrderForRole(mergedClaimRow, 'driver')
+            ...(isDriverAccount
+              ? {
+                  matchStatus: 'matched',
+                  isMatched: true,
+                  matchedAt: mergedClaimRow.matched_at || nowIso
+                }
+              : {}),
+            order: formattedOrder
           })
         };
       }
@@ -3059,7 +3106,7 @@ exports.handler = async function (event) {
 
         const isReassign = action === 'reassign';
         const linePrefix = isReassign ? '已改派' : '已指派';
-        const statusFilter = isReassign ? 'status=eq.claimed' : 'status=eq.open';
+        const statusFilter = isReassign ? 'status=in.(claimed,matched)' : 'status=eq.open';
         const nowIso = new Date().toISOString();
         const actorName =
           adminAuth.adminUser?.display_name ||
@@ -3171,7 +3218,7 @@ exports.handler = async function (event) {
           String(currentOrder.claimed_by_name || '').trim()
         );
 
-        if (currentStatus !== 'claimed' || !hasAssignedDriver) {
+        if ((currentStatus !== 'claimed' && currentStatus !== 'matched') || !hasAssignedDriver) {
           return {
             statusCode: 409,
             headers,
@@ -3186,6 +3233,18 @@ exports.handler = async function (event) {
         const shipper = await resolveShippedActor(adminAuth, body);
         const actorName = shipper.name;
         const actorPhone = shipper.phone;
+
+        console.log('[DISPATCH DEBUG SHIPPED]', {
+          bookingId: cleanBookingId,
+          currentStatus,
+          adminId,
+          adminUser: adminAuth.adminUser?.display_name || adminAuth.adminUser?.login_code,
+          shippedByUserId: body.shippedByUserId,
+          shippedByName: body.shippedByName,
+          resolvedActorName: actorName,
+          claimedByName: currentOrder.claimed_by_name
+        });
+
         const shippedLogText = `已出貨 · ${actorName}`;
         const prevLogs = Array.isArray(currentOrder?.reassignment_logs)
           ? currentOrder.reassignment_logs
@@ -3215,7 +3274,7 @@ exports.handler = async function (event) {
         };
 
         const updated = await patchOrderSafe(
-          `booking_id=eq.${encodeURIComponent(cleanBookingId)}&status=eq.claimed`,
+          `booking_id=eq.${encodeURIComponent(cleanBookingId)}&status=in.(claimed,matched)`,
           fullShippedPatch,
           baseShippedPatch
         );
@@ -3295,6 +3354,7 @@ exports.handler = async function (event) {
           claimed_by_plate: null,
           assigned_by_admin: false,
           claimed_at: null,
+          matched_at: null,
           remarks: cleanedRemarks
         };
 
