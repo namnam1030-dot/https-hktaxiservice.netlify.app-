@@ -2737,11 +2737,35 @@ exports.handler = async function (event) {
           reassignment_logs: nextLogs
         };
 
-        const updated = await patchOrderSafe(
-          `booking_id=eq.${encodeURIComponent(bookingId)}&status=eq.open`,
-          fullClaimPatch,
-          baseClaimPatch
-        );
+        let updated = null;
+        try {
+          updated = await patchOrderSafe(
+            `booking_id=eq.${encodeURIComponent(bookingId)}&status=eq.open`,
+            fullClaimPatch,
+            baseClaimPatch
+          );
+        } catch (claimErr) {
+          const errMsg = String(claimErr?.message || '');
+          if (/instant_orders_status_check|violates check constraint/i.test(errMsg)) {
+            const fallbackClaimedPatch = {
+              ...fullClaimPatch,
+              status: 'claimed',
+              matched_at: isDriverAccount ? nowIso : null
+            };
+            const fallbackBaseClaimedPatch = {
+              ...baseClaimPatch,
+              status: 'claimed',
+              matched_at: isDriverAccount ? nowIso : null
+            };
+            updated = await patchOrderSafe(
+              `booking_id=eq.${encodeURIComponent(bookingId)}&status=eq.open`,
+              fallbackClaimedPatch,
+              fallbackBaseClaimedPatch
+            );
+          } else {
+            throw claimErr;
+          }
+        }
 
         if (!Array.isArray(updated) || updated.length === 0) {
           return {
