@@ -2800,12 +2800,14 @@ exports.handler = async function (event) {
           formattedOrder.matchedAtIso = null;
         }
 
+        formattedOrder.statusBucket = 'claimed';
         return {
           statusCode: 200,
           headers,
           body: JSON.stringify({
             success: true,
             status: formattedOrder.status,
+            statusBucket: 'claimed',
             matchStatus: formattedOrder.matchStatus,
             isMatched: formattedOrder.isMatched,
             passengerStatusText: formattedOrder.passengerStatusText,
