@@ -409,13 +409,6 @@ function formatCalendarBookingEvent(ev) {
     (assignedDriverId || assignedDriverLoginCode || assignedDriverName)
   );
 
-  const assignedByAdmin =
-    !isAssignedToDriver
-      ? false
-      : priv.assignedByAdmin !== undefined
-        ? priv.assignedByAdmin === true || String(priv.assignedByAdmin).toLowerCase() === 'true'
-        : true;
-
   return {
     id: ev.id,
     bookingId,
@@ -455,7 +448,7 @@ function formatCalendarBookingEvent(ev) {
     claimedBy,
     claimedAt: assignedAtIso ? formatTimeHK(assignedAtIso) : null,
     claimedAtIso: assignedAtIso || null,
-    assignedByAdmin,
+    assignedByAdmin: Boolean(priv.assignedByAdmin ?? assignedDriverName),
     contacted: Boolean(!isReleasedPending && (contactedAtIso || contactedByName || dispatchStatus === 'contacted' || dispatchStatus === 'completed')),
     contactedAt: contactedAtDisplay,
     contactedAtIso,
@@ -676,7 +669,6 @@ async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {} })
         assignedDriverName: null,
         assignedDriverPhone: null,
         assignedDriverPlate: null,
-        assignedByAdmin: false,
         assignedAt: null,
         contactedAt: null,
         contactedByName: null,
@@ -690,7 +682,6 @@ async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {} })
         ...(patch.assignedDriverName !== undefined ? { assignedDriverName: String(patch.assignedDriverName) } : {}),
         ...(patch.assignedDriverPhone !== undefined ? { assignedDriverPhone: String(patch.assignedDriverPhone) } : {}),
         ...(patch.assignedDriverPlate !== undefined ? { assignedDriverPlate: String(patch.assignedDriverPlate) } : {}),
-        ...(patch.assignedByAdmin !== undefined ? { assignedByAdmin: Boolean(patch.assignedByAdmin) } : {}),
         ...(patch.dispatchStatus === 'assigned'
           ? { assignedAt: String(patch.assignedAt || nowIso) }
           : {}),
@@ -1731,14 +1722,6 @@ exports.handler = async function (event) {
     };
   }
 
-  function resolveAssignedByAdminForRow(row, isMatchedOrder) {
-    if (!isMatchedOrder) return false;
-    if (row && row.assigned_by_admin !== undefined && row.assigned_by_admin !== null) {
-      return row.assigned_by_admin === true || String(row.assigned_by_admin).toLowerCase() === 'true';
-    }
-    return false;
-  }
-
   function formatOrderForRole(row, role) {
     if (!row) return null;
     const isAdmin = String(role || '').toLowerCase() === 'admin';
@@ -1782,8 +1765,6 @@ exports.handler = async function (event) {
       row.claimed_by_profile_id &&
       (row.matched_at || rawStatus === 'claimed' || rawStatus === 'matched' || rawStatus === 'shipped' || rawStatus === 'completed')
     );
-    const assignedByAdmin = resolveAssignedByAdminForRow(row, isMatchedOrder);
-    const isDriverClaimedOrder = Boolean(isMatchedOrder && !assignedByAdmin);
 
     const passengerStatusText =
       statusBucket === 'cancelled'
@@ -1827,8 +1808,7 @@ exports.handler = async function (event) {
       claimedBy,
       claimedAt: claimedAtDisplay,
       claimedAtIso: row.claimed_at || null,
-      assignedByAdmin,
-      isDriverClaimedOrder,
+      assignedByAdmin: Boolean(row.assigned_by_admin),
       reassignedBy: reassignInfo.reassignedBy,
       reassignedFrom: reassignInfo.reassignedFrom,
       reassignedTo: reassignInfo.reassignedTo,
@@ -1906,8 +1886,10 @@ exports.handler = async function (event) {
         continue;
       }
 
-      if (status === 'claimed' || status === 'matched') {
-        const refRaw = row.claimed_at || row.updated_at || row.created_at;
+      if (status === 'claimed' || status === 'matched' || status === 'shipped') {
+        const refRaw = status === 'shipped'
+          ? (row.shipped_at || row.claimed_at || row.updated_at || row.created_at)
+          : (row.claimed_at || row.updated_at || row.created_at);
         const refMs = refRaw ? Date.parse(refRaw) : NaN;
         if (Number.isFinite(refMs) && nowMs - refMs >= CLAIMED_TIMEOUT_MS) {
           const doneActorName = row.claimed_by_name || '系統自動完成';
@@ -1930,7 +1912,7 @@ exports.handler = async function (event) {
 
           try {
             const patched = await patchOrderSafe(
-              `booking_id=eq.${encodeURIComponent(bookingIdStr)}&status=in.(claimed,matched)`,
+              `booking_id=eq.${encodeURIComponent(bookingIdStr)}&status=in.(claimed,matched,shipped)`,
               {
                 status: 'completed',
                 completed_at: nowIso,
@@ -2771,7 +2753,6 @@ exports.handler = async function (event) {
 
         const mergedClaimRow = {
           ...updated[0],
-          assigned_by_admin: false,
           matched_at: updated[0].matched_at || (isDriverAccount ? nowIso : null),
           reassignment_logs:
             Array.isArray(updated[0].reassignment_logs) && updated[0].reassignment_logs.length > 0
@@ -2793,8 +2774,6 @@ exports.handler = async function (event) {
           headers,
           body: JSON.stringify({
             success: true,
-            assignedByAdmin: formattedOrder.assignedByAdmin,
-            isDriverClaimedOrder: formattedOrder.isDriverClaimedOrder,
             ...(isDriverAccount
               ? {
                   matchStatus: 'matched',
@@ -3044,8 +3023,7 @@ exports.handler = async function (event) {
             assignedDriverLoginCode: me.login_code || '',
             assignedDriverName: me.display_name || actorName,
             assignedDriverPhone: me.phone || '',
-            assignedDriverPlate: me.plate_no || '',
-            assignedByAdmin: false
+            assignedDriverPlate: me.plate_no || ''
           };
         } else if (subAction === 'assign' || subAction === 'reassign') {
           if (!targetDriverLoginCode) {
@@ -3072,8 +3050,7 @@ exports.handler = async function (event) {
             assignedDriverLoginCode: dUser.login_code || '',
             assignedDriverName: dUser.display_name,
             assignedDriverPhone: dUser.phone || '',
-            assignedDriverPlate: dUser.plate_no || '',
-            assignedByAdmin: true
+            assignedDriverPlate: dUser.plate_no || ''
           };
         } else if (subAction === 'release') {
           patch = {
@@ -3083,7 +3060,6 @@ exports.handler = async function (event) {
             assignedDriverName: '',
             assignedDriverPhone: '',
             assignedDriverPlate: '',
-            assignedByAdmin: false,
             contactedAt: '',
             contactedByName: ''
           };
@@ -3227,7 +3203,6 @@ exports.handler = async function (event) {
 
         const mergedUpdatedRow = {
           ...updated[0],
-          assigned_by_admin: true,
           reassigned_by: updated[0].reassigned_by || actorName,
           reassigned_from: updated[0].reassigned_from ?? prevDriverName,
           reassigned_to: updated[0].reassigned_to || targetDriverName,
@@ -3432,7 +3407,6 @@ exports.handler = async function (event) {
         const releasedOrder = rawReleased
           ? {
               ...rawReleased,
-              assigned_by_admin: false,
               reassignment_logs: Array.isArray(rawReleased.reassignment_logs) && rawReleased.reassignment_logs.length > 0
                 ? rawReleased.reassignment_logs
                 : nextLogs
@@ -3536,683 +3510,3 @@ exports.handler = async function (event) {
     };
   }
 };
-```[span_2](start_span)[span_2](end_span)
-
----
-
-### 2. 完整版 `passenger-order.js`
-
-```javascript
-exports.handler = async function (event) {
-  const headers = {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'Content-Type',
-    'Access-Control-Allow-Methods': 'POST, OPTIONS'
-  };
-
-  if (event.httpMethod === 'OPTIONS') {
-    return { statusCode: 204, headers, body: '' };
-  }
-
-  if (event.httpMethod !== 'POST') {
-    return {
-      statusCode: 405,
-      headers,
-      body: JSON.stringify({ success: false, error: '只支援 POST 請求' })
-    };
-  }
-
-  const supabaseUrl = process.env.SUPABASE_URL;
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-
-  if (!supabaseUrl || !serviceRoleKey) {
-    return {
-      statusCode: 500,
-      headers,
-      body: JSON.stringify({ success: false, error: '伺服器缺少 Supabase 設定' })
-    };
-  }
-
-  const cleanUrl = supabaseUrl.replace(/\/+$/, '');
-  const dbHeaders = {
-    apikey: serviceRoleKey,
-    Authorization: `Bearer ${serviceRoleKey}`,
-    'Content-Type': 'application/json',
-    Prefer: 'return=representation'
-  };
-
-  async function sbRequest(path, options = {}) {
-    const res = await fetch(`${cleanUrl}/rest/v1/${path}`, {
-      ...options,
-      headers: { ...dbHeaders, ...(options.headers || {}) }
-    });
-    const text = await res.text();
-    let data = null;
-    try {
-      data = text ? JSON.parse(text) : null;
-    } catch {
-      data = text;
-    }
-    if (!res.ok) {
-      throw new Error(typeof data === 'string' ? data : (data?.message || `請求失敗 (${res.status})`));
-    }
-    return data;
-  }
-
-  async function patchOrderSafe(path, fullPatch, fallbackPatch) {
-    try {
-      return await sbRequest(path, {
-        method: 'PATCH',
-        body: JSON.stringify(fullPatch)
-      });
-    } catch (err) {
-      const msg = String(err?.message || '');
-      if (fallbackPatch && /column|does not exist|schema cache/i.test(msg)) {
-        return await sbRequest(path, {
-          method: 'PATCH',
-          body: JSON.stringify(fallbackPatch)
-        });
-      }
-      throw err;
-    }
-  }
-
-  function parseDiscordWebhook(url) {
-    if (!url) return null;
-    const match = String(url).match(/\/webhooks\/(\d+)\/([^/?#]+)/);
-    return match ? { id: match[1], token: match[2] } : null;
-  }
-
-  async function cleanupExternalMessagesOnCancel(row = {}) {
-    if (process.env.SKIP_EXTERNAL_NOTIFY === 'true' || !row) return;
-
-    const tasks = [];
-
-    const tgToken = process.env.TELEGRAM_BOT_TOKEN;
-    const tgChatId =
-      row.telegram_chat_id ||
-      row.tg_chat_id ||
-      process.env.TELEGRAM_CHAT_ID_INSTANT ||
-      process.env.TELEGRAM_CHAT_ID_BOOKING ||
-      '';
-    const tgMsgIdRaw = row.telegram_message_id || row.tg_message_id || '';
-    const parsedTgMsgId = parseInt(String(tgMsgIdRaw).trim(), 10);
-
-    if (tgToken && tgChatId && Number.isFinite(parsedTgMsgId)) {
-      tasks.push(
-        fetch(`https://api.telegram.org/bot${tgToken}/deleteMessage`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            chat_id: String(tgChatId).trim(),
-            message_id: parsedTgMsgId
-          })
-        })
-          .then(async (res) => {
-            const json = await res.json().catch(() => null);
-            if (!res.ok || !json?.ok) {
-              console.warn('[Passenger Cancel Telegram Delete]', json?.description || res.status);
-            }
-          })
-          .catch((e) => {
-            console.warn('[Passenger Cancel Telegram Delete Error]', e?.message || e);
-          })
-      );
-    }
-
-    const dcMsgId = String(row.discord_message_id || row.dc_message_id || '').trim();
-    const dcBotToken = process.env.DISCORD_BOT_TOKEN;
-    const dcChannelId = String(row.discord_channel_id || row.dc_channel_id || '').trim();
-    const dcWebhook =
-      process.env.DISCORD_WEBHOOK_INSTANT ||
-      process.env.DISCORD_WEBHOOK_BOOKING ||
-      '';
-
-    if (dcMsgId) {
-      if (dcBotToken && dcChannelId) {
-        tasks.push(
-          fetch(
-            `https://discord.com/api/v10/channels/${encodeURIComponent(dcChannelId)}/messages/${encodeURIComponent(dcMsgId)}`,
-            {
-              method: 'DELETE',
-              headers: { Authorization: `Bot ${dcBotToken}` }
-            }
-          )
-            .then((res) => {
-              if (!res.ok && res.status !== 404) {
-                console.warn('[Passenger Cancel Discord Bot Delete]', res.status);
-              }
-            })
-            .catch((e) => {
-              console.warn('[Passenger Cancel Discord Bot Delete Error]', e?.message || e);
-            })
-        );
-      } else {
-        const wh = parseDiscordWebhook(dcWebhook);
-        if (wh) {
-          tasks.push(
-            fetch(
-              `https://discord.com/api/webhooks/${wh.id}/${wh.token}/messages/${encodeURIComponent(dcMsgId)}`,
-              { method: 'DELETE' }
-            )
-              .then((res) => {
-                if (!res.ok && res.status !== 404) {
-                  console.warn('[Passenger Cancel Discord Webhook Delete]', res.status);
-                }
-              })
-              .catch((e) => {
-                console.warn('[Passenger Cancel Discord Webhook Delete Error]', e?.message || e);
-              })
-          );
-        }
-      }
-    }
-
-    if (tasks.length > 0) {
-      await Promise.allSettled(tasks);
-    }
-  }
-
-  function normalizeDigits(phone) {
-    const digits = String(phone || '').replace(/\D/g, '');
-    if (digits.length > 8 && digits.startsWith('852')) {
-      return digits.slice(3);
-    }
-    return digits;
-  }
-
-  function isPhoneMatched(dbPhoneRaw, inputPhoneRaw) {
-    const dbDigits = normalizeDigits(dbPhoneRaw);
-    const inputDigits = normalizeDigits(inputPhoneRaw);
-    if (!dbDigits || inputDigits.length < 4) return false;
-    if (inputDigits.length === 4) {
-      return dbDigits.slice(-4) === inputDigits;
-    }
-    return dbDigits === inputDigits;
-  }
-
-  function buildUpdatedCustomerMessage(prevRow, nextFields) {
-    const pickup = nextFields.pickup ?? prevRow.pickup ?? '';
-    const dropoff = nextFields.dropoff ?? prevRow.dropoff ?? '';
-    const carType = nextFields.car_type ?? prevRow.car_type ?? '';
-    const passengers = nextFields.passengers ?? prevRow.passengers ?? '';
-    const luggages = nextFields.luggages ?? prevRow.luggages ?? '';
-    const remarks = nextFields.remarks ?? prevRow.remarks ?? '';
-    const estimatedFare = nextFields.estimated_fare ?? prevRow.estimated_fare ?? 0;
-    const fareMode = prevRow.fare_mode || prevRow.discount_mode || '';
-    const tunnelNote = prevRow.tunnel_note && prevRow.tunnel_note !== '無' ? ` （${prevRow.tunnel_note}）` : '';
-
-    const lines = [
-      '⚡ 即時訂單（已修改）',
-      `📍 起點：${pickup}`,
-      `🏁 終點：${dropoff}${tunnelNote}`,
-      `🚘 預約車款：${carType}`
-    ];
-    if (passengers && passengers !== '1 人') lines.push(`👥 人數：${passengers}`);
-    if (luggages && luggages !== '0 件') lines.push(`🧳 行李件數：${luggages}`);
-    if (fareMode) lines.push(`💎 收費模式：${fareMode}`);
-    lines.push(`💰 預計車費總額：HK$${estimatedFare}`);
-    if (remarks) lines.push(`📝 備注：${remarks}`);
-    return lines.join('\n');
-  }
-
-  function isOrderShipped(row) {
-    if (!row || typeof row !== 'object') return false;
-    const s = String(row.status || '').trim().toLowerCase();
-    if (s === 'shipped' || s === 'matched' || s === 'driver_matched' || s === 'paired') {
-      return true;
-    }
-    return Boolean(row.shipped_at || row.matched_at);
-  }
-
-  function isUnshippedMatchingRow(row) {
-    if (!row || typeof row !== 'object' || isOrderShipped(row)) return false;
-    const s = String(row.status || '').trim().toLowerCase();
-    return (
-      s === 'matching' ||
-      s === 'pairing' ||
-      s === 'assigned' ||
-      s === 'accepted' ||
-      s === 'claimed' ||
-      s === 'in_progress' ||
-      s === 'dispatched' ||
-      s === 'dispatching'
-    );
-  }
-
-  function getActiveStartTimestampIso(row) {
-    return row?.claimed_at || row?.accepted_at || row?.assigned_at || row?.updated_at || row?.created_at || null;
-  }
-
-  function buildPassengerStatusText(row, isMatched, isCancelled) {
-    if (isCancelled) return '狀態：已取消';
-    const st = String(row?.status || '').trim().toLowerCase();
-    if (st === 'completed' || st === 'done' || st === 'finished') return '狀態：已完成';
-    if (isMatched) return '狀態：已成功配對的士';
-    return '狀態：正在配對的士';
-  }
-
-  function formatSafeOrder(row) {
-    const shipped = isOrderShipped(row);
-    const statusLower = String(row.status || '').trim().toLowerCase();
-    const isClaimed = shipped || statusLower === 'claimed' || statusLower === 'completed';
-    const isMatched = Boolean(
-      shipped ||
-      statusLower === 'claimed' ||
-      statusLower === 'completed' ||
-      row.matched_at ||
-      row.claimed_by_profile_id ||
-      row.claimed_by_name
-    );
-    const assignedByAdmin = !isMatched
-      ? false
-      : row.assigned_by_admin !== undefined && row.assigned_by_admin !== null
-        ? (row.assigned_by_admin === true || String(row.assigned_by_admin).toLowerCase() === 'true')
-        : false;
-    const isDriverClaimedOrder = Boolean(isMatched && !assignedByAdmin);
-    const rawDriverPhone = isClaimed && row.claimed_by_phone
-      ? normalizeDigits(row.claimed_by_phone)
-      : '';
-    const isCancelled = statusLower === 'cancelled' || statusLower === 'canceled' || statusLower === 'cancelled_by_customer';
-    const activeStartAt = getActiveStartTimestampIso(row);
-
-    return {
-      bookingId: row.booking_id,
-      status: row.status,
-      matchStatus: isMatched ? 'matched' : 'unmatched',
-      isMatched,
-      assignedByAdmin,
-      isDriverClaimedOrder,
-      passengerStatusText: buildPassengerStatusText(row, isMatched, isCancelled),
-      pickup: row.pickup || '',
-      dropoff: row.dropoff || '',
-      carType: row.car_type || '',
-      fareMode: row.fare_mode || row.discount_mode || '',
-      estimatedFare: row.estimated_fare,
-      tunnelNote: row.tunnel_note || '無',
-      passengers: row.passengers || '',
-      luggages: row.luggages || '',
-      remarks: row.remarks || '',
-      customerName: row.customer_name || '客人',
-      customerMessage: row.customer_message || '',
-      canEdit: row.status === 'open',
-      driverPhone: rawDriverPhone,
-      driverName: isClaimed ? (row.claimed_by_name || '') : '',
-      driverPlate: isClaimed ? (row.claimed_by_plate || '') : '',
-      activeStartAt: activeStartAt,
-      matchedAt: row.matched_at || row.claimed_at || null,
-      shippedAt: row.shipped_at || row.matched_at || null,
-      cancelledAt: row.cancelled_at || null,
-      cancelledBy: isCancelled ? (row.cancelled_by || '客人自行取消') : null
-    };
-  }
-
-  const OPEN_TIMEOUT_CANCEL_REASON = '系統自動取消（5分鐘未接單）';
-  const MATCHING_TIMEOUT_CANCEL_REASON = '系統自動取消（8分鐘未出貨）';
-  const OPEN_TIMEOUT_MS = 5 * 60 * 1000;
-  const MATCHING_TIMEOUT_MS = 8 * 60 * 1000;
-  const CLAIMED_TIMEOUT_MS = 30 * 60 * 1000;
-
-  async function applyOrderTimeoutsIfNeeded(row) {
-    if (!row || !row.booking_id) return row;
-    const nowMs = Date.now();
-    const nowIso = new Date(nowMs).toISOString();
-    const status = String(row.status || '').trim().toLowerCase();
-    const bookingIdStr = String(row.booking_id).trim();
-
-    if (status === 'open') {
-      const createdMs = row.created_at ? Date.parse(row.created_at) : NaN;
-      if (Number.isFinite(createdMs) && nowMs - createdMs >= OPEN_TIMEOUT_MS) {
-        try {
-          const patched = await patchOrderSafe(
-            `instant_orders?booking_id=eq.${encodeURIComponent(bookingIdStr)}&status=eq.open`,
-            {
-              status: 'cancelled',
-              cancelled_at: nowIso,
-              cancelled_by: OPEN_TIMEOUT_CANCEL_REASON
-            },
-            {
-              status: 'cancelled'
-            }
-          );
-          const merged = {
-            ...row,
-            ...(Array.isArray(patched) && patched[0] ? patched[0] : {}),
-            status: 'cancelled',
-            cancelled_at: (Array.isArray(patched) && patched[0]?.cancelled_at) || nowIso,
-            cancelled_by: (Array.isArray(patched) && patched[0]?.cancelled_by) || OPEN_TIMEOUT_CANCEL_REASON
-          };
-          await cleanupExternalMessagesOnCancel(merged);
-          return merged;
-        } catch (e) {
-          console.warn('[Passenger Auto Cancel Error]', bookingIdStr, e?.message || e);
-        }
-      }
-      return row;
-    }
-
-    if (isUnshippedMatchingRow(row)) {
-      const refRaw = getActiveStartTimestampIso(row);
-      const refMs = refRaw ? Date.parse(refRaw) : NaN;
-      if (Number.isFinite(refMs) && nowMs - refMs >= MATCHING_TIMEOUT_MS) {
-        try {
-          const patched = await patchOrderSafe(
-            `instant_orders?booking_id=eq.${encodeURIComponent(bookingIdStr)}&status=eq.${encodeURIComponent(status)}`,
-            {
-              status: 'cancelled',
-              cancelled_at: nowIso,
-              cancelled_by: MATCHING_TIMEOUT_CANCEL_REASON
-            },
-            {
-              status: 'cancelled'
-            }
-          );
-          const merged = {
-            ...row,
-            ...(Array.isArray(patched) && patched[0] ? patched[0] : {}),
-            status: 'cancelled',
-            cancelled_at: (Array.isArray(patched) && patched[0]?.cancelled_at) || nowIso,
-            cancelled_by: (Array.isArray(patched) && patched[0]?.cancelled_by) || MATCHING_TIMEOUT_CANCEL_REASON
-          };
-          await cleanupExternalMessagesOnCancel(merged);
-          return merged;
-        } catch (e) {
-          console.warn('[Passenger Matching Auto Cancel Error]', bookingIdStr, e?.message || e);
-        }
-      }
-      return row;
-    }
-
-    if (status === 'claimed') {
-      const refRaw = getActiveStartTimestampIso(row);
-      const refMs = refRaw ? Date.parse(refRaw) : NaN;
-      if (Number.isFinite(refMs) && nowMs - refMs >= CLAIMED_TIMEOUT_MS) {
-        const doneActorName = row.claimed_by_name || '系統自動完成';
-        try {
-          const patched = await patchOrderSafe(
-            `instant_orders?booking_id=eq.${encodeURIComponent(bookingIdStr)}&status=eq.claimed`,
-            {
-              status: 'completed',
-              completed_at: nowIso,
-              completed_by: doneActorName
-            },
-            {
-              status: 'completed',
-              completed_at: nowIso
-            }
-          );
-          return {
-            ...row,
-            ...(Array.isArray(patched) && patched[0] ? patched[0] : {}),
-            status: 'completed',
-            completed_at: (Array.isArray(patched) && patched[0]?.completed_at) || nowIso,
-            completed_by: (Array.isArray(patched) && patched[0]?.completed_by) || doneActorName
-          };
-        } catch (e) {
-          console.warn('[Passenger Auto Complete Error]', bookingIdStr, e?.message || e);
-        }
-      }
-    }
-
-    return row;
-  }
-
-  try {
-    const body = JSON.parse(event.body || '{}');
-    const { action, bookingId, phone, updates } = body;
-
-    const cleanBookingId = String(bookingId || '').trim().replace(/^#/, '');
-
-    if (!cleanBookingId) {
-      return {
-        statusCode: 400,
-        headers,
-        body: JSON.stringify({ success: false, error: '請輸入有效嘅訂單編號' })
-      };
-    }
-
-    // 0. 自動同步查詢訂單狀態（供成功頁 3 秒輪詢，不需輸入電話）
-    if (action === 'status') {
-      const statusRows = await sbRequest(
-        `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&limit=1`
-      );
-      const rawStatusOrder = Array.isArray(statusRows) ? statusRows[0] : null;
-      const statusOrder = rawStatusOrder ? await applyOrderTimeoutsIfNeeded(rawStatusOrder) : null;
-
-      if (!statusOrder) {
-        return {
-          statusCode: 404,
-          headers,
-          body: JSON.stringify({ success: false, error: '搵唔到呢張訂單編號' })
-        };
-      }
-
-      const safeOrder = formatSafeOrder(statusOrder);
-      return {
-        statusCode: 200,
-        headers,
-        body: JSON.stringify({
-          success: true,
-          status: safeOrder.status,
-          isMatched: safeOrder.isMatched,
-          assignedByAdmin: safeOrder.assignedByAdmin,
-          isDriverClaimedOrder: safeOrder.isDriverClaimedOrder,
-          matchStatus: safeOrder.matchStatus,
-          passengerStatusText: safeOrder.passengerStatusText,
-          order: safeOrder
-        })
-      };
-    }
-
-    const inputDigits = normalizeDigits(phone);
-
-    if (inputDigits.length < 4) {
-      return {
-        statusCode: 400,
-        headers,
-        body: JSON.stringify({ success: false, error: '請輸入有效嘅訂單編號及落單電話（或最後 4 位）' })
-      };
-    }
-
-    const rows = await sbRequest(
-      `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&limit=1`
-    );
-    const rawOrder = Array.isArray(rows) ? rows[0] : null;
-    const order = rawOrder ? await applyOrderTimeoutsIfNeeded(rawOrder) : null;
-
-    if (!order) {
-      return {
-        statusCode: 404,
-        headers,
-        body: JSON.stringify({ success: false, error: '搵唔到呢張訂單編號' })
-      };
-    }
-
-    if (!isPhoneMatched(order.customer_phone, phone)) {
-      return {
-        statusCode: 403,
-        headers,
-        body: JSON.stringify({ success: false, error: '電話號碼與訂單紀錄不符' })
-      };
-    }
-
-    // 1. 查詢訂單狀態
-    if (action === 'lookup') {
-      const safeOrder = formatSafeOrder(order);
-      return {
-        statusCode: 200,
-        headers,
-        body: JSON.stringify({
-          success: true,
-          status: safeOrder.status,
-          isMatched: safeOrder.isMatched,
-          assignedByAdmin: safeOrder.assignedByAdmin,
-          isDriverClaimedOrder: safeOrder.isDriverClaimedOrder,
-          matchStatus: safeOrder.matchStatus,
-          passengerStatusText: safeOrder.passengerStatusText,
-          order: safeOrder
-        })
-      };
-    }
-
-    // 2. 修改訂單（僅限 open 狀態，加 status=eq.open 防撞單）
-    if (action === 'update') {
-      if (order.status !== 'open') {
-        return {
-          statusCode: 409,
-          headers,
-          body: JSON.stringify({
-            success: false,
-            error: '訂單已有同事跟進中或已結束，如需修改請直接聯絡相關同事',
-            order: formatSafeOrder(order)
-          })
-        };
-      }
-
-      const patchData = {};
-      if (updates?.pickup && String(updates.pickup).trim()) {
-        patchData.pickup = String(updates.pickup).trim();
-      }
-      if (updates?.dropoff && String(updates.dropoff).trim()) {
-        patchData.dropoff = String(updates.dropoff).trim();
-      }
-      if (updates?.carType && String(updates.carType).trim()) {
-        patchData.car_type = String(updates.carType).trim();
-      }
-      if (updates?.passengers !== undefined) {
-        patchData.passengers = String(updates.passengers).trim();
-      }
-      if (updates?.luggages !== undefined) {
-        patchData.luggages = String(updates.luggages).trim();
-      }
-      if (updates?.remarks !== undefined) {
-        patchData.remarks = String(updates.remarks).trim();
-      }
-      if (updates?.estimatedFare !== undefined && !Number.isNaN(Number(updates.estimatedFare))) {
-        patchData.estimated_fare = Number(updates.estimatedFare);
-      }
-
-      if (Object.keys(patchData).length === 0) {
-        return {
-          statusCode: 400,
-          headers,
-          body: JSON.stringify({ success: false, error: '未有提供需要修改嘅欄位' })
-        };
-      }
-
-      patchData.customer_message = buildUpdatedCustomerMessage(order, patchData);
-
-      const updated = await sbRequest(
-        `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&status=eq.open`,
-        {
-          method: 'PATCH',
-          body: JSON.stringify(patchData)
-        }
-      );
-
-      if (!Array.isArray(updated) || updated.length === 0) {
-        const latestRows = await sbRequest(
-          `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&limit=1`
-        );
-        const latestOrder = Array.isArray(latestRows) && latestRows[0] ? formatSafeOrder(latestRows[0]) : null;
-        return {
-          statusCode: 409,
-          headers,
-          body: JSON.stringify({
-            success: false,
-            error: '手慢一步，訂單剛剛已有同事跟進中，如需修改請直接聯絡相關同事',
-            order: latestOrder
-          })
-        };
-      }
-
-      return {
-        statusCode: 200,
-        headers,
-        body: JSON.stringify({ success: true, order: formatSafeOrder(updated[0]) })
-      };
-    }
-
-    // 3. 客人自行取消訂單（open 或未出貨配對中狀態均可取消）
-    if (action === 'cancel') {
-      const currentRawStatus = String(order.status || '').trim();
-      const canPassengerCancel = currentRawStatus === 'open' || isUnshippedMatchingRow(order);
-      if (!canPassengerCancel) {
-        return {
-          statusCode: 409,
-          headers,
-          body: JSON.stringify({
-            success: false,
-            error: '訂單已配對司機或已結束，如需取消請直接聯絡客服',
-            order: formatSafeOrder(order)
-          })
-        };
-      }
-
-      const nowIso = new Date().toISOString();
-      const cancelled = await patchOrderSafe(
-        `booking_id=eq.${encodeURIComponent(cleanBookingId)}&status=eq.${encodeURIComponent(currentRawStatus)}`,
-        {
-          status: 'cancelled',
-          cancelled_at: nowIso,
-          cancelled_by: '客人自行取消'
-        },
-        {
-          status: 'cancelled'
-        }
-      );
-
-      if (!Array.isArray(cancelled) || cancelled.length === 0) {
-        const latestRows = await sbRequest(
-          `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&limit=1`
-        );
-        const latestOrder = Array.isArray(latestRows) && latestRows[0] ? formatSafeOrder(latestRows[0]) : null;
-        return {
-          statusCode: 409,
-          headers,
-          body: JSON.stringify({
-            success: false,
-            error: '訂單狀態已變更，請重新查詢',
-            order: latestOrder
-          })
-        };
-      }
-
-      const cancelledRow = {
-        ...order,
-        ...cancelled[0],
-        status: 'cancelled',
-        cancelled_at: cancelled[0].cancelled_at || nowIso,
-        cancelled_by: cancelled[0].cancelled_by || '客人自行取消'
-      };
-
-      await cleanupExternalMessagesOnCancel(cancelledRow);
-
-      return {
-        statusCode: 200,
-        headers,
-        body: JSON.stringify({ success: true, order: formatSafeOrder(cancelledRow) })
-      };
-    }
-
-    return {
-      statusCode: 400,
-      headers,
-      body: JSON.stringify({ success: false, error: '不支援嘅操作' })
-    };
-  } catch (err) {
-    return {
-      statusCode: 500,
-      headers,
-      body: JSON.stringify({ success: false, error: err.message || '伺服器錯誤' })
-    };
-  }
-};
-```[span_3](start_span)[span_3](end_span)
-
----
-
-### 部署後快速確認
-* 司機戶口按接單（`claim`）：`assigned_by_admin` 寫入 `false`，回傳 `order.assignedByAdmin === false`、`order.isDriverClaimedOrder === true`[span_4](start_span)[span_4](end_span)。
-* 乘客端輪詢 `passenger-order`（`status` / `lookup`）：回傳外層及 `order` 均有 `assignedByAdmin: false`、`isDriverClaimedOrder: true`，配合 `booking-success_2.html` 就會自動撥 `tel:68815441` 並顯示「致電本單客服」[span_5](start_span)[span_5](end_span)[span_6](start_span)[span_6](end_span)。
