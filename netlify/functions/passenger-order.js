@@ -243,7 +243,9 @@ exports.handler = async function (event) {
   }
 
   const OPEN_TIMEOUT_CANCEL_REASON = '系統自動取消（5分鐘未接單）';
+  const MATCHING_TIMEOUT_CANCEL_REASON = '系統自動取消（8分鐘未出貨）';
   const OPEN_TIMEOUT_MS = 5 * 60 * 1000;
+  const MATCHING_TIMEOUT_MS = 8 * 60 * 1000;
   const CLAIMED_TIMEOUT_MS = 30 * 60 * 1000;
 
   async function applyOrderTimeoutsIfNeeded(row) {
@@ -279,6 +281,38 @@ exports.handler = async function (event) {
           return merged;
         } catch (e) {
           console.warn('[Passenger Auto Cancel Error]', bookingIdStr, e?.message || e);
+        }
+      }
+      return row;
+    }
+
+    if (status === 'matching' || status === 'pairing' || status === 'assigned' || status === 'accepted') {
+      const refRaw = row.claimed_at || row.updated_at || row.created_at;
+      const refMs = refRaw ? Date.parse(refRaw) : NaN;
+      if (Number.isFinite(refMs) && nowMs - refMs >= MATCHING_TIMEOUT_MS) {
+        try {
+          const patched = await patchOrderSafe(
+            `instant_orders?booking_id=eq.${encodeURIComponent(bookingIdStr)}&status=eq.${encodeURIComponent(status)}`,
+            {
+              status: 'cancelled',
+              cancelled_at: nowIso,
+              cancelled_by: MATCHING_TIMEOUT_CANCEL_REASON
+            },
+            {
+              status: 'cancelled'
+            }
+          );
+          const merged = {
+            ...row,
+            ...(Array.isArray(patched) && patched[0] ? patched[0] : {}),
+            status: 'cancelled',
+            cancelled_at: (Array.isArray(patched) && patched[0]?.cancelled_at) || nowIso,
+            cancelled_by: (Array.isArray(patched) && patched[0]?.cancelled_by) || MATCHING_TIMEOUT_CANCEL_REASON
+          };
+          await cleanupExternalMessagesOnCancel(merged);
+          return merged;
+        } catch (e) {
+          console.warn('[Passenger Matching Auto Cancel Error]', bookingIdStr, e?.message || e);
         }
       }
       return row;
