@@ -1407,6 +1407,35 @@
   </script>
 
   <script>
+  /* 修正接單後未在「進行中」分頁顯示嘅狀態歸類與即時同步 */
+  window.addEventListener('DOMContentLoaded', function() {
+    var origSwitchTab = window.switchTab;
+    if (typeof origSwitchTab === 'function' && !window._claimedTabPatched) {
+      window._claimedTabPatched = true;
+      window.switchTab = function(tabName) {
+        var normalized = (tabName === 'active' || tabName === 'in_progress' || tabName === 'matched' || tabName === 'matching')
+          ? 'claimed'
+          : tabName;
+        var res = origSwitchTab.apply(this, arguments);
+        setTimeout(function() {
+          if (normalized === 'claimed') {
+            var claimedBtn = document.getElementById('tab-claimed');
+            if (claimedBtn) claimedBtn.classList.add('active');
+            var weeklySec = document.getElementById('weekly-stats-section');
+            if (weeklySec) weeklySec.classList.add('hidden');
+            var listEl = document.getElementById('orders-list');
+            if (listEl && !listEl.textContent.trim() && typeof window.renderOrders === 'function') {
+              try { window.renderOrders(); } catch (e) {}
+            }
+          }
+        }, 0);
+        return res;
+      };
+    }
+  });
+  </script>
+
+  <script>
 (function() {
   var MAX_ATTEMPTS = 3;
   var LOCK_MS = 15 * 60 * 1000;
