@@ -199,7 +199,7 @@
     }
 
     .cancelled-call-box {
-        margin-top: 12px;
+        margin-top: 10px;
         width: 100%;
     }
     .cancelled-call-box.hidden {
@@ -545,12 +545,14 @@ let assignedDriverPhone = '';
 let shipperAdminName = '';
 let shipperAdminPhone = '';
 let shippedAtTimestamp = 0;
+let matchingStartedTimestamp = 0;
 let cancelledByReason = '';
 let statusPollTimer = null;
 let statusEndpointUnsupported = false;
 let isConfirmedBookingOrder = !isInstantOrder;
 
 const STATUS_POLL_INTERVAL_MS = 3000;
+const MATCHING_AUTO_CANCEL_MS = 8 * 60 * 1000;
 const MATCHED_AUTO_COMPLETE_MS = 15 * 60 * 1000;
 const FALLBACK_HOTLINE_HK = '68815441';
 
@@ -584,7 +586,7 @@ const translations = {
         default_colleague_name: "跟進同事",
         status_completed: "✅ 狀態：已完成",
         status_cancelled: "❌ 狀態：已取消。暫時未有同事跟進，請直接致電聯絡",
-        status_auto_cancelled_no_colleague: "❌ 狀態：已取消。\n附近暫時未有的士，請稍後再試，謝謝！",
+        status_matching_timeout_cancelled: "❌ 狀態：已取消。\n附近暫時未有的士，請稍後再試，\n謝謝！",
         driver_contact_notice: "此訂單現由同事 {name} 跟進並安排司機；如需更改或取消訂單，請直接聯絡該同事：",
         driver_completed_notice: "多謝支持！期待再次為你服務！",
         btn_call_short: "致電",
@@ -623,7 +625,7 @@ const translations = {
         default_colleague_name: "Assigned Colleague",
         status_completed: "✅ Status: Completed",
         status_cancelled: "❌ Status: Cancelled. No colleague is following up at the moment; please call directly.",
-        status_auto_cancelled_no_colleague: "❌ Status: Cancelled.\nNo taxis available nearby at the moment, please try again later. Thank you!",
+        status_matching_timeout_cancelled: "❌ Status: Cancelled.\nNo taxis available nearby at the moment, please try again later,\nThank you!",
         driver_contact_notice: "This order is currently handled by {name} to arrange a driver. For changes or cancellation, please contact {name} directly:",
         driver_completed_notice: "Thank you for your support! We look forward to serving you again!",
         btn_call_short: "Call",
@@ -832,6 +834,10 @@ function normalizeOrderStatus(rawStatus) {
             s === 'driver_accepted' ||
             s === 'contacted'
         ) {
+            if (matchingStartedTimestamp > 0 && (Date.now() - matchingStartedTimestamp) >= MATCHING_AUTO_CANCEL_MS) {
+                cancelledByReason = '系統自動取消（8分鐘未出貨）';
+                return 'cancelled';
+            }
             return 'matching';
         }
         return 'pending';
@@ -858,16 +864,16 @@ function hasAssignedColleagueInfo(normStatus) {
     return hasName || normStatus === 'accepted' || normStatus === 'completed';
 }
 
-function isAutoTimeoutCancelReason(reason) {
-    return /5分鐘|8分鐘|自動取消|逾時/i.test(String(reason || '').trim());
+function isMatchingUnshippedTimeoutCancel(reason) {
+    return /8分鐘|未出貨/i.test(String(reason || '').trim());
 }
 
 function getStatusDisplayText(statusVal) {
     const t = translations[currentLang] || translations.zh;
     const norm = normalizeOrderStatus(statusVal);
     if (norm === 'cancelled') {
-        if (isInstantOrder && isAutoTimeoutCancelReason(cancelledByReason)) {
-            return t.status_auto_cancelled_no_colleague;
+        if (isInstantOrder && isMatchingUnshippedTimeoutCancel(cancelledByReason)) {
+            return t.status_matching_timeout_cancelled;
         }
         return t.status_cancelled;
     }
@@ -1016,8 +1022,8 @@ function syncInstantButtonsAndStatus() {
     }
 
     if (cancelledCallBox) {
-        const isManualOrGeneralCancel = norm === 'cancelled' && !(isInstantOrder && isAutoTimeoutCancelReason(cancelledByReason));
-        cancelledCallBox.classList.toggle('hidden', !isManualOrGeneralCancel);
+        const showUnassignedCancelCall = norm === 'cancelled' && !(isInstantOrder && isMatchingUnshippedTimeoutCancel(cancelledByReason));
+        cancelledCallBox.classList.toggle('hidden', !showUnassignedCancelCall);
     }
 
     if (matchingWaitHintEl) {
@@ -1229,6 +1235,24 @@ async function refreshInstantOrderStatus() {
                 cancelledByReason = String(nextCancelledBy).trim();
             }
             if (rawStatus) {
+                const lowerRaw = String(rawStatus).trim().toLowerCase();
+                if (lowerRaw === 'matching' || lowerRaw === 'pairing' || lowerRaw === 'assigned' || lowerRaw === 'accepted') {
+                    const refTs = parseTimestampMs(
+                        orderObj.claimedAt || orderObj.claimed_at ||
+                        orderObj.acceptedAt || orderObj.accepted_at ||
+                        orderObj.assignedAt || orderObj.assigned_at ||
+                        orderObj.updatedAt || orderObj.updated_at ||
+                        orderObj.createdAt || orderObj.created_at || ''
+                    );
+                    if (refTs > 0) {
+                        matchingStartedTimestamp = refTs;
+                    } else if (!matchingStartedTimestamp) {
+                        matchingStartedTimestamp = Date.now();
+                    }
+                } else if (lowerRaw !== 'cancelled' && lowerRaw !== 'canceled') {
+                    matchingStartedTimestamp = 0;
+                }
+
                 currentOrderStatus = normalizeOrderStatus(rawStatus);
                 if (currentOrderStatus !== 'cancelled') {
                     cancelledByReason = '';
