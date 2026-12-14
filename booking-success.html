@@ -197,6 +197,15 @@
         color: #FFFFFF !important;
         border: 1.5px solid #1D4ED8 !important;
     }
+
+    .cancelled-call-box {
+        margin-top: 12px;
+        width: 100%;
+    }
+    .cancelled-call-box.hidden {
+        display: none !important;
+    }
+
     .bookmark-home-btn {
         margin-top: 10px;
         width: 100%;
@@ -438,7 +447,13 @@
                         <div id="instant-status-text" class="instant-status-text"></div>
                     </div>
 
-                    <div id="booking-id-label" class="text-xl text-gray-300 mb-2" data-i18n="booking_id_label">你的預約編號</div>
+                    <div id="cancelled-call-box" class="hidden cancelled-call-box">
+                        <a href="tel:68815441" class="w-full bg-blue-500 text-white font-bold py-3 rounded-xl text-xl flex items-center justify-center gap-2 transition shadow-md">
+                            <i class="fa-solid fa-phone text-xl"></i> <span data-i18n="btn_call_now">致電 6881 5441</span>
+                        </a>
+                    </div>
+
+                    <div id="booking-id-label" class="text-xl text-gray-300 mb-2 mt-2" data-i18n="booking_id_label">你的預約編號</div>
                     <div id="booking-id-display" class="text-brand-yellow font-mono font-bold text-4xl tracking-widest">—</div>
 
                     <div id="matching-wait-hint" class="hidden matching-wait-hint" data-i18n="matching_wait_hint">請耐心等候，過程一般在5分鐘內</div>
@@ -568,8 +583,8 @@ const translations = {
         status_followed_by: "🚖 狀態：已有同事接手跟進",
         default_colleague_name: "跟進同事",
         status_completed: "✅ 狀態：已完成",
-        status_cancelled: "❌ 狀態：已取消。\n附近暫時未有的士，請稍後再試，謝謝！",
-        status_auto_cancelled_no_colleague: "❌ 狀態：暫時未有同事接手跟進，如有需要請直接致電",
+        status_cancelled: "❌ 狀態：已取消。暫時未有同事跟進，請直接致電聯絡",
+        status_auto_cancelled_no_colleague: "❌ 狀態：已取消。\n附近暫時未有的士，請稍後再試，謝謝！",
         driver_contact_notice: "此訂單現由同事 {name} 跟進並安排司機；如需更改或取消訂單，請直接聯絡該同事：",
         driver_completed_notice: "多謝支持！期待再次為你服務！",
         btn_call_short: "致電",
@@ -607,8 +622,8 @@ const translations = {
         status_followed_by: "🚖 Status: A colleague has taken over follow-up",
         default_colleague_name: "Assigned Colleague",
         status_completed: "✅ Status: Completed",
-        status_cancelled: "❌ Status: Cancelled.\nNo taxis available nearby at the moment, please try again later. Thank you!",
-        status_auto_cancelled_no_colleague: "❌ Status: No colleague is following up at the moment. Please call directly if needed.",
+        status_cancelled: "❌ Status: Cancelled. No colleague is following up at the moment; please call directly.",
+        status_auto_cancelled_no_colleague: "❌ Status: Cancelled.\nNo taxis available nearby at the moment, please try again later. Thank you!",
         driver_contact_notice: "This order is currently handled by {name} to arrange a driver. For changes or cancellation, please contact {name} directly:",
         driver_completed_notice: "Thank you for your support! We look forward to serving you again!",
         btn_call_short: "Call",
@@ -844,7 +859,7 @@ function hasAssignedColleagueInfo(normStatus) {
 }
 
 function isAutoTimeoutCancelReason(reason) {
-    return /5分鐘|自動取消|逾時/i.test(String(reason || '').trim());
+    return /5分鐘|8分鐘|自動取消|逾時/i.test(String(reason || '').trim());
 }
 
 function getStatusDisplayText(statusVal) {
@@ -979,6 +994,7 @@ function renderStatusTextContent(el, normStatus) {
 function syncInstantButtonsAndStatus() {
     const statusBar = document.getElementById('instant-status-bar');
     const statusTextEl = document.getElementById('instant-status-text');
+    const cancelledCallBox = document.getElementById('cancelled-call-box');
     const matchingWaitHintEl = document.getElementById('matching-wait-hint');
     const btnContainer = document.getElementById('action-buttons-container');
     const cancelBtn = document.getElementById('cancel-instant-order-btn');
@@ -997,6 +1013,11 @@ function syncInstantButtonsAndStatus() {
         renderStatusTextContent(statusTextEl, norm);
         statusTextEl.classList.toggle('is-accepted', norm === 'accepted' || norm === 'matched' || norm === 'completed');
         statusTextEl.classList.toggle('is-cancelled', norm === 'cancelled');
+    }
+
+    if (cancelledCallBox) {
+        const isManualOrGeneralCancel = norm === 'cancelled' && !(isInstantOrder && isAutoTimeoutCancelReason(cancelledByReason));
+        cancelledCallBox.classList.toggle('hidden', !isManualOrGeneralCancel);
     }
 
     if (matchingWaitHintEl) {
