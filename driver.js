@@ -33,6 +33,21 @@ const BADGE_ELEMENT_IDS = [
   'badge-weekly-data'
 ];
 
+const ACTIVE_INSTANT_STATUSES = new Set([
+  'claimed',
+  'shipped',
+  'in_progress',
+  'assigned',
+  'accepted',
+  'matching',
+  'pairing',
+  'matched',
+  'driver_matched',
+  'paired',
+  'dispatched',
+  'dispatching'
+]);
+
 let currentUser = null;
 let currentTab = 'open';
 let weeklyFilter = 'all';
@@ -174,14 +189,60 @@ function isInstantOrderShipped(order) {
 function isInstantOrderActiveInProgress(order) {
   if (!order || typeof order !== 'object') return false;
   if (isOrderCancelled(order)) return false;
-  const st = String(order.status || order.dispatchStatus || '').trim().toLowerCase();
+  const st = String(order.status || order.dispatchStatus || order.order_status || '').trim().toLowerCase();
   if (st === 'completed' || st === 'done' || st === 'finished' || st === 'open' || st === 'pending') {
     return false;
   }
-  if (st === 'claimed' || st === 'shipped' || st === 'in_progress' || st === 'assigned' || st === 'accepted') {
+  if (ACTIVE_INSTANT_STATUSES.has(st)) {
     return true;
   }
   return isInstantOrderShipped(order);
+}
+
+function isOrderAssignedToCurrentUser(order) {
+  if (!order || !currentUser) return false;
+  const myIds = new Set(
+    [currentUser.id, currentUser.loginCode]
+      .map(v => String(v || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const myName = String(currentUser.name || '').trim().toLowerCase();
+
+  const claimedObj = order.claimedBy && typeof order.claimedBy === 'object' ? order.claimedBy : {};
+  const candidateIds = [
+    claimedObj.id,
+    claimedObj.loginCode,
+    claimedObj.login_code,
+    order.claimedById,
+    order.claimed_by_id,
+    order.claimedByLoginCode,
+    order.claimed_by_login_code,
+    order.driverId,
+    order.driver_id,
+    order.assignedDriverId,
+    order.assigned_driver_id
+  ]
+    .map(v => String(v || '').trim().toLowerCase())
+    .filter(Boolean);
+
+  if (candidateIds.some(id => myIds.has(id))) {
+    return true;
+  }
+
+  const candidateNames = [
+    claimedObj.name,
+    claimedObj.displayName,
+    order.claimedByName,
+    order.claimed_by_name,
+    order.driverName,
+    order.driver_name,
+    order.assignedDriverName,
+    order.assigned_driver_name
+  ]
+    .map(v => String(v || '').trim().toLowerCase())
+    .filter(Boolean);
+
+  return Boolean(myName && candidateNames.includes(myName));
 }
 
 /* ===== 預約單本地跟進、客人修改偵測與已讀狀態 ===== */
@@ -249,36 +310,16 @@ function mergeBookingWithLocalMeta(bk) {
     return merged;
   }
 
-  if (!merged.assignedDriverName && localPatch.assignedDriverName) {
-    merged.assignedDriverName = localPatch.assignedDriverName;
-  }
-  if (!merged.assignedDriverId && localPatch.assignedDriverId) {
-    merged.assignedDriverId = localPatch.assignedDriverId;
-  }
-  if (!merged.assignedDriverLoginCode && localPatch.assignedDriverLoginCode) {
-    merged.assignedDriverLoginCode = localPatch.assignedDriverLoginCode;
-  }
-  if (!merged.assignedDriverPlate && localPatch.assignedDriverPlate) {
-    merged.assignedDriverPlate = localPatch.assignedDriverPlate;
-  }
-  if (!merged.assignedDriverPhone && localPatch.assignedDriverPhone) {
-    merged.assignedDriverPhone = localPatch.assignedDriverPhone;
-  }
-  if (!merged.assignedAtIso && localPatch.assignedAtIso) {
-    merged.assignedAtIso = localPatch.assignedAtIso;
-  }
-  if (!merged.contactedByName && localPatch.contactedByName) {
-    merged.contactedByName = localPatch.contactedByName;
-  }
-  if (!merged.contactedAt && localPatch.contactedAt) {
-    merged.contactedAt = localPatch.contactedAt;
-  }
-  if (!merged.shippedByName && localPatch.shippedByName) {
-    merged.shippedByName = localPatch.shippedByName;
-  }
-  if (!merged.shippedAt && localPatch.shippedAt) {
-    merged.shippedAt = localPatch.shippedAt;
-  }
+  if (!merged.assignedDriverName && localPatch.assignedDriverName) merged.assignedDriverName = localPatch.assignedDriverName;
+  if (!merged.assignedDriverId && localPatch.assignedDriverId) merged.assignedDriverId = localPatch.assignedDriverId;
+  if (!merged.assignedDriverLoginCode && localPatch.assignedDriverLoginCode) merged.assignedDriverLoginCode = localPatch.assignedDriverLoginCode;
+  if (!merged.assignedDriverPlate && localPatch.assignedDriverPlate) merged.assignedDriverPlate = localPatch.assignedDriverPlate;
+  if (!merged.assignedDriverPhone && localPatch.assignedDriverPhone) merged.assignedDriverPhone = localPatch.assignedDriverPhone;
+  if (!merged.assignedAtIso && localPatch.assignedAtIso) merged.assignedAtIso = localPatch.assignedAtIso;
+  if (!merged.contactedByName && localPatch.contactedByName) merged.contactedByName = localPatch.contactedByName;
+  if (!merged.contactedAt && localPatch.contactedAt) merged.contactedAt = localPatch.contactedAt;
+  if (!merged.shippedByName && localPatch.shippedByName) merged.shippedByName = localPatch.shippedByName;
+  if (!merged.shippedAt && localPatch.shippedAt) merged.shippedAt = localPatch.shippedAt;
   if (localPatch.dispatchStatus && (!merged.dispatchStatus || merged.dispatchStatus === 'pending')) {
     merged.dispatchStatus = localPatch.dispatchStatus;
   }
@@ -550,7 +591,7 @@ function getCurrentBucketKeys(bucketKey) {
       .filter(o => {
         if (!isInstantOrderActiveInProgress(o)) return false;
         if (isAdmin) return true;
-        return Boolean(o.claimedBy && currentUser && String(o.claimedBy.id) === String(currentUser.id));
+        return isOrderAssignedToCurrentUser(o);
       })
       .map(getOrderUniqueKey)
       .filter(Boolean);
@@ -561,7 +602,7 @@ function getCurrentBucketKeys(bucketKey) {
       .filter(o => {
         if (isOrderCancelled(o) || String(o.status || '').toLowerCase() !== 'completed') return false;
         if (isAdmin) return true;
-        return Boolean(o.claimedBy && currentUser && String(o.claimedBy.id) === String(currentUser.id));
+        return isOrderAssignedToCurrentUser(o);
       })
       .map(getOrderUniqueKey)
       .filter(Boolean);
@@ -3267,7 +3308,7 @@ function renderOrders() {
 
   const activeInstantOrders = (isAdmin
     ? orders.filter(o => isInstantOrderActiveInProgress(o))
-    : orders.filter(o => isInstantOrderActiveInProgress(o) && o.claimedBy && String(o.claimedBy.id) === String(currentUser.id))
+    : orders.filter(o => isInstantOrderActiveInProgress(o) && isOrderAssignedToCurrentUser(o))
   ).sort(compareOrdersNewestPlaced);
 
   const bookingsTabList = (isAdmin
@@ -3280,7 +3321,7 @@ function renderOrders() {
 
   const completedRecentOrders = orders
     .filter(o => o.status === 'completed' && !isOrderCancelled(o) && isWithinDays(o, 3))
-    .filter(o => isAdmin || (o.claimedBy && currentUser && String(o.claimedBy.id) === String(currentUser.id)))
+    .filter(o => isAdmin || isOrderAssignedToCurrentUser(o))
     .sort((a, b) => getOrderReferenceMs(b) - getOrderReferenceMs(a))
     .slice(0, isAdmin ? 20 : 3);
 
@@ -3396,7 +3437,7 @@ function buildOrderCardHtml(order, isAdmin) {
   const isShipped = isInstantOrderShipped(order);
   const isActiveInProg = isInstantOrderActiveInProgress(order);
   const visualStatus = isCancelled ? 'cancelled' : (order.status === 'completed' ? 'completed' : (isActiveInProg ? 'claimed' : (order.status || 'open')));
-  const isMine = order.claimedBy && currentUser && String(order.claimedBy.id) === String(currentUser.id);
+  const isMine = isOrderAssignedToCurrentUser(order);
   const cleanCustomerPhone = cleanHkPhoneDigits(order.customerPhone);
   const canViewCustomerInfo = Boolean(visualStatus !== 'open' && (isMine || isAdmin));
   const stops = extractStops(order);
