@@ -221,6 +221,21 @@ exports.handler = async function (event) {
     return Boolean(row.shipped_at || row.matched_at);
   }
 
+  function isUnshippedMatchingRow(row) {
+    if (!row || typeof row !== 'object' || isOrderShipped(row)) return false;
+    const s = String(row.status || '').trim().toLowerCase();
+    return (
+      s === 'matching' ||
+      s === 'pairing' ||
+      s === 'assigned' ||
+      s === 'accepted' ||
+      s === 'claimed' ||
+      s === 'in_progress' ||
+      s === 'dispatched' ||
+      s === 'dispatching'
+    );
+  }
+
   function getActiveStartTimestampIso(row) {
     return row?.claimed_at || row?.accepted_at || row?.assigned_at || row?.updated_at || row?.created_at || null;
   }
@@ -303,18 +318,7 @@ exports.handler = async function (event) {
       return row;
     }
 
-    const isUnshippedInProgressStatus =
-      !isOrderShipped(row) &&
-      (status === 'matching' ||
-        status === 'pairing' ||
-        status === 'assigned' ||
-        status === 'accepted' ||
-        status === 'claimed' ||
-        status === 'in_progress' ||
-        status === 'dispatched' ||
-        status === 'dispatching');
-
-    if (isUnshippedInProgressStatus) {
+    if (isUnshippedMatchingRow(row)) {
       const refRaw = getActiveStartTimestampIso(row);
       const refMs = refRaw ? Date.parse(refRaw) : NaN;
       if (Number.isFinite(refMs) && nowMs - refMs >= MATCHING_TIMEOUT_MS) {
@@ -540,15 +544,17 @@ exports.handler = async function (event) {
       };
     }
 
-    // 3. 客人自行取消訂單（僅限 open 狀態）
+    // 3. 客人自行取消訂單（open 或未出貨配對中狀態均可取消）
     if (action === 'cancel') {
-      if (order.status !== 'open') {
+      const currentRawStatus = String(order.status || '').trim();
+      const canPassengerCancel = currentRawStatus === 'open' || isUnshippedMatchingRow(order);
+      if (!canPassengerCancel) {
         return {
           statusCode: 409,
           headers,
           body: JSON.stringify({
             success: false,
-            error: '訂單已有同事跟進中或已結束，如需取消請直接聯絡相關同事',
+            error: '訂單已配對司機或已結束，如需取消請直接聯絡客服',
             order: formatSafeOrder(order)
           })
         };
@@ -556,7 +562,7 @@ exports.handler = async function (event) {
 
       const nowIso = new Date().toISOString();
       const cancelled = await patchOrderSafe(
-        `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&status=eq.open`,
+        `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&status=eq.${encodeURIComponent(currentRawStatus)}`,
         {
           status: 'cancelled',
           cancelled_at: nowIso,
