@@ -244,6 +244,7 @@ function mapCompletedBookingToOrderItem(bk) {
     statusBucket: 'completed',
     matchStatus: 'matched',
     isMatched: true,
+    passengerStatusText: '狀態：已完成',
     matchedAt: bk.claimedAt || null,
     matchedAtIso: bk.claimedAtIso || null,
     eventAtIso: doneAtIso,
@@ -402,12 +403,19 @@ function formatCalendarBookingEvent(ev) {
       .filter(Boolean);
   }
 
+  const isAssignedToDriver = Boolean(
+    !isReleasedPending &&
+    dispatchStatus !== 'pending' &&
+    (assignedDriverId || assignedDriverLoginCode || assignedDriverName)
+  );
+
   return {
     id: ev.id,
     bookingId,
     isBookingOrder: true,
     orderType: 'booking',
     status: dispatchStatus,
+    dispatchStatus,
     summary: summaryTitle,
     date: dateStr,
     time: timeStr,
@@ -432,6 +440,11 @@ function formatCalendarBookingEvent(ev) {
     customerPhone: priv.phone || priv.customerPhone || '',
     isStaffOrder: priv.isStaffOrder === 'true',
     staffName: priv.staffName || '',
+    assignedDriverId,
+    assignedDriverLoginCode,
+    assignedDriverName,
+    assignedAtIso: assignedAtIso || null,
+    isAssignedToDriver,
     claimedBy,
     claimedAt: assignedAtIso ? formatTimeHK(assignedAtIso) : null,
     claimedAtIso: assignedAtIso || null,
@@ -509,9 +522,9 @@ async function listCalendarBookings({ daysAhead = 7 } = {}) {
     );
   });
 
-  await autoCompleteExpiredCalendarBookings(bookingEvents, now.getTime());
+  const syncedEvents = await autoCompleteExpiredCalendarBookings(bookingEvents, now.getTime());
 
-  return bookingEvents
+  return syncedEvents
     .map(formatCalendarBookingEvent)
     .sort((a, b) => {
       const aMs = Date.parse(a.createdAtIso || a.startIso || '') || 0;
@@ -631,8 +644,8 @@ async function deleteCalendarEventSafe({ eventId, bookingId } = {}) {
 async function getSingleCalendarBooking({ eventId, bookingId }) {
   const targetEvent = await findCalendarBookingEvent({ eventId, bookingId });
   if (!targetEvent) return null;
-  await autoCompleteExpiredCalendarBookings([targetEvent], Date.now());
-  return formatCalendarBookingEvent(targetEvent);
+  const [syncedEvent] = await autoCompleteExpiredCalendarBookings([targetEvent], Date.now());
+  return formatCalendarBookingEvent(syncedEvent || targetEvent);
 }
 
 async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {} }) {
@@ -1753,6 +1766,15 @@ exports.handler = async function (event) {
       (row.matched_at || rawStatus === 'claimed' || rawStatus === 'matched' || rawStatus === 'shipped' || rawStatus === 'completed')
     );
 
+    const passengerStatusText =
+      statusBucket === 'cancelled'
+        ? '狀態：已取消'
+        : statusBucket === 'completed'
+          ? '狀態：已完成'
+          : isMatchedOrder
+            ? '狀態：已成功配對的士'
+            : '狀態：正在配對的士';
+
     return {
       id: row.id,
       bookingId: row.booking_id,
@@ -1760,6 +1782,7 @@ exports.handler = async function (event) {
       statusBucket,
       matchStatus: isMatchedOrder ? 'matched' : 'unmatched',
       isMatched: isMatchedOrder,
+      passengerStatusText,
       matchedAt: row.matched_at ? formatTimeHK(row.matched_at) : claimedAtDisplay,
       matchedAtIso: row.matched_at || row.claimed_at || null,
       eventAtIso: eventMs > 0 ? new Date(eventMs).toISOString() : null,
@@ -2739,6 +2762,7 @@ exports.handler = async function (event) {
         if (isDriverAccount) {
           formattedOrder.matchStatus = 'matched';
           formattedOrder.isMatched = true;
+          formattedOrder.passengerStatusText = '狀態：已成功配對的士';
           formattedOrder.matchedAt = formatTimeHK(mergedClaimRow.matched_at || nowIso);
           formattedOrder.matchedAtIso = mergedClaimRow.matched_at || nowIso;
         }
@@ -2752,6 +2776,7 @@ exports.handler = async function (event) {
               ? {
                   matchStatus: 'matched',
                   isMatched: true,
+                  passengerStatusText: '狀態：已成功配對的士',
                   matchedAt: mergedClaimRow.matched_at || nowIso
                 }
               : {}),
@@ -2797,7 +2822,7 @@ exports.handler = async function (event) {
           return {
             statusCode: 403,
             headers,
-            body: JSON.stringify({ success: false, error: '只有接單司機或可以完成此行程' })
+            body: JSON.stringify({ success: false, error: '只有接單司機或管理員可以完成此行程' })
           };
         }
 
