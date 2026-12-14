@@ -1133,7 +1133,7 @@ exports.handler = async function (event) {
 
     const shippedAtVal = row.shipped_at || row.matched_at || null;
     if (shippedAtVal || row.shipped_by) {
-      const shipActor = String(row.shipped_by || row.claimed_by_name || '已出貨').trim();
+      const shipActor = String(row.shipped_by || '管理員').trim();
       pushLog({
         kind: 'shipped',
         by: shipActor,
@@ -1257,6 +1257,46 @@ exports.handler = async function (event) {
       return { ok: false, status: 403, error: '只有管理員可以執行此操作' };
     }
     return { ok: true, adminUser };
+  }
+
+  async function resolveShippedActor(adminAuth, body = {}) {
+    const explicitId = String(
+      body.shippedByUserId || body.shippedById || body.operatorId || body.actorId || ''
+    ).trim();
+
+    if (explicitId && isUuid(explicitId)) {
+      const rows = await sbRequest(`profiles?id=eq.${encodeURIComponent(explicitId)}&limit=1`).catch(() => []);
+      const prof = Array.isArray(rows) ? rows[0] : null;
+      if (prof && (prof.display_name || prof.login_code)) {
+        return {
+          name: String(prof.display_name || prof.login_code).trim(),
+          phone: String(prof.phone || '').trim()
+        };
+      }
+    }
+
+    const adminUser = adminAuth?.adminUser;
+    if (adminUser && (adminUser.display_name || adminUser.login_code)) {
+      return {
+        name: String(adminUser.display_name || adminUser.login_code).trim(),
+        phone: String(adminUser.phone || '').trim()
+      };
+    }
+
+    const explicitName = String(
+      body.shippedByName || body.shippedBy || body.operatorName || body.actorName || ''
+    ).trim();
+    if (explicitName) {
+      return {
+        name: explicitName,
+        phone: String(body.shippedByPhone || '').trim()
+      };
+    }
+
+    return {
+      name: '管理員',
+      phone: ''
+    };
   }
 
   async function authorizeAdminAction(body) {
@@ -1728,6 +1768,9 @@ exports.handler = async function (event) {
       reassignedAt: reassignInfo.reassignedAt,
       reassignmentNote: reassignInfo.reassignmentNote,
       reassignmentLogs: reassignInfo.reassignmentLogs,
+      shippedAt: row.shipped_at ? formatTimeHK(row.shipped_at) : null,
+      shippedAtIso: row.shipped_at || null,
+      shippedBy: row.shipped_by || null,
       completedAt: completedAtDisplay,
       completedAtIso: row.completed_at || null,
       completedBy: row.status === 'completed' ? (row.completed_by || claimedBy?.name || '系統') : null,
@@ -3122,13 +3165,27 @@ exports.handler = async function (event) {
           };
         }
 
+        const currentStatus = String(currentOrder.status || '').trim().toLowerCase();
+        const hasAssignedDriver = Boolean(
+          String(currentOrder.claimed_by_profile_id || '').trim() ||
+          String(currentOrder.claimed_by_name || '').trim()
+        );
+
+        if (currentStatus !== 'claimed' || !hasAssignedDriver) {
+          return {
+            statusCode: 409,
+            headers,
+            body: JSON.stringify({
+              success: false,
+              error: '訂單尚未接單或指派司機，請先接單／指派後再按已出貨'
+            })
+          };
+        }
+
         const nowIso = new Date().toISOString();
-        const actorName =
-          adminAuth.adminUser?.display_name ||
-          adminAuth.adminUser?.login_code ||
-          String(body.shippedBy || body.operatorName || '').trim() ||
-          '管理員';
-        const actorPhone = adminAuth.adminUser?.phone || '';
+        const shipper = await resolveShippedActor(adminAuth, body);
+        const actorName = shipper.name;
+        const actorPhone = shipper.phone;
         const shippedLogText = `已出貨 · ${actorName}`;
         const prevLogs = Array.isArray(currentOrder?.reassignment_logs)
           ? currentOrder.reassignment_logs
@@ -3158,18 +3215,29 @@ exports.handler = async function (event) {
         };
 
         const updated = await patchOrderSafe(
-          `booking_id=eq.${encodeURIComponent(cleanBookingId)}`,
+          `booking_id=eq.${encodeURIComponent(cleanBookingId)}&status=eq.claimed`,
           fullShippedPatch,
           baseShippedPatch
         );
 
+        if (!Array.isArray(updated) || updated.length === 0) {
+          return {
+            statusCode: 409,
+            headers,
+            body: JSON.stringify({
+              success: false,
+              error: '訂單狀態已變更，未能標記為已出貨'
+            })
+          };
+        }
+
         const mergedShippedRow = {
-          ...(Array.isArray(updated) && updated[0] ? updated[0] : currentOrder),
+          ...updated[0],
           status: 'shipped',
-          shipped_at: (Array.isArray(updated) && updated[0]?.shipped_at) || nowIso,
-          shipped_by: (Array.isArray(updated) && updated[0]?.shipped_by) || actorName,
+          shipped_at: updated[0].shipped_at || nowIso,
+          shipped_by: updated[0].shipped_by || actorName,
           reassignment_logs:
-            Array.isArray(updated?.[0]?.reassignment_logs) && updated[0].reassignment_logs.length > 0
+            Array.isArray(updated[0].reassignment_logs) && updated[0].reassignment_logs.length > 0
               ? updated[0].reassignment_logs
               : nextLogs
         };
