@@ -959,18 +959,45 @@ exports.handler = async function (event) {
     return targetName ? `${prefixLabel} · ${actorName} → ${targetName}` : `${prefixLabel} · ${actorName}`;
   }
 
+  const LOG_STAGE_RANK = {
+    claim: 1,
+    assign: 2,
+    reassign: 2,
+    release: 2,
+    shipped: 3,
+    complete: 4,
+    cancel: 5
+  };
+
+  function parseTimestampSafeMs(rawVal) {
+    if (!rawVal) return NaN;
+    if (typeof rawVal === 'number') {
+      return Number.isFinite(rawVal) ? (rawVal > 1e12 ? rawVal : rawVal * 1000) : NaN;
+    }
+    const str = String(rawVal).trim();
+    if (!str) return NaN;
+    const hasTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(str);
+    const normalized = !hasTz && /^\d{4}-\d{2}-\d{2}[T\s]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(str)
+      ? `${str.replace(' ', 'T')}+08:00`
+      : str;
+    const ms = Date.parse(normalized);
+    return Number.isNaN(ms) ? NaN : ms;
+  }
+
   function inferLogKind(kind, text) {
     const k = String(kind || '').trim().toLowerCase();
     if (k === 'claim' || k === 'claimed') return 'claim';
     if (k === 'release' || k === 'released') return 'release';
     if (k === 'reassign' || k === 'reassigned') return 'reassign';
     if (k === 'assign' || k === 'assigned') return 'assign';
+    if (k === 'shipped' || k === 'ship') return 'shipped';
     if (k === 'complete' || k === 'completed') return 'complete';
     if (k === 'cancel' || k === 'cancelled') return 'cancel';
     if (/^已接單/.test(text)) return 'claim';
     if (/^已放出/.test(text)) return 'release';
     if (/^已改派/.test(text)) return 'reassign';
     if (/^已指派/.test(text)) return 'assign';
+    if (/^已出貨/.test(text)) return 'shipped';
     if (/^已完成/.test(text)) return 'complete';
     if (/^已取消/.test(text)) return 'cancel';
     return 'reassign';
@@ -982,19 +1009,21 @@ exports.handler = async function (event) {
     const logs = [];
     const pushLog = (item) => {
       if (!item || !item.text) return;
-      const ms = item.at ? Date.parse(item.at) : NaN;
-      const sortMs = !Number.isNaN(ms) ? ms : Number.MAX_SAFE_INTEGER;
+      const ms = parseTimestampSafeMs(item.at);
+      const sortMs = Number.isFinite(ms) ? ms : Number.MAX_SAFE_INTEGER;
+      const rank = LOG_STAGE_RANK[item.kind] ?? 99;
       const isDuplicate = logs.some((x) => {
         if (x.text !== item.text) return false;
         if (x._sortMs === Number.MAX_SAFE_INTEGER || sortMs === Number.MAX_SAFE_INTEGER) {
           return String(x.timeLabel || '') === String(item.timeLabel || '');
         }
-        return Math.abs(x._sortMs - sortMs) <= 15000;
+        return Math.abs(x._sortMs - sortMs) <= 15000 && x._rank === rank;
       });
       if (!isDuplicate) {
         logs.push({
           ...item,
-          _sortMs: sortMs
+          _sortMs: sortMs,
+          _rank: rank
         });
       }
     };
@@ -1004,9 +1033,12 @@ exports.handler = async function (event) {
         if (!entry) return;
         if (typeof entry === 'string') {
           const cleanText = entry.trim();
-          const at = row.completed_at || row.reassigned_at || row.claimed_at || null;
+          const kind = inferLogKind('', cleanText);
+          const at = kind === 'complete'
+            ? (row.completed_at || null)
+            : (kind === 'shipped' ? (row.shipped_at || row.matched_at || null) : (row.reassigned_at || row.claimed_at || null));
           pushLog({
-            kind: inferLogKind('', cleanText),
+            kind,
             text: cleanText,
             at,
             timeLabel: at ? formatTimeHK(at) : ''
@@ -1019,12 +1051,18 @@ exports.handler = async function (event) {
             (entry.by ? `${entry.by}` : '')
           ).trim();
           const kind = inferLogKind(entry.kind, rawText);
-          const at = entry.at || entry.completed_at || entry.reassigned_at || null;
+          const at = entry.at || (
+            kind === 'complete' ? (entry.completed_at || row.completed_at || null) :
+            kind === 'shipped' ? (entry.shipped_at || row.shipped_at || row.matched_at || null) :
+            (entry.reassigned_at || null)
+          );
           let text = rawText;
           if (kind === 'claim' && !/^已接單/.test(text) && (entry.by || entry.to)) {
             text = `已接單 · ${entry.by || entry.to}`;
           } else if (kind === 'release' && !/^已放出/.test(text) && entry.by) {
             text = entry.from ? `已放出 · ${entry.by}（${entry.from}）` : `已放出 · ${entry.by}`;
+          } else if (kind === 'shipped' && !/^已出貨/.test(text) && entry.by) {
+            text = `已出貨 · ${entry.by}`;
           } else if (kind === 'complete' && !/^已完成/.test(text) && entry.by) {
             text = `已完成 · ${entry.by}`;
           }
@@ -1050,12 +1088,13 @@ exports.handler = async function (event) {
       const atVal = row.reassigned_at || row.claimed_at || null;
 
       if (rawNote && statusBucket !== 'open') {
-        const m = rawNote.match(/^(已指派|已改派|改派|已接單|已放出|已完成)\s*[·：:]\s*(.+)$/);
+        const m = rawNote.match(/^(已指派|已改派|改派|已接單|已放出|已出貨|已完成)\s*[·：:]\s*(.+)$/);
         const kind = inferLogKind('', m ? m[1] : rawNote);
         const prefix =
           kind === 'assign' ? '已指派' :
           kind === 'claim' ? '已接單' :
           kind === 'release' ? '已放出' :
+          kind === 'shipped' ? '已出貨' :
           kind === 'complete' ? '已完成' : '已改派';
         const restPart = m ? m[2].trim() : rawNote;
         pushLog({
@@ -1092,6 +1131,20 @@ exports.handler = async function (event) {
       }
     }
 
+    const shippedAtVal = row.shipped_at || row.matched_at || null;
+    if (shippedAtVal || row.shipped_by) {
+      const shipActor = String(row.shipped_by || row.claimed_by_name || '已出貨').trim();
+      pushLog({
+        kind: 'shipped',
+        by: shipActor,
+        from: null,
+        to: row.claimed_by_name || null,
+        at: shippedAtVal,
+        timeLabel: shippedAtVal ? formatTimeHK(shippedAtVal) : '',
+        text: `已出貨 · ${shipActor}`
+      });
+    }
+
     if (statusBucketMatchesCompleted(row) && (row.completed_at || row.completed_by)) {
       const doneActor = String(row.completed_by || row.claimed_by_name || '已完成').trim();
       const doneAt = row.completed_at || null;
@@ -1108,8 +1161,11 @@ exports.handler = async function (event) {
     }
 
     return logs
-      .sort((a, b) => a._sortMs - b._sortMs)
-      .map(({ _sortMs, ...rest }) => rest);
+      .sort((a, b) => {
+        if (a._sortMs !== b._sortMs) return a._sortMs - b._sortMs;
+        return a._rank - b._rank;
+      })
+      .map(({ _sortMs, _rank, ...rest }) => rest);
   }
 
   function statusBucketMatchesCompleted(row) {
