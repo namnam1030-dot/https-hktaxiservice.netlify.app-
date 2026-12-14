@@ -1563,6 +1563,7 @@ exports.handler = async function (event) {
     if (
       s === 'claimed' ||
       s === 'matched' ||
+      s === 'matching' ||
       s === 'shipped' ||
       s === 'in_progress' ||
       s === 'ongoing' ||
@@ -1886,10 +1887,8 @@ exports.handler = async function (event) {
         continue;
       }
 
-      if (status === 'claimed' || status === 'matched' || status === 'shipped') {
-        const refRaw = status === 'shipped'
-          ? (row.shipped_at || row.claimed_at || row.updated_at || row.created_at)
-          : (row.claimed_at || row.updated_at || row.created_at);
+      if (status === 'claimed' || status === 'matched' || status === 'matching') {
+        const refRaw = row.claimed_at || row.updated_at || row.created_at;
         const refMs = refRaw ? Date.parse(refRaw) : NaN;
         if (Number.isFinite(refMs) && nowMs - refMs >= CLAIMED_TIMEOUT_MS) {
           const doneActorName = row.claimed_by_name || '系統自動完成';
@@ -1912,7 +1911,7 @@ exports.handler = async function (event) {
 
           try {
             const patched = await patchOrderSafe(
-              `booking_id=eq.${encodeURIComponent(bookingIdStr)}&status=in.(claimed,matched,shipped)`,
+              `booking_id=eq.${encodeURIComponent(bookingIdStr)}&status=in.(claimed,matched,matching)`,
               {
                 status: 'completed',
                 completed_at: nowIso,
@@ -2650,7 +2649,7 @@ exports.handler = async function (event) {
         }
       }
 
-      /* ===== 司機接單直接跳到成功配對狀態 ===== */
+      /* ===== 司機接單直接跳到成功配對狀態；管理員接單先入配對中，按已出貨才成功配對 ===== */
       if (action === 'claim') {
         const { bookingId, driverId } = body;
         console.log('[DISPATCH DEBUG CLAIM]', { bookingId, driverId });
@@ -2697,9 +2696,10 @@ exports.handler = async function (event) {
         const nowIso = new Date().toISOString();
         const actorName = driver.display_name || driver.login_code || '司機';
         const isDriverAccount = String(driver.role || '').toLowerCase() === 'driver';
+        const nextStatus = isDriverAccount ? 'matched' : 'matching';
         const claimLogText = isDriverAccount
           ? `已接單 · ${actorName}（已成功配對）`
-          : `已接單 · ${actorName}`;
+          : `已接單 · ${actorName}（配對中）`;
         const prevLogs = Array.isArray(targetOrder?.reassignment_logs)
           ? targetOrder.reassignment_logs
           : parseReassignmentLogsFromRow(targetOrder);
@@ -2717,14 +2717,14 @@ exports.handler = async function (event) {
         ];
 
         const baseClaimPatch = {
-          status: 'claimed',
+          status: nextStatus,
           claimed_by_profile_id: driver.id,
           claimed_by_name: driver.display_name,
           claimed_by_phone: driver.phone,
           claimed_by_plate: driver.plate_no || '',
-          assigned_by_admin: false,
+          assigned_by_admin: !isDriverAccount,
           claimed_at: nowIso,
-          ...(isDriverAccount ? { matched_at: nowIso } : {})
+          matched_at: isDriverAccount ? nowIso : null
         };
 
         const fullClaimPatch = {
@@ -2753,7 +2753,8 @@ exports.handler = async function (event) {
 
         const mergedClaimRow = {
           ...updated[0],
-          matched_at: updated[0].matched_at || (isDriverAccount ? nowIso : null),
+          status: updated[0].status || nextStatus,
+          matched_at: isDriverAccount ? (updated[0].matched_at || nowIso) : null,
           reassignment_logs:
             Array.isArray(updated[0].reassignment_logs) && updated[0].reassignment_logs.length > 0
               ? updated[0].reassignment_logs
@@ -2767,6 +2768,12 @@ exports.handler = async function (event) {
           formattedOrder.passengerStatusText = '狀態：已成功配對的士';
           formattedOrder.matchedAt = formatTimeHK(mergedClaimRow.matched_at || nowIso);
           formattedOrder.matchedAtIso = mergedClaimRow.matched_at || nowIso;
+        } else {
+          formattedOrder.matchStatus = 'unmatched';
+          formattedOrder.isMatched = false;
+          formattedOrder.passengerStatusText = '狀態：正在配對的士';
+          formattedOrder.matchedAt = null;
+          formattedOrder.matchedAtIso = null;
         }
 
         return {
@@ -2774,14 +2781,11 @@ exports.handler = async function (event) {
           headers,
           body: JSON.stringify({
             success: true,
-            ...(isDriverAccount
-              ? {
-                  matchStatus: 'matched',
-                  isMatched: true,
-                  passengerStatusText: '狀態：已成功配對的士',
-                  matchedAt: mergedClaimRow.matched_at || nowIso
-                }
-              : {}),
+            status: formattedOrder.status,
+            matchStatus: formattedOrder.matchStatus,
+            isMatched: formattedOrder.isMatched,
+            passengerStatusText: formattedOrder.passengerStatusText,
+            ...(isDriverAccount ? { matchedAt: mergedClaimRow.matched_at || nowIso } : {}),
             order: formattedOrder
           })
         };
@@ -3133,7 +3137,7 @@ exports.handler = async function (event) {
 
         const isReassign = action === 'reassign';
         const linePrefix = isReassign ? '已改派' : '已指派';
-        const statusFilter = isReassign ? 'status=in.(claimed,matched)' : 'status=eq.open';
+        const statusFilter = isReassign ? 'status=in.(claimed,matched,matching)' : 'status=eq.open';
         const nowIso = new Date().toISOString();
         const actorName =
           adminAuth.adminUser?.display_name ||
@@ -3245,7 +3249,7 @@ exports.handler = async function (event) {
           String(currentOrder.claimed_by_name || '').trim()
         );
 
-        if ((currentStatus !== 'claimed' && currentStatus !== 'matched') || !hasAssignedDriver) {
+        if ((currentStatus !== 'claimed' && currentStatus !== 'matched' && currentStatus !== 'matching') || !hasAssignedDriver) {
           return {
             statusCode: 409,
             headers,
@@ -3301,7 +3305,7 @@ exports.handler = async function (event) {
         };
 
         const updated = await patchOrderSafe(
-          `booking_id=eq.${encodeURIComponent(cleanBookingId)}&status=in.(claimed,matched)`,
+          `booking_id=eq.${encodeURIComponent(cleanBookingId)}&status=in.(claimed,matched,matching)`,
           fullShippedPatch,
           baseShippedPatch
         );
