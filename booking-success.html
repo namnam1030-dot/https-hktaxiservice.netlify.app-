@@ -42,7 +42,7 @@
 <link rel="preconnect" href="https://maps.googleapis.com">
 
 <title>預約成功 | 八五折的士 | 24小時網約車預約確認</title>
-<meta name="description" content="您嘅的士預約訂單已成功送出。">
+<meta name="description" content="您嘅的士預約訂單已成功送出。我哋會喺 5 分鐘內透過 WhatsApp 或電話回覆確認。">
 <meta name="keywords" content="預約成功,的士預約確認,八五折的士,85折的士,24小時的士,網約的士">
 <meta name="geo.region" content="HK">
 <meta name="geo.placename" content="Hong Kong">
@@ -135,56 +135,22 @@
         color: #F87171;
     }
 
-    .status-detail-box {
+    .assigned-driver-box {
         margin-top: 12px;
-        padding: 12px;
+        padding: 10px 12px;
         border-radius: 12px;
-        background: rgba(255, 255, 255, 0.06);
-        border: 1px solid rgba(255, 255, 255, 0.18);
-        text-align: center;
-    }
-    .status-detail-box.hidden {
-        display: none !important;
-    }
-    .status-detail-box.is-accepted {
         background: rgba(20, 83, 45, 0.55);
         border: 1.5px solid #4ADE80;
+        text-align: center;
     }
-    .status-detail-box.is-cancelled {
-        background: rgba(127, 29, 29, 0.35);
-        border: 1.5px solid #F87171;
-    }
-    .status-detail-notice {
+    .assigned-driver-notice {
         font-size: 20px;
         font-weight: 700;
-        line-height: 1.5;
+        line-height: 1.45;
         color: #F3F4F6;
-        text-align: center;
-        white-space: pre-line;
-    }
-    .status-detail-notice.hidden {
-        display: none !important;
-    }
-    .status-detail-notice.has-gap {
         margin-bottom: 10px;
+        text-align: center;
     }
-
-    html.light-theme body .status-detail-box {
-        background: #F3F4F6 !important;
-        border-color: #D1D5DB !important;
-    }
-    html.light-theme body .status-detail-box.is-accepted {
-        background: #DCFCE7 !important;
-        border-color: #16A34A !important;
-    }
-    html.light-theme body .status-detail-box.is-cancelled {
-        background: #FEE2E2 !important;
-        border-color: #DC2626 !important;
-    }
-    html.light-theme body .status-detail-notice {
-        color: #111827 !important;
-    }
-
     .assigned-driver-actions {
         display: flex;
         flex-direction: row;
@@ -216,15 +182,6 @@
         color: #FFFFFF !important;
         border: 1.5px solid #1D4ED8 !important;
     }
-
-    .cancelled-call-box {
-        margin-top: 10px;
-        width: 100%;
-    }
-    .cancelled-call-box.hidden {
-        display: none !important;
-    }
-
     .bookmark-home-btn {
         margin-top: 10px;
         width: 100%;
@@ -258,6 +215,14 @@
             transform: scale(0.985);
             box-shadow: 0 0 14px 3px rgba(255, 242, 0, 0.45);
         }
+    }
+
+    html.light-theme body .assigned-driver-box {
+        background: #DCFCE7 !important;
+        border-color: #16A34A !important;
+    }
+    html.light-theme body .assigned-driver-notice {
+        color: #111827 !important;
     }
 
     #action-buttons-container.action-btn-row {
@@ -367,7 +332,6 @@
         .booking-modal__text  { font-size: 19px; }
         .booking-modal__btn   { font-size: 20px; }
         .instant-status-text { font-size: 20px; }
-        .status-detail-notice { font-size: 19px; }
         .edit-order-btn, .cancel-order-btn { font-size: 18px; min-height: 48px; padding: 10px 8px; }
         .driver-action-btn { font-size: 18px; min-height: 40px; padding: 6px 8px; }
         .bookmark-home-btn { font-size: 18px; min-height: 42px; padding: 8px 10px; }
@@ -452,6 +416,9 @@
                     <h1 class="text-green-300 font-bold text-3xl mb-2 success-title">
                         <span data-i18n="success_title">預約訂單已成功送出！</span>
                     </h1>
+                    <p class="text-gray-300 text-xl mt-2 success-desc" id="success-desc-text" data-i18n-html="success_desc">
+                        我哋會喺 5 分鐘內透過<br>WhatsApp 或電話回覆確認
+                    </p>
                 </div>
 
                 <div id="booking-id-row" class="hidden bg-black/40 border border-gray-700 rounded-xl p-4 mb-4 text-center">
@@ -459,35 +426,27 @@
                         <div id="instant-status-text" class="instant-status-text"></div>
                     </div>
 
-                    <div id="booking-id-label" class="text-xl text-gray-300 mb-2 mt-2" data-i18n="booking_id_label">你的預約編號</div>
+                    <div id="booking-id-label" class="text-xl text-gray-300 mb-2" data-i18n="booking_id_label">你的預約編號</div>
                     <div id="booking-id-display" class="text-brand-yellow font-mono font-bold text-4xl tracking-widest">—</div>
-
-                    <div id="status-detail-box" class="hidden status-detail-box">
-                        <div id="status-detail-notice" class="status-detail-notice"></div>
-
-                        <div id="cancelled-call-box" class="hidden cancelled-call-box">
-                            <a href="tel:68815441" class="w-full bg-blue-500 text-white font-bold py-3 rounded-xl text-xl flex items-center justify-center gap-2 transition shadow-md">
-                                <i class="fa-solid fa-phone text-xl"></i> <span data-i18n="btn_call_now">致電 6881 5441</span>
-                            </a>
-                        </div>
-
-                        <div id="assigned-driver-actions" class="hidden assigned-driver-actions">
-                            <a id="driver-call-link" href="tel:68815441" class="driver-action-btn driver-call-btn">
-                                <i class="fa-solid fa-phone"></i>
-                                <span id="driver-call-label">致電</span>
-                            </a>
-                        </div>
-
-                        <button type="button" id="bookmark-site-btn" onclick="handleBookmarkSiteClick()" class="bookmark-home-btn hidden">
-                            <i class="fa-solid fa-mobile-screen-button"></i>
-                            <span id="bookmark-site-label">收藏本網站</span>
-                        </button>
-                    </div>
 
                     <div id="action-buttons-container" class="mt-4 action-btn-row">
                         <button type="button" id="cancel-instant-order-btn" onclick="cancelOrderAction()" class="cancel-order-btn">
                             <i class="fa-solid fa-ban"></i>
                             <span data-i18n="btn_cancel_order">取消訂單</span>
+                        </button>
+                    </div>
+
+                    <div id="assigned-driver-box" class="hidden assigned-driver-box">
+                        <div id="assigned-driver-notice" class="assigned-driver-notice"></div>
+                        <div id="assigned-driver-actions" class="assigned-driver-actions">
+                            <a id="driver-call-link" href="tel:68815441" class="driver-action-btn driver-call-btn">
+                                <i class="fa-solid fa-phone"></i>
+                                <span id="driver-call-label">致電本單客服</span>
+                            </a>
+                        </div>
+                        <button type="button" id="bookmark-site-btn" onclick="handleBookmarkSiteClick()" class="bookmark-home-btn hidden">
+                            <i class="fa-solid fa-mobile-screen-button"></i>
+                            <span id="bookmark-site-label">收藏本網站</span>
                         </button>
                     </div>
                 </div>
@@ -515,7 +474,6 @@
                     <i class="fa-solid fa-arrow-left text-xl"></i> <span data-i18n="btn_back_home">返回主頁</span>
                 </button>
             </div>
-            
         </div>
     </main>
 
@@ -523,6 +481,7 @@
         <div class="booking-modal__box" role="dialog" aria-modal="true" aria-labelledby="bookingModalTitle">
             <div class="booking-modal__icon"><i class="fa-solid fa-check"></i></div>
             <h2 class="booking-modal__title" id="bookingModalTitle" data-i18n="popup_title">預約訂單已成功送出！</h2>
+            <p class="booking-modal__text" id="bookingModalText" data-i18n-html="popup_desc">我哋會喺 5 分鐘內透過<br>WhatsApp 或電話回覆確認</p>
             <button type="button" class="booking-modal__btn" id="bookingModalClose" data-i18n="popup_btn">知道喇</button>
         </div>
     </div>
@@ -554,23 +513,22 @@ let changedFields = null;
 let currentOrderStatus = 'pending';
 let assignedDriverName = '';
 let assignedDriverPhone = '';
-let shipperAdminName = '';
-let shipperAdminPhone = '';
-let shippedAtTimestamp = 0;
-let matchingStartedTimestamp = 0;
+let isDriverAccountClaim = false;
 let cancelledByReason = '';
 let statusPollTimer = null;
 let statusEndpointUnsupported = false;
 let isConfirmedBookingOrder = !isInstantOrder;
 
 const STATUS_POLL_INTERVAL_MS = 3000;
-const MATCHING_AUTO_CANCEL_MS = 8 * 60 * 1000;
-const MATCHED_AUTO_COMPLETE_MS = 15 * 60 * 1000;
 const FALLBACK_HOTLINE_HK = '68815441';
+const DRIVER_CLAIM_SUPPORT_PHONE_HK = '68815441';
 
 const translations = {
     zh: {
         success_title: "預約訂單已成功送出！",
+        success_desc: "我哋會喺 5 分鐘內透過 <br>WhatsApp 或電話回覆確認",
+        success_night_instant: "00:00-07:00夜更時段，<br>如5分鐘內沒收到我哋回覆，<br>煩請直接致電，謝謝！",
+        success_morning_booking: "我們的早更同事會在明早<br>07:00-08:00回覆確認訂單，謝謝！",
         success_contact_prompt: "如有急需，可以直接聯絡我哋：",
         btn_whatsapp_inquiry: "WhatsApp 查詢",
         btn_wechat_inquiry: "WeChat 查詢",
@@ -581,6 +539,7 @@ const translations = {
         btn_close: "關閉",
         no_booking_data: "冇訂單資料",
         popup_title: "預約訂單已成功送出！",
+        popup_desc: "我哋會喺 5 分鐘內透過<br>WhatsApp 或電話回覆確認",
         popup_btn: "知道喇",
         modal_title: "一鍵加入主畫面",
         modal_desc: "為了方便下次叫車，您可以將本服務加到手機主畫面：",
@@ -588,23 +547,15 @@ const translations = {
         booking_id_label: "你的預約編號",
         btn_cancel_order: "取消訂單",
         btn_cancelling_order: "正在取消...",
-        status_pending_header: "⏳ 狀態：正等候同事跟進",
-        status_auto_sync_subline: "（自動同步中）",
-        status_pending_desc: "請稍候，我們會盡快為你安排。",
-        status_matching_header: "🔍 狀態：正在為你配對的士",
-        status_matching_desc: "請耐心等候，\n過程一般在5分鐘內。",
-        status_matched_header: "🚕 狀態：已成功配對的士",
-        matched_driver_notice: "司機會在短時間內與你聯絡，\n確認上落車地點，請留意電話；\n如需客服協助，請直接聯絡：",
-        btn_call_order_cs: "致電本單客服",
+        status_pending_sync: "⏳ 狀態：正等候同事跟進\n（自動同步中）",
         status_followed_by: "🚖 狀態：已有同事接手跟進",
         default_colleague_name: "跟進同事",
-        status_completed_header: "✅ 狀態：已完成",
-        status_cancelled_header: "❌ 狀態：已取消",
-        status_cancelled_unassigned_desc: "暫時未有同事跟進，\n如有需要請直接致電：",
-        status_matching_timeout_desc: "附近暫時未有的士，\n請稍後再試，謝謝！",
+        status_completed: "✅ 狀態：已完成",
+        status_cancelled: "❌ 狀態：已取消。\n附近暫時未有的士，請稍後再試，謝謝！",
+        status_auto_cancelled_no_colleague: "❌ 狀態：暫時未有同事接手跟進，如有需要請直接致電",
         driver_contact_notice: "此訂單現由同事 {name} 跟進並安排司機；如需更改或取消訂單，請直接聯絡該同事：",
         driver_completed_notice: "多謝支持！期待再次為你服務！",
-        btn_call_short: "致電",
+        btn_call_short: "致電本單客服",
         confirm_cancel_instant: "確定要取消呢張即時訂單嗎？取消後將無法復原。",
         confirm_cancel_booking: "確定要取消呢張預約訂單嗎？取消後將無法復原。",
         cancel_success_toast: "訂單已成功取消",
@@ -613,6 +564,9 @@ const translations = {
     },
     en: {
         success_title: "Booking Submitted Successfully!",
+        success_desc: "We will confirm via <br>WhatsApp or phone within 5 minutes",
+        success_night_instant: "00:00-07:00 Night Shift,<br>If you don't receive our reply within 5 minutes,<br>please call us directly. Thank you!",
+        success_morning_booking: "Our morning shift colleague<br>will confirm your order between 07:00-08:00 tomorrow. Thank you!",
         success_contact_prompt: "For urgent matters, contact us directly:",
         btn_whatsapp_inquiry: "WhatsApp Enquiry",
         btn_wechat_inquiry: "WeChat Enquiry",
@@ -623,6 +577,7 @@ const translations = {
         btn_close: "Close",
         no_booking_data: "No booking data",
         popup_title: "Booking Submitted Successfully!",
+        popup_desc: "We will confirm via<br>WhatsApp or phone within 5 minutes",
         popup_btn: "Got it",
         modal_title: "Add to Home Screen",
         modal_desc: "For quick booking next time, add this service to your phone's home screen:",
@@ -630,23 +585,15 @@ const translations = {
         booking_id_label: "Your Booking ID",
         btn_cancel_order: "Cancel Order",
         btn_cancelling_order: "Cancelling...",
-        status_pending_header: "⏳ Status: Awaiting colleague to follow up",
-        status_auto_sync_subline: "(Auto-syncing)",
-        status_pending_desc: "Please wait, we will arrange this for you as soon as possible.",
-        status_matching_header: "🔍 Status: Matching a taxi for you",
-        status_matching_desc: "Please wait patiently,\nusually within 5 minutes.",
-        status_matched_header: "🚕 Status: Taxi successfully matched",
-        matched_driver_notice: "The driver will contact you shortly,\nto confirm pickup/dropoff details. Please watch for incoming calls;\nFor customer service, please contact:",
-        btn_call_order_cs: "Call Order Support",
+        status_pending_sync: "⏳ Status: Awaiting colleague to follow up\n(Auto-syncing)",
         status_followed_by: "🚖 Status: A colleague has taken over follow-up",
         default_colleague_name: "Assigned Colleague",
-        status_completed_header: "✅ Status: Completed",
-        status_cancelled_header: "❌ Status: Cancelled",
-        status_cancelled_unassigned_desc: "No colleague is following up at the moment,\nif needed please call directly:",
-        status_matching_timeout_desc: "No taxis available nearby at the moment,\nplease try again later, thank you!",
+        status_completed: "✅ Status: Completed",
+        status_cancelled: "❌ Status: Cancelled.\nNo taxis available nearby at the moment, please try again later. Thank you!",
+        status_auto_cancelled_no_colleague: "❌ Status: No colleague is following up at the moment. Please call directly if needed.",
         driver_contact_notice: "This order is currently handled by {name} to arrange a driver. For changes or cancellation, please contact {name} directly:",
         driver_completed_notice: "Thank you for your support! We look forward to serving you again!",
-        btn_call_short: "Call",
+        btn_call_short: "Call Order Support",
         confirm_cancel_instant: "Are you sure you want to cancel this instant order? This cannot be undone.",
         confirm_cancel_booking: "Are you sure you want to cancel this booking order? This cannot be undone.",
         cancel_success_toast: "Order cancelled",
@@ -663,52 +610,75 @@ function normalizeHkPhoneDigits(rawPhone) {
     return digits;
 }
 
-function extractShipperPhoneFromOrder(orderObj, topData) {
-    const src = (orderObj && typeof orderObj === 'object') ? orderObj : {};
-    const extra = (topData && typeof topData === 'object') ? topData : {};
-
-    const directCandidates = [
-        src.shippedByPhone, src.shipped_by_phone,
-        src.dispatcherPhone, src.dispatcher_phone,
-        src.adminPhone, src.admin_phone,
-        src.dispatchedByPhone, src.dispatched_by_phone,
-        src.actorPhone, src.actor_phone,
-        extra.shippedByPhone, extra.shipped_by_phone,
-        extra.dispatcherPhone, extra.dispatcher_phone,
-        extra.adminPhone, extra.admin_phone
-    ];
-    for (const c of directCandidates) {
-        const cleaned = normalizeHkPhoneDigits(c);
-        if (cleaned.length >= 7) return cleaned;
+function resolveDriverAccountClaimFlag(orderObj, normStatus) {
+    if (normStatus === 'pending' || normStatus === 'cancelled') return false;
+    if (!orderObj || typeof orderObj !== 'object') return false;
+    if (typeof orderObj.isDriverClaimedOrder === 'boolean') {
+        return orderObj.isDriverClaimedOrder;
     }
-
-    let logs = src.reassignmentLogs || src.reassignment_logs || extra.reassignmentLogs || extra.reassignment_logs || [];
-    if (typeof logs === 'string') {
-        try { logs = JSON.parse(logs); } catch (e) { logs = []; }
+    const rawAdminFlag = orderObj.assignedByAdmin ?? orderObj.assigned_by_admin;
+    if (rawAdminFlag === false || String(rawAdminFlag).toLowerCase() === 'false') {
+        return Boolean(
+            orderObj.isMatched ||
+            orderObj.matchedAt ||
+            orderObj.matched_at ||
+            orderObj.driverName ||
+            orderObj.driver_name ||
+            orderObj.claimed_by_name ||
+            orderObj.claimedBy?.name ||
+            normStatus === 'accepted' ||
+            normStatus === 'completed'
+        );
     }
-    if (Array.isArray(logs)) {
-        for (let i = logs.length - 1; i >= 0; i--) {
-            const entry = logs[i];
-            if (!entry || typeof entry !== 'object') continue;
-            const kind = String(entry.kind || '').trim().toLowerCase();
-            const text = String(entry.text || entry.note || '').trim();
-            const isShipOrAssign = kind === 'shipped' || kind === 'assign' || kind === 'reassign' || /已出貨|已指派|已改派|派單/.test(text);
-            const phoneCandidate = entry.phone || entry.adminPhone || entry.admin_phone || entry.dispatcherPhone || entry.dispatcher_phone || entry.byPhone || entry.by_phone || '';
-            const cleaned = normalizeHkPhoneDigits(phoneCandidate);
-            if (cleaned.length >= 7 && (isShipOrAssign || i === logs.length - 1)) {
-                return cleaned;
+    return false;
+}
+
+function resolveCallPhoneDigits(normStatus) {
+    if (isDriverAccountClaim) {
+        return DRIVER_CLAIM_SUPPORT_PHONE_HK;
+    }
+    const cleanDriverPhone = normalizeHkPhoneDigits(assignedDriverPhone);
+    return cleanDriverPhone.length >= 7 ? cleanDriverPhone : FALLBACK_HOTLINE_HK;
+}
+
+function updateSuccessDesc() {
+    const now = new Date();
+    const hkHour = parseInt(now.toLocaleString('en-US', { timeZone: 'Asia/Hong_Kong', hour12: false, hour: '2-digit' }), 10);
+    const isNightShift = (hkHour >= 0 && hkHour < 7);
+    let targetKey = 'success_desc';
+
+    if (isNightShift) {
+        if (isInstantOrder) {
+            targetKey = 'success_night_instant';
+        } else {
+            let bdtStr = sessionStorage.getItem('taxiLastBdt');
+            if (!bdtStr) {
+                const urlParams = new URLSearchParams(window.location.search);
+                bdtStr = urlParams.get('bdt');
+            }
+            if (!bdtStr && customerMessage) {
+                const timeMatch = customerMessage.match(/⏰\s*(?:時間|Time)[：:]\s*(\d{1,2}):(\d{2})/);
+                if (timeMatch) bdtStr = timeMatch[1] + ':' + timeMatch[2];
+            }
+            if (bdtStr) {
+                const timeMatch = bdtStr.match(/(\d{1,2}):(\d{2})/);
+                if (timeMatch) {
+                    const bdtHour = parseInt(timeMatch[1], 10);
+                    targetKey = (bdtHour < 7) ? 'success_night_instant' : 'success_morning_booking';
+                } else {
+                    targetKey = 'success_morning_booking';
+                }
+            } else {
+                targetKey = 'success_night_instant';
             }
         }
     }
 
-    return '';
-}
+    const descEl = document.getElementById('success-desc-text');
+    if (descEl) descEl.setAttribute('data-i18n-html', targetKey);
 
-function parseTimestampMs(raw) {
-    if (!raw) return 0;
-    if (typeof raw === 'number') return raw > 1e12 ? raw : raw * 1000;
-    const t = Date.parse(String(raw));
-    return Number.isNaN(t) ? 0 : t;
+    const modalDescEl = document.getElementById('bookingModalText');
+    if (modalDescEl) modalDescEl.setAttribute('data-i18n-html', targetKey === 'success_desc' ? 'popup_desc' : targetKey);
 }
 
 let savedPhoneForOrder = '';
@@ -828,52 +798,10 @@ try {
     if (raw) changedFields = JSON.parse(raw);
 } catch(e) {}
 
-function isCustomerSelfCancelled(reason) {
-    return /客人自行取消|passenger|customer/i.test(String(reason || '').trim());
-}
-
-function isMatchingUnshippedTimeoutCancel(reason) {
-    return /8分鐘|未出貨/i.test(String(reason || '').trim());
-}
-
 function normalizeOrderStatus(rawStatus) {
     const s = String(rawStatus || 'pending').trim().toLowerCase();
     if (s === 'cancelled' || s === 'canceled' || s === 'cancelled_by_customer') return 'cancelled';
     if (s === 'completed' || s === 'done' || s === 'finished') return 'completed';
-
-    if (isInstantOrder) {
-        if (
-            s === 'claimed' ||
-            s === 'accepted' ||
-            s === 'assigned' ||
-            s === 'driver_accepted' ||
-            s === 'shipped' ||
-            s === 'matched' ||
-            s === 'driver_matched' ||
-            s === 'paired'
-        ) {
-            if (shippedAtTimestamp > 0 && (Date.now() - shippedAtTimestamp) >= MATCHED_AUTO_COMPLETE_MS) {
-                return 'completed';
-            }
-            return 'matched';
-        }
-        if (
-            s === 'matching' ||
-            s === 'pairing' ||
-            s === 'dispatched' ||
-            s === 'dispatching' ||
-            s === 'in_progress' ||
-            s === 'contacted'
-        ) {
-            if (matchingStartedTimestamp > 0 && (Date.now() - matchingStartedTimestamp) >= MATCHING_AUTO_CANCEL_MS) {
-                cancelledByReason = '系統自動取消（8分鐘未出貨）';
-                return 'cancelled';
-            }
-            return 'matching';
-        }
-        return 'pending';
-    }
-
     if (s === 'accepted' || s === 'assigned' || s === 'claimed' || s === 'in_progress' || s === 'driver_accepted' || s === 'contacted') {
         return 'accepted';
     }
@@ -887,67 +815,84 @@ function getColleagueDisplayName() {
 }
 
 function hasAssignedColleagueInfo(normStatus) {
-    if (isInstantOrder) {
-        return normStatus === 'matched' || normStatus === 'completed';
-    }
     if (normStatus === 'pending' || normStatus === 'cancelled') return false;
     const hasName = Boolean(String(assignedDriverName || '').trim());
     return hasName || normStatus === 'accepted' || normStatus === 'completed';
 }
 
-function getStatusHeaderText(normStatus) {
-    const t = translations[currentLang] || translations.zh;
-    if (normStatus === 'cancelled') return t.status_cancelled_header;
-    if (normStatus === 'completed') return t.status_completed_header;
-    if (normStatus === 'matched') return t.status_matched_header;
-    if (normStatus === 'matching') return t.status_matching_header;
-    if (normStatus === 'accepted') return t.status_followed_by;
-    return t.status_pending_header;
+function isAutoTimeoutCancelReason(reason) {
+    return /5分鐘|自動取消|逾時/i.test(String(reason || '').trim());
 }
 
-function getStatusDetailNotice(normStatus) {
+function getStatusDisplayText(statusVal) {
     const t = translations[currentLang] || translations.zh;
-    if (normStatus === 'cancelled') {
-        if (isCustomerSelfCancelled(cancelledByReason)) {
-            return '';
+    const norm = normalizeOrderStatus(statusVal);
+    if (norm === 'cancelled') {
+        if (isInstantOrder && isAutoTimeoutCancelReason(cancelledByReason)) {
+            return t.status_auto_cancelled_no_colleague;
         }
-        if (isInstantOrder && isMatchingUnshippedTimeoutCancel(cancelledByReason)) {
-            return t.status_matching_timeout_desc;
-        }
-        return t.status_cancelled_unassigned_desc;
+        return t.status_cancelled;
     }
-    if (normStatus === 'completed') {
-        return t.driver_completed_notice;
+    if (norm === 'completed') return t.status_completed;
+    if (norm === 'accepted') {
+        return t.status_followed_by.replace('{name}', getColleagueDisplayName());
     }
-    if (normStatus === 'matched') {
-        return t.matched_driver_notice;
-    }
-    if (normStatus === 'matching') {
-        return t.status_matching_desc;
-    }
-    if (normStatus === 'accepted') {
-        return t.driver_contact_notice.replace(/\{name\}/g, getColleagueDisplayName());
-    }
-    return t.status_pending_desc;
+    return t.status_pending_sync;
 }
 
-function renderStatusTextContent(el, normStatus) {
-    if (!el) return;
-    var t = translations[currentLang] || translations.zh;
-    var headerText = getStatusHeaderText(normStatus);
-    if (normStatus === 'matching' || normStatus === 'pending') {
-        var dotsHtml =
-            '<span class="status-dot-seq" aria-hidden="true">' +
-                '<span class="status-dot-item">。</span>' +
-                '<span class="status-dot-item">。</span>' +
-                '<span class="status-dot-item">。</span>' +
-            '</span>';
-        el.innerHTML =
-            '<span class="status-waiting-line">' + escapeHtml(headerText) + dotsHtml + '</span>' +
-            '<span class="status-sync-subline">' + escapeHtml(t.status_auto_sync_subline) + '</span>';
+function syncDriverContactBox(normStatus) {
+    const driverBox = document.getElementById('assigned-driver-box');
+    const noticeEl = document.getElementById('assigned-driver-notice');
+    const actionsEl = document.getElementById('assigned-driver-actions');
+    const callLink = document.getElementById('driver-call-link');
+    const callLabel = document.getElementById('driver-call-label');
+
+    if (!driverBox) return;
+
+    const showBox = hasAssignedColleagueInfo(normStatus);
+    if (!showBox) {
+        driverBox.classList.add('hidden');
         return;
     }
-    el.textContent = headerText;
+
+    const t = translations[currentLang] || translations.zh;
+    const isCompleted = normStatus === 'completed';
+    const colleagueName = getColleagueDisplayName();
+    const contactDigits = resolveCallPhoneDigits(normStatus);
+
+    driverBox.classList.remove('hidden');
+    if (noticeEl) {
+        if (isCompleted) {
+            noticeEl.textContent = t.driver_completed_notice;
+            noticeEl.style.marginBottom = '0';
+        } else {
+            noticeEl.textContent = t.driver_contact_notice
+                .replace(/\{name\}/g, colleagueName);
+            noticeEl.style.marginBottom = '';
+        }
+    }
+
+    const bookmarkBtn = document.getElementById('bookmark-site-btn');
+    const bookmarkLabel = document.getElementById('bookmark-site-label');
+
+    if (actionsEl) {
+        actionsEl.classList.toggle('hidden', isCompleted);
+        actionsEl.style.display = isCompleted ? 'none' : 'flex';
+    }
+    if (callLink) {
+        callLink.classList.toggle('hidden', isCompleted);
+        callLink.href = 'tel:' + contactDigits;
+    }
+    if (bookmarkBtn) {
+        bookmarkBtn.classList.toggle('hidden', !isCompleted);
+    }
+    if (bookmarkLabel) {
+        bookmarkLabel.textContent = currentLang === 'en' ? 'Bookmark This Site' : '收藏本網站';
+    }
+
+    if (callLabel) {
+        callLabel.textContent = t.btn_call_short;
+    }
 }
 
 function handleBookmarkSiteClick() {
@@ -959,83 +904,27 @@ function handleBookmarkSiteClick() {
     if (modal) modal.classList.remove('hidden');
 }
 
-function syncStatusSections(normStatus) {
-    const detailBox = document.getElementById('status-detail-box');
-    const noticeEl = document.getElementById('status-detail-notice');
-    const cancelledCallBox = document.getElementById('cancelled-call-box');
-    const actionsEl = document.getElementById('assigned-driver-actions');
-    const callLink = document.getElementById('driver-call-link');
-    const callLabel = document.getElementById('driver-call-label');
-    const bookmarkBtn = document.getElementById('bookmark-site-btn');
-    const bookmarkLabel = document.getElementById('bookmark-site-label');
-
-    if (!detailBox) return;
-
-    const isCancelled = normStatus === 'cancelled';
-    const isSelfCancel = isCancelled && isCustomerSelfCancelled(cancelledByReason);
-
-    if (isSelfCancel) {
-        detailBox.classList.add('hidden');
+function renderStatusTextContent(el, normStatus) {
+    if (!el) return;
+    if (normStatus === 'pending') {
+        var dotsHtml =
+            '<span class="status-dot-seq" aria-hidden="true">' +
+                '<span class="status-dot-item">。</span>' +
+                '<span class="status-dot-item">。</span>' +
+                '<span class="status-dot-item">。</span>' +
+            '</span>';
+        if (currentLang === 'en') {
+            el.innerHTML =
+                '<span class="status-waiting-line">⏳ Status: Awaiting colleague to follow up' + dotsHtml + '</span>' +
+                '<span class="status-sync-subline">(Auto-syncing)</span>';
+        } else {
+            el.innerHTML =
+                '<span class="status-waiting-line">⏳ 狀態：正等候同事跟進' + dotsHtml + '</span>' +
+                '<span class="status-sync-subline">（自動同步中）</span>';
+        }
         return;
     }
-
-    const shouldShowDetailBox =
-        isInstantOrder ||
-        isCancelled ||
-        normStatus === 'completed' ||
-        hasAssignedColleagueInfo(normStatus);
-
-    if (!shouldShowDetailBox) {
-        detailBox.classList.add('hidden');
-        return;
-    }
-
-    const t = translations[currentLang] || translations.zh;
-    const isCompleted = normStatus === 'completed';
-    const showUnassignedCancelCall = isCancelled && !(isInstantOrder && isMatchingUnshippedTimeoutCancel(cancelledByReason));
-    const showDriverActions = hasAssignedColleagueInfo(normStatus) && !isCompleted;
-
-    const rawContactPhone = (isInstantOrder && normStatus === 'matched')
-        ? (shipperAdminPhone || assignedDriverPhone)
-        : assignedDriverPhone;
-    const cleanDriverPhone = normalizeHkPhoneDigits(rawContactPhone);
-    const contactDigits = cleanDriverPhone.length >= 7 ? cleanDriverPhone : FALLBACK_HOTLINE_HK;
-
-    detailBox.classList.remove('hidden');
-    detailBox.classList.toggle('is-accepted', normStatus === 'matched' || normStatus === 'accepted' || isCompleted);
-    detailBox.classList.toggle('is-cancelled', isCancelled);
-
-    if (noticeEl) {
-        const noticeText = getStatusDetailNotice(normStatus);
-        noticeEl.textContent = noticeText;
-        noticeEl.classList.toggle('hidden', !noticeText);
-        noticeEl.classList.toggle('has-gap', showUnassignedCancelCall || showDriverActions || isCompleted);
-    }
-
-    if (cancelledCallBox) {
-        cancelledCallBox.classList.toggle('hidden', !showUnassignedCancelCall);
-    }
-
-    if (actionsEl) {
-        actionsEl.classList.toggle('hidden', !showDriverActions);
-        actionsEl.style.display = showDriverActions ? 'flex' : 'none';
-    }
-    if (callLink) {
-        callLink.classList.toggle('hidden', !showDriverActions);
-        callLink.href = 'tel:' + contactDigits;
-    }
-    if (callLabel) {
-        callLabel.textContent = (isInstantOrder && normStatus === 'matched')
-            ? t.btn_call_order_cs
-            : t.btn_call_short;
-    }
-
-    if (bookmarkBtn) {
-        bookmarkBtn.classList.toggle('hidden', !isCompleted);
-    }
-    if (bookmarkLabel) {
-        bookmarkLabel.textContent = currentLang === 'en' ? 'Bookmark This Site' : '收藏本網站';
-    }
+    el.textContent = getStatusDisplayText(normStatus);
 }
 
 function syncInstantButtonsAndStatus() {
@@ -1056,18 +945,16 @@ function syncInstantButtonsAndStatus() {
     }
     if (statusTextEl) {
         renderStatusTextContent(statusTextEl, norm);
-        statusTextEl.classList.toggle('is-accepted', norm === 'accepted' || norm === 'matched' || norm === 'completed');
+        statusTextEl.classList.toggle('is-accepted', norm === 'accepted' || norm === 'completed');
         statusTextEl.classList.toggle('is-cancelled', norm === 'cancelled');
     }
 
     const isFinal = (norm === 'cancelled' || norm === 'completed');
     const hasBookingId = Boolean(getCurrentBookingId());
 
-    const isShippedOrAccepted = isInstantOrder
-        ? (norm === 'matched')
-        : ((norm === 'accepted') || hasAssignedColleagueInfo(norm));
+    const isClaimedByColleague = (norm === 'accepted') || hasAssignedColleagueInfo(norm);
 
-    if (!hasBookingId || isFinal || isShippedOrAccepted) {
+    if (!hasBookingId || isFinal || isClaimedByColleague) {
         if (cancelBtn) cancelBtn.classList.add('hidden');
         if (btnContainer) btnContainer.classList.add('hidden');
     } else {
@@ -1078,7 +965,7 @@ function syncInstantButtonsAndStatus() {
         }
     }
 
-    syncStatusSections(norm);
+    syncDriverContactBox(norm);
 }
 
 function showStatusToast(msg) {
@@ -1177,14 +1064,19 @@ async function refreshBookingAssignmentFromDispatch(bookingId) {
 
     if (isReleased) {
         currentOrderStatus = 'pending';
+        isDriverAccountClaim = false;
     } else if (ds === 'assigned' || ds === 'accepted' || ds === 'claimed' || String(b.assignedDriverName || '').trim()) {
         currentOrderStatus = 'accepted';
+        isDriverAccountClaim = resolveDriverAccountClaimFlag(b, 'accepted');
     } else if (ds === 'contacted' || ds === 'completed' || b.contacted) {
         currentOrderStatus = assignedDriverName ? 'accepted' : 'completed';
+        isDriverAccountClaim = resolveDriverAccountClaimFlag(b, currentOrderStatus);
     } else if (ds === 'cancelled' || ds === 'canceled') {
         currentOrderStatus = 'cancelled';
+        isDriverAccountClaim = false;
     } else {
         currentOrderStatus = 'pending';
+        isDriverAccountClaim = false;
     }
 
     syncInstantButtonsAndStatus();
@@ -1240,78 +1132,31 @@ async function refreshInstantOrderStatus() {
                 return;
             }
 
-            const nextShippedAtRaw = orderObj.shippedAt || orderObj.shipped_at || orderObj.matchedAt || orderObj.matched_at || data.shippedAt || '';
-            if (nextShippedAtRaw) {
-                shippedAtTimestamp = parseTimestampMs(nextShippedAtRaw);
-            }
-
-            const nextShipperName = orderObj.shippedByName || orderObj.shipped_by_name || orderObj.shippedBy || data.shippedByName || '';
-            if (nextShipperName !== undefined && nextShipperName !== null) {
-                shipperAdminName = String(nextShipperName).trim();
-            }
-
-            const extractedShipperPhone = extractShipperPhoneFromOrder(orderObj, data);
-            if (extractedShipperPhone) {
-                shipperAdminPhone = extractedShipperPhone;
-            }
-
             const rawStatus = orderObj.status || orderObj.order_status || data.status || data.order_status || '';
-            const isExplicitlyMatched = Boolean(
-                orderObj.isMatched ||
-                orderObj.matchStatus === 'matched' ||
-                data.isMatched ||
-                data.matchStatus === 'matched'
-            );
             const nextCancelledBy = orderObj.cancelledBy || orderObj.cancelled_by || data.cancelledBy || data.cancelled_by || '';
             if (nextCancelledBy !== undefined && nextCancelledBy !== null) {
                 cancelledByReason = String(nextCancelledBy).trim();
             }
-            if (rawStatus || isExplicitlyMatched) {
-                const lowerRaw = String(rawStatus).trim().toLowerCase();
-                if (
-                    lowerRaw === 'matching' ||
-                    lowerRaw === 'pairing' ||
-                    lowerRaw === 'in_progress' ||
-                    lowerRaw === 'dispatched' ||
-                    lowerRaw === 'dispatching'
-                ) {
-                    const refTs = parseTimestampMs(
-                        orderObj.activeStartAt || orderObj.active_start_at ||
-                        orderObj.updatedAt || orderObj.updated_at ||
-                        orderObj.createdAt || orderObj.created_at || ''
-                    );
-                    if (refTs > 0) {
-                        matchingStartedTimestamp = refTs;
-                    }
-                } else if (lowerRaw !== 'cancelled' && lowerRaw !== 'canceled') {
-                    matchingStartedTimestamp = 0;
-                }
-
-                const effectiveRawStatus = (isExplicitlyMatched && lowerRaw !== 'completed' && lowerRaw !== 'cancelled' && lowerRaw !== 'canceled')
-                    ? 'matched'
-                    : rawStatus;
-                currentOrderStatus = normalizeOrderStatus(effectiveRawStatus);
+            if (rawStatus) {
+                currentOrderStatus = normalizeOrderStatus(rawStatus);
                 if (currentOrderStatus !== 'cancelled') {
                     cancelledByReason = '';
                 }
-                if (currentOrderStatus === 'pending' || currentOrderStatus === 'matching') {
-                    shippedAtTimestamp = 0;
-                    shipperAdminName = '';
-                    shipperAdminPhone = '';
-                }
             }
-            const nextDriver = orderObj.driverName || orderObj.driver_name || orderObj.claimed_by_name || orderObj.claimedBy?.name || orderObj.driver || data.driverName || data.driver_name || '';
+            const nextDriver = orderObj.driverName || orderObj.driver_name || orderObj.claimed_by_name || orderObj.driver || data.driverName || data.driver_name || '';
             if (currentOrderStatus === 'pending') {
                 assignedDriverName = '';
             } else if (nextDriver !== undefined && nextDriver !== null) {
                 assignedDriverName = String(nextDriver).trim();
             }
-            const nextPhone = orderObj.driverPhone || orderObj.driver_phone || orderObj.claimed_by_phone || orderObj.claimedBy?.phone || data.driverPhone || data.driver_phone || '';
+            const nextPhone = orderObj.driverPhone || orderObj.driver_phone || orderObj.claimed_by_phone || data.driverPhone || data.driver_phone || '';
             if (currentOrderStatus === 'pending') {
                 assignedDriverPhone = '';
             } else if (nextPhone !== undefined && nextPhone !== null) {
                 assignedDriverPhone = String(nextPhone).trim();
             }
+            isDriverAccountClaim = resolveDriverAccountClaimFlag(orderObj, currentOrderStatus);
+
             const nextMsg = orderObj.customerMessage || orderObj.customer_message || orderObj.fullMessage || data.customerMessage || '';
             if (nextMsg && nextMsg !== customerMessage) {
                 customerMessage = buildCompleteSummary(nextMsg);
@@ -1399,7 +1244,7 @@ async function cancelBookingOrderOnServer(bookingId, phone) {
 async function cancelOrderAction() {
     const norm = normalizeOrderStatus(currentOrderStatus);
     if (norm === 'cancelled' || norm === 'completed') return;
-    if (isInstantOrder && norm === 'matched') return;
+    if (isInstantOrder && norm === 'accepted') return;
 
     const bookingId = getCurrentBookingId();
     if (!bookingId) {
@@ -1432,8 +1277,8 @@ async function cancelOrderAction() {
     if (!isInstantOrder) {
         const bkRes = await cancelBookingOrderOnServer(bookingId, phone);
         if (bkRes.ok) {
-            cancelledByReason = '客人自行取消';
             currentOrderStatus = 'cancelled';
+            isDriverAccountClaim = false;
             syncInstantButtonsAndStatus();
             showStatusToast(translations[currentLang].cancel_success_toast);
             return;
@@ -1459,8 +1304,8 @@ async function cancelOrderAction() {
         const data = await res.json().catch(function () { return {}; });
 
         if (res.ok && data.success) {
-            cancelledByReason = '客人自行取消';
             currentOrderStatus = 'cancelled';
+            isDriverAccountClaim = false;
             syncInstantButtonsAndStatus();
             showStatusToast(translations[currentLang].cancel_success_toast);
         } else {
@@ -1468,11 +1313,8 @@ async function cancelOrderAction() {
                 const latest = data.order || data;
                 if (latest.driverName || latest.driver_name) assignedDriverName = latest.driverName || latest.driver_name;
                 if (latest.driverPhone || latest.driver_phone) assignedDriverPhone = latest.driverPhone || latest.driver_phone;
-                if (latest.shippedByName || latest.shipped_by_name) shipperAdminName = latest.shippedByName || latest.shipped_by_name;
-                const latestShipperPhone = extractShipperPhoneFromOrder(latest, data);
-                if (latestShipperPhone) shipperAdminPhone = latestShipperPhone;
-                if (latest.shippedAt || latest.shipped_at) shippedAtTimestamp = parseTimestampMs(latest.shippedAt || latest.shipped_at);
-                currentOrderStatus = normalizeOrderStatus(latest.status || data.status || 'matched');
+                currentOrderStatus = normalizeOrderStatus(latest.status || data.status || 'accepted');
+                isDriverAccountClaim = resolveDriverAccountClaimFlag(latest, currentOrderStatus);
                 syncInstantButtonsAndStatus();
             } else if (cancelBtn) {
                 cancelBtn.disabled = false;
@@ -1572,6 +1414,8 @@ function renderBookingDetails(text, changedFields) {
     el.innerHTML = htmlLines.join('\n');
 }
 
+updateSuccessDesc();
+
 if (localStorage.getItem('taxiLang') === 'en') currentLang = 'en';
 
 if (customerMessage) renderBookingDetails(customerMessage, changedFields);
@@ -1608,7 +1452,9 @@ function goBackToHome() {
     const banner = document.getElementById('updated-banner');
     if (banner) banner.classList.remove('hidden');
     const title = document.getElementById('bookingModalTitle');
+    const text = document.getElementById('bookingModalText');
     if (title) title.textContent = currentLang === 'en' ? 'Booking Updated!' : '訂單已成功更新！';
+    if (text) text.innerHTML = currentLang === 'en' ? 'Your booking has been updated.<br>We will re-confirm shortly.' : '你嘅訂單已更新，<br>我哋會盡快重新確認。';
     window.addEventListener('load', function () {
         setTimeout(function () {
             const toast = document.getElementById('updated-toast');
