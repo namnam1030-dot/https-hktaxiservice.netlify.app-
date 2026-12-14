@@ -240,18 +240,38 @@ exports.handler = async function (event) {
     return row?.claimed_at || row?.accepted_at || row?.assigned_at || row?.updated_at || row?.created_at || null;
   }
 
+  function buildPassengerStatusText(row, isMatched, isCancelled) {
+    if (isCancelled) return '狀態：已取消';
+    const st = String(row?.status || '').trim().toLowerCase();
+    if (st === 'completed' || st === 'done' || st === 'finished') return '狀態：已完成';
+    if (isMatched) return '狀態：已成功配對的士';
+    return '狀態：正在配對的士';
+  }
+
   function formatSafeOrder(row) {
     const shipped = isOrderShipped(row);
-    const isClaimed = shipped || row.status === 'claimed' || row.status === 'completed';
+    const statusLower = String(row.status || '').trim().toLowerCase();
+    const isClaimed = shipped || statusLower === 'claimed' || statusLower === 'completed';
+    const isMatched = Boolean(
+      shipped ||
+      statusLower === 'claimed' ||
+      statusLower === 'completed' ||
+      row.matched_at ||
+      row.claimed_by_profile_id ||
+      row.claimed_by_name
+    );
     const rawDriverPhone = isClaimed && row.claimed_by_phone
       ? normalizeDigits(row.claimed_by_phone)
       : '';
-    const isCancelled = row.status === 'cancelled';
+    const isCancelled = statusLower === 'cancelled' || statusLower === 'canceled' || statusLower === 'cancelled_by_customer';
     const activeStartAt = getActiveStartTimestampIso(row);
 
     return {
       bookingId: row.booking_id,
       status: row.status,
+      matchStatus: isMatched ? 'matched' : 'unmatched',
+      isMatched,
+      passengerStatusText: buildPassengerStatusText(row, isMatched, isCancelled),
       pickup: row.pickup || '',
       dropoff: row.dropoff || '',
       carType: row.car_type || '',
@@ -268,6 +288,7 @@ exports.handler = async function (event) {
       driverName: isClaimed ? (row.claimed_by_name || '') : '',
       driverPlate: isClaimed ? (row.claimed_by_plate || '') : '',
       activeStartAt: activeStartAt,
+      matchedAt: row.matched_at || row.claimed_at || null,
       shippedAt: row.shipped_at || row.matched_at || null,
       cancelledAt: row.cancelled_at || null,
       cancelledBy: isCancelled ? (row.cancelled_by || '客人自行取消') : null
@@ -414,13 +435,17 @@ exports.handler = async function (event) {
         };
       }
 
+      const safeOrder = formatSafeOrder(statusOrder);
       return {
         statusCode: 200,
         headers,
         body: JSON.stringify({
           success: true,
-          status: statusOrder.status,
-          order: formatSafeOrder(statusOrder)
+          status: safeOrder.status,
+          isMatched: safeOrder.isMatched,
+          matchStatus: safeOrder.matchStatus,
+          passengerStatusText: safeOrder.passengerStatusText,
+          order: safeOrder
         })
       };
     }
@@ -459,10 +484,18 @@ exports.handler = async function (event) {
 
     // 1. 查詢訂單狀態
     if (action === 'lookup') {
+      const safeOrder = formatSafeOrder(order);
       return {
         statusCode: 200,
         headers,
-        body: JSON.stringify({ success: true, order: formatSafeOrder(order) })
+        body: JSON.stringify({
+          success: true,
+          status: safeOrder.status,
+          isMatched: safeOrder.isMatched,
+          matchStatus: safeOrder.matchStatus,
+          passengerStatusText: safeOrder.passengerStatusText,
+          order: safeOrder
+        })
       };
     }
 
