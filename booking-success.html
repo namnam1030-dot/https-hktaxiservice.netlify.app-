@@ -119,6 +119,15 @@
             opacity: 0.2;
         }
     }
+    .status-sync-subline {
+        display: block;
+        width: 100%;
+        text-align: center;
+        font-size: 20px;
+        font-weight: 700;
+        opacity: 0.92;
+        margin-top: 4px;
+    }
     .instant-status-text.is-accepted {
         color: #4ADE80;
     }
@@ -580,9 +589,10 @@ const translations = {
         btn_cancel_order: "取消訂單",
         btn_cancelling_order: "正在取消...",
         status_pending_header: "⏳ 狀態：正等候同事跟進",
-        status_pending_desc: "自動同步中，請耐心等候同事接手跟進。",
+        status_auto_sync_subline: "（自動同步中）",
+        status_pending_desc: "請稍候，我們會盡快為你安排。",
         status_matching_header: "🔍 狀態：正在為你配對的士",
-        status_matching_desc: "請耐心等候，過程一般在5分鐘內。",
+        status_matching_desc: "請耐心等候，\n過程一般在5分鐘內。",
         status_matched_header: "🚕 狀態：已成功配對的士",
         matched_driver_notice: "司機會在短時間內與你聯絡，確認上落車地點，請留意電話；如需客服協助，請直接聯絡：",
         btn_call_order_cs: "致電本單客服",
@@ -590,8 +600,8 @@ const translations = {
         default_colleague_name: "跟進同事",
         status_completed_header: "✅ 狀態：已完成",
         status_cancelled_header: "❌ 狀態：已取消",
-        status_cancelled_unassigned_desc: "暫時未有同事跟進，請直接致電聯絡",
-        status_matching_timeout_desc: "附近暫時未有的士，請稍後再試，\n謝謝！",
+        status_cancelled_unassigned_desc: "暫時未有同事跟進，\n如有需要請直接致電：",
+        status_matching_timeout_desc: "附近暫時未有的士，\n請稍後再試，謝謝！",
         driver_contact_notice: "此訂單現由同事 {name} 跟進並安排司機；如需更改或取消訂單，請直接聯絡該同事：",
         driver_completed_notice: "多謝支持！期待再次為你服務！",
         btn_call_short: "致電",
@@ -621,9 +631,10 @@ const translations = {
         btn_cancel_order: "Cancel Order",
         btn_cancelling_order: "Cancelling...",
         status_pending_header: "⏳ Status: Awaiting colleague to follow up",
-        status_pending_desc: "Auto-syncing, please wait while a colleague takes over.",
+        status_auto_sync_subline: "(Auto-syncing)",
+        status_pending_desc: "Please wait, we will arrange this for you as soon as possible.",
         status_matching_header: "🔍 Status: Matching a taxi for you",
-        status_matching_desc: "Please wait patiently, usually within 5 minutes.",
+        status_matching_desc: "Please wait patiently,\nusually within 5 minutes.",
         status_matched_header: "🚕 Status: Taxi successfully matched",
         matched_driver_notice: "The driver will contact you shortly to confirm pickup/dropoff details. Please watch for incoming calls. For customer service, please contact:",
         btn_call_order_cs: "Call Order Support",
@@ -631,8 +642,8 @@ const translations = {
         default_colleague_name: "Assigned Colleague",
         status_completed_header: "✅ Status: Completed",
         status_cancelled_header: "❌ Status: Cancelled",
-        status_cancelled_unassigned_desc: "No colleague is following up at the moment; please call directly.",
-        status_matching_timeout_desc: "No taxis available nearby at the moment, please try again later,\nThank you!",
+        status_cancelled_unassigned_desc: "No colleague is following up at the moment,\nif needed please call directly:",
+        status_matching_timeout_desc: "No taxis available nearby at the moment,\nplease try again later, thank you!",
         driver_contact_notice: "This order is currently handled by {name} to arrange a driver. For changes or cancellation, please contact {name} directly:",
         driver_completed_notice: "Thank you for your support! We look forward to serving you again!",
         btn_call_short: "Call",
@@ -817,6 +828,10 @@ try {
     if (raw) changedFields = JSON.parse(raw);
 } catch(e) {}
 
+function isCustomerSelfCancelled(reason) {
+    return /客人自行取消|passenger|customer/i.test(String(reason || '').trim());
+}
+
 function isMatchingUnshippedTimeoutCancel(reason) {
     return /8分鐘|未出貨/i.test(String(reason || '').trim());
 }
@@ -888,6 +903,9 @@ function getStatusHeaderText(normStatus) {
 function getStatusDetailNotice(normStatus) {
     const t = translations[currentLang] || translations.zh;
     if (normStatus === 'cancelled') {
+        if (isCustomerSelfCancelled(cancelledByReason)) {
+            return '';
+        }
         if (isInstantOrder && isMatchingUnshippedTimeoutCancel(cancelledByReason)) {
             return t.status_matching_timeout_desc;
         }
@@ -910,6 +928,7 @@ function getStatusDetailNotice(normStatus) {
 
 function renderStatusTextContent(el, normStatus) {
     if (!el) return;
+    var t = translations[currentLang] || translations.zh;
     var headerText = getStatusHeaderText(normStatus);
     if (normStatus === 'matching' || normStatus === 'pending') {
         var dotsHtml =
@@ -918,7 +937,9 @@ function renderStatusTextContent(el, normStatus) {
                 '<span class="status-dot-item">。</span>' +
                 '<span class="status-dot-item">。</span>' +
             '</span>';
-        el.innerHTML = '<span class="status-waiting-line">' + escapeHtml(headerText) + dotsHtml + '</span>';
+        el.innerHTML =
+            '<span class="status-waiting-line">' + escapeHtml(headerText) + dotsHtml + '</span>' +
+            '<span class="status-sync-subline">' + escapeHtml(t.status_auto_sync_subline) + '</span>';
         return;
     }
     el.textContent = headerText;
@@ -945,9 +966,17 @@ function syncStatusSections(normStatus) {
 
     if (!detailBox) return;
 
+    const isCancelled = normStatus === 'cancelled';
+    const isSelfCancel = isCancelled && isCustomerSelfCancelled(cancelledByReason);
+
+    if (isSelfCancel) {
+        detailBox.classList.add('hidden');
+        return;
+    }
+
     const shouldShowDetailBox =
         isInstantOrder ||
-        normStatus === 'cancelled' ||
+        isCancelled ||
         normStatus === 'completed' ||
         hasAssignedColleagueInfo(normStatus);
 
@@ -958,7 +987,6 @@ function syncStatusSections(normStatus) {
 
     const t = translations[currentLang] || translations.zh;
     const isCompleted = normStatus === 'completed';
-    const isCancelled = normStatus === 'cancelled';
     const showUnassignedCancelCall = isCancelled && !(isInstantOrder && isMatchingUnshippedTimeoutCancel(cancelledByReason));
     const showDriverActions = hasAssignedColleagueInfo(normStatus) && !isCompleted;
 
@@ -1030,11 +1058,11 @@ function syncInstantButtonsAndStatus() {
     const isFinal = (norm === 'cancelled' || norm === 'completed');
     const hasBookingId = Boolean(getCurrentBookingId());
 
-    const isClaimedOrMatched = isInstantOrder
+    const isShippedOrAccepted = isInstantOrder
         ? (norm === 'matched')
         : ((norm === 'accepted') || hasAssignedColleagueInfo(norm));
 
-    if (!hasBookingId || isFinal || isClaimedOrMatched) {
+    if (!hasBookingId || isFinal || isShippedOrAccepted) {
         if (cancelBtn) cancelBtn.classList.add('hidden');
         if (btnContainer) btnContainer.classList.add('hidden');
     } else {
@@ -1396,6 +1424,7 @@ async function cancelOrderAction() {
     if (!isInstantOrder) {
         const bkRes = await cancelBookingOrderOnServer(bookingId, phone);
         if (bkRes.ok) {
+            cancelledByReason = '客人自行取消';
             currentOrderStatus = 'cancelled';
             syncInstantButtonsAndStatus();
             showStatusToast(translations[currentLang].cancel_success_toast);
@@ -1422,6 +1451,7 @@ async function cancelOrderAction() {
         const data = await res.json().catch(function () { return {}; });
 
         if (res.ok && data.success) {
+            cancelledByReason = '客人自行取消';
             currentOrderStatus = 'cancelled';
             syncInstantButtonsAndStatus();
             showStatusToast(translations[currentLang].cancel_success_toast);
