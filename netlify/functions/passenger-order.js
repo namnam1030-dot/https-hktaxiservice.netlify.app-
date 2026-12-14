@@ -260,6 +260,12 @@ exports.handler = async function (event) {
       row.claimed_by_profile_id ||
       row.claimed_by_name
     );
+    const assignedByAdmin = !isMatched
+      ? false
+      : row.assigned_by_admin !== undefined && row.assigned_by_admin !== null
+        ? (row.assigned_by_admin === true || String(row.assigned_by_admin).toLowerCase() === 'true')
+        : false;
+    const isDriverClaimedOrder = Boolean(isMatched && !assignedByAdmin);
     const rawDriverPhone = isClaimed && row.claimed_by_phone
       ? normalizeDigits(row.claimed_by_phone)
       : '';
@@ -271,6 +277,8 @@ exports.handler = async function (event) {
       status: row.status,
       matchStatus: isMatched ? 'matched' : 'unmatched',
       isMatched,
+      assignedByAdmin,
+      isDriverClaimedOrder,
       passengerStatusText: buildPassengerStatusText(row, isMatched, isCancelled),
       pickup: row.pickup || '',
       dropoff: row.dropoff || '',
@@ -443,6 +451,8 @@ exports.handler = async function (event) {
           success: true,
           status: safeOrder.status,
           isMatched: safeOrder.isMatched,
+          assignedByAdmin: safeOrder.assignedByAdmin,
+          isDriverClaimedOrder: safeOrder.isDriverClaimedOrder,
           matchStatus: safeOrder.matchStatus,
           passengerStatusText: safeOrder.passengerStatusText,
           order: safeOrder
@@ -492,6 +502,8 @@ exports.handler = async function (event) {
           success: true,
           status: safeOrder.status,
           isMatched: safeOrder.isMatched,
+          assignedByAdmin: safeOrder.assignedByAdmin,
+          isDriverClaimedOrder: safeOrder.isDriverClaimedOrder,
           matchStatus: safeOrder.matchStatus,
           passengerStatusText: safeOrder.passengerStatusText,
           order: safeOrder
@@ -595,7 +607,7 @@ exports.handler = async function (event) {
 
       const nowIso = new Date().toISOString();
       const cancelled = await patchOrderSafe(
-        `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&status=eq.${encodeURIComponent(currentRawStatus)}`,
+        `booking_id=eq.${encodeURIComponent(cleanBookingId)}&status=eq.${encodeURIComponent(currentRawStatus)}`,
         {
           status: 'cancelled',
           cancelled_at: nowIso,
@@ -652,3 +664,9 @@ exports.handler = async function (event) {
     };
   }
 };
+```[span_0](start_span)[span_0](end_span)
+
+### 部署後核對方式
+1. 喺瀏覽器開 DevTools（Network / Console），用司機戶口接單後，再等 `booking-success` 輪詢 `passenger-order`（`action: 'status'`）[span_1](start_span)[span_1](end_span)[span_2](start_span)[span_2](end_span)。
+2. 睇返 `passenger-order` 回傳 JSON：確認 `assignedByAdmin: false`、`isDriverClaimedOrder: true` 同 `order.assignedByAdmin: false`[span_3](start_span)[span_3](end_span)。
+3. 如果仲有問題，貼返你 `booking-success` 入面處理 `assignedByAdmin` 嗰段畀我一齊睇[span_4](start_span)[span_4](end_span)。
