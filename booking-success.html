@@ -663,7 +663,7 @@ function normalizeHkPhoneDigits(rawPhone) {
     return digits;
 }
 
-function isAdminShippedAction(orderObj, topData) {
+function isShippedOrClaimedPaired(orderObj, topData) {
     const src = (orderObj && typeof orderObj === 'object') ? orderObj : {};
     const extra = (topData && typeof topData === 'object') ? topData : {};
 
@@ -684,6 +684,21 @@ function isAdminShippedAction(orderObj, topData) {
         return true;
     }
 
+    const hasClaimOrDriver = Boolean(
+        String(
+            src.driverId || src.driver_id ||
+            src.claimedById || src.claimed_by_id ||
+            src.claimedBy?.id ||
+            src.driverName || src.driver_name ||
+            src.claimed_by_name || src.claimedBy?.name ||
+            src.assignedDriverName || src.assigned_driver_name ||
+            extra.driverId || extra.driverName || ''
+        ).trim()
+    );
+    if (hasClaimOrDriver) {
+        return true;
+    }
+
     let logs = src.reassignmentLogs || src.reassignment_logs || extra.reassignmentLogs || extra.reassignment_logs || [];
     if (typeof logs === 'string') {
         try { logs = JSON.parse(logs); } catch (e) { logs = []; }
@@ -701,52 +716,6 @@ function isAdminShippedAction(orderObj, topData) {
     }
 
     return false;
-}
-
-function isDriverAccountClaim(orderObj, topData) {
-    const src = (orderObj && typeof orderObj === 'object') ? orderObj : {};
-    const extra = (topData && typeof topData === 'object') ? topData : {};
-
-    const actorRole = String(
-        src.claimedByRole || src.claimed_by_role ||
-        src.actorRole || src.actor_role ||
-        src.handledByRole || src.handled_by_role ||
-        src.claimedBy?.type || src.claimedBy?.role ||
-        extra.claimedByRole || extra.actorRole || ''
-    ).trim().toLowerCase();
-
-    if (actorRole === 'driver' || actorRole === 'driver_account') {
-        return true;
-    }
-    if (actorRole === 'admin' || actorRole === 'manager' || actorRole === 'dispatcher' || actorRole === 'staff') {
-        return false;
-    }
-
-    const byAdminFlag = src.assignedByAdmin ?? src.assigned_by_admin ?? extra.assignedByAdmin ?? extra.assigned_by_admin;
-    if (byAdminFlag === true || String(byAdminFlag).toLowerCase() === 'true') {
-        return false;
-    }
-
-    const hasAdminMarker = Boolean(
-        String(
-            src.adminId || src.admin_id ||
-            src.adminUser || src.admin_user ||
-            src.shippedByName || src.shipped_by_name ||
-            extra.adminId || extra.adminUser || extra.shippedByName || ''
-        ).trim()
-    );
-    if (hasAdminMarker) {
-        return false;
-    }
-
-    return Boolean(
-        String(
-            src.driverId || src.driver_id ||
-            src.claimedById || src.claimed_by_id ||
-            src.claimedBy?.id ||
-            src.driverName || src.driver_name || ''
-        ).trim()
-    );
 }
 
 function extractShipperPhoneFromOrder(orderObj, topData) {
@@ -927,29 +896,21 @@ function normalizeOrderStatus(rawStatus) {
     if (s === 'cancelled' || s === 'canceled' || s === 'cancelled_by_customer') return 'cancelled';
     if (s === 'completed' || s === 'done' || s === 'finished') return 'completed';
 
-    if (s === 'shipped') {
-        if (isInstantOrder && shippedAtTimestamp > 0 && (Date.now() - shippedAtTimestamp) >= MATCHED_AUTO_COMPLETE_MS) {
-            return 'completed';
-        }
-        return 'matched';
-    }
-
     if (
+        s === 'shipped' ||
         s === 'claimed' ||
         s === 'accepted' ||
         s === 'assigned' ||
         s === 'driver_accepted' ||
         s === 'matched' ||
         s === 'driver_matched' ||
-        s === 'paired'
+        s === 'paired' ||
+        isPairedTaxi
     ) {
-        if (isPairedTaxi) {
-            if (isInstantOrder && shippedAtTimestamp > 0 && (Date.now() - shippedAtTimestamp) >= MATCHED_AUTO_COMPLETE_MS) {
-                return 'completed';
-            }
-            return 'matched';
+        if (isInstantOrder && shippedAtTimestamp > 0 && (Date.now() - shippedAtTimestamp) >= MATCHED_AUTO_COMPLETE_MS) {
+            return 'completed';
         }
-        return 'matching';
+        return 'matched';
     }
 
     if (
@@ -960,9 +921,6 @@ function normalizeOrderStatus(rawStatus) {
         s === 'in_progress' ||
         s === 'contacted'
     ) {
-        if (isPairedTaxi) {
-            return 'matched';
-        }
         if (isInstantOrder && matchingStartedTimestamp > 0 && (Date.now() - matchingStartedTimestamp) >= MATCHING_AUTO_CANCEL_MS) {
             cancelledByReason = '系統自動取消（8分鐘未出貨）';
             return 'cancelled';
@@ -1257,8 +1215,7 @@ async function refreshBookingAssignmentFromDispatch(bookingId) {
     assignedDriverName = String(nextDriver || '').trim();
     assignedDriverPhone = String(nextPhone || '').trim();
 
-    const shipped = isAdminShippedAction(b, {});
-    const driverClaimed = isDriverAccountClaim(b, {});
+    const paired = isShippedOrClaimedPaired(b, {});
 
     if (isReleased) {
         isPairedTaxi = false;
@@ -1267,11 +1224,10 @@ async function refreshBookingAssignmentFromDispatch(bookingId) {
         isPairedTaxi = false;
         currentOrderStatus = 'cancelled';
     } else if (ds === 'completed' || ds === 'done' || ds === 'finished') {
-        isPairedTaxi = shipped || driverClaimed;
+        isPairedTaxi = paired;
         currentOrderStatus = 'completed';
     } else if (
-        shipped ||
-        driverClaimed ||
+        paired ||
         ds === 'shipped' ||
         ds === 'matched' ||
         ds === 'claimed' ||
@@ -1280,8 +1236,17 @@ async function refreshBookingAssignmentFromDispatch(bookingId) {
         ds === 'contacted' ||
         Boolean(String(b.assignedDriverName || b.driverName || '').trim())
     ) {
-        isPairedTaxi = shipped || driverClaimed;
-        currentOrderStatus = isPairedTaxi ? 'matched' : 'matching';
+        isPairedTaxi = true;
+        currentOrderStatus = 'matched';
+    } else if (
+        ds === 'matching' ||
+        ds === 'pairing' ||
+        ds === 'dispatched' ||
+        ds === 'dispatching' ||
+        ds === 'in_progress'
+    ) {
+        isPairedTaxi = false;
+        currentOrderStatus = 'matching';
     } else {
         isPairedTaxi = false;
         currentOrderStatus = 'pending';
@@ -1358,11 +1323,9 @@ async function refreshInstantOrderStatus() {
             const rawStatus = String(orderObj.status || orderObj.order_status || data.status || data.order_status || '').trim();
             const lowerRaw = rawStatus.toLowerCase();
 
-            const shipped = isAdminShippedAction(orderObj, data) || lowerRaw === 'shipped';
-            const driverClaimed = isDriverAccountClaim(orderObj, data);
-            const hasActiveClaimOrMatch = Boolean(
-                shipped ||
-                driverClaimed ||
+            const paired = Boolean(
+                isShippedOrClaimedPaired(orderObj, data) ||
+                lowerRaw === 'shipped' ||
                 lowerRaw === 'claimed' ||
                 lowerRaw === 'accepted' ||
                 lowerRaw === 'assigned' ||
@@ -1376,21 +1339,20 @@ async function refreshInstantOrderStatus() {
                 data.matchStatus === 'matched'
             );
 
-            isPairedTaxi = shipped || driverClaimed;
+            isPairedTaxi = paired;
 
             const nextCancelledBy = orderObj.cancelledBy || orderObj.cancelled_by || data.cancelledBy || data.cancelled_by || '';
             if (nextCancelledBy !== undefined && nextCancelledBy !== null) {
                 cancelledByReason = String(nextCancelledBy).trim();
             }
 
-            if (rawStatus || hasActiveClaimOrMatch) {
+            if (rawStatus || paired) {
                 if (
                     lowerRaw === 'matching' ||
                     lowerRaw === 'pairing' ||
                     lowerRaw === 'in_progress' ||
                     lowerRaw === 'dispatched' ||
-                    lowerRaw === 'dispatching' ||
-                    hasActiveClaimOrMatch
+                    lowerRaw === 'dispatching'
                 ) {
                     const refTs = parseTimestampMs(
                         orderObj.activeStartAt || orderObj.active_start_at ||
@@ -1404,9 +1366,7 @@ async function refreshInstantOrderStatus() {
                     matchingStartedTimestamp = 0;
                 }
 
-                const effectiveRawStatus = hasActiveClaimOrMatch
-                    ? (isPairedTaxi ? 'matched' : 'matching')
-                    : rawStatus;
+                const effectiveRawStatus = paired ? 'matched' : rawStatus;
 
                 currentOrderStatus = normalizeOrderStatus(effectiveRawStatus);
                 if (currentOrderStatus !== 'cancelled') {
@@ -1593,9 +1553,7 @@ async function cancelOrderAction() {
                 const latestShipperPhone = extractShipperPhoneFromOrder(latest, data);
                 if (latestShipperPhone) shipperAdminPhone = latestShipperPhone;
                 if (latest.shippedAt || latest.shipped_at) shippedAtTimestamp = parseTimestampMs(latest.shippedAt || latest.shipped_at);
-                const shipped = isAdminShippedAction(latest, data) || String(latest.status || '').toLowerCase() === 'shipped';
-                const driverClaimed = isDriverAccountClaim(latest, data);
-                isPairedTaxi = shipped || driverClaimed;
+                isPairedTaxi = isShippedOrClaimedPaired(latest, data);
                 currentOrderStatus = normalizeOrderStatus(latest.status || data.status || 'matching');
                 syncInstantButtonsAndStatus();
             } else if (cancelBtn) {
