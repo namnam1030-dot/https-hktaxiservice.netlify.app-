@@ -1144,7 +1144,7 @@ exports.handler = async function (event) {
             at: row.claimed_at,
             timeLabel: formatTimeHK(row.claimed_at),
             text: isDriverMatched
-              ? `已接單 · ${row.claimed_by_name}（已成功配對）`
+              ? `已接單 · ${row.claimed_by_name}（司機接單）`
               : `已接單 · ${row.claimed_by_name}`
           });
         }
