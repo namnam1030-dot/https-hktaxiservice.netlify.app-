@@ -676,6 +676,33 @@ function isShippedOrder(orderObj, topData) {
     const src = (orderObj && typeof orderObj === 'object') ? orderObj : {};
     const extra = (topData && typeof topData === 'object') ? topData : {};
 
+    const rawStatus = String(
+        src.status || src.order_status || src.currentStatus || src.dispatchStatus ||
+        extra.status || extra.order_status || extra.currentStatus || ''
+    ).trim().toLowerCase();
+
+    if (
+        rawStatus === 'pending' ||
+        rawStatus === 'open' ||
+        rawStatus === 'released' ||
+        rawStatus === 'release' ||
+        rawStatus === 'released_to_pool' ||
+        rawStatus === 'matching' ||
+        rawStatus === 'pairing' ||
+        rawStatus === 'cancelled' ||
+        rawStatus === 'canceled' ||
+        rawStatus === 'cancelled_by_customer' ||
+        rawStatus === 'completed' ||
+        rawStatus === 'done' ||
+        rawStatus === 'finished'
+    ) {
+        return false;
+    }
+
+    if (rawStatus === 'shipped' || rawStatus === 'matched' || rawStatus === 'driver_matched' || rawStatus === 'paired') {
+        return true;
+    }
+
     if (src.isShipped === true || src.shipped === true || extra.isShipped === true || extra.shipped === true) {
         return true;
     }
@@ -691,22 +718,6 @@ function isShippedOrder(orderObj, topData) {
 
     if (src.shippedAt || src.shipped_at || extra.shippedAt || extra.shipped_at) {
         return true;
-    }
-
-    let logs = src.reassignmentLogs || src.reassignment_logs || extra.reassignmentLogs || extra.reassignment_logs || [];
-    if (typeof logs === 'string') {
-        try { logs = JSON.parse(logs); } catch (e) { logs = []; }
-    }
-    if (Array.isArray(logs)) {
-        for (let i = logs.length - 1; i >= 0; i--) {
-            const entry = logs[i];
-            if (!entry || typeof entry !== 'object') continue;
-            const kind = String(entry.kind || '').trim().toLowerCase();
-            const text = String(entry.text || entry.note || '').trim();
-            if (kind === 'shipped' || /已出貨/.test(text)) {
-                return true;
-            }
-        }
     }
 
     return false;
@@ -758,15 +769,13 @@ function classifyOrderPairingState(orderObj, topData) {
         extra.status || extra.order_status || extra.currentStatus || ''
     ).trim().toLowerCase();
 
-    // ── 1) 終止狀態優先：唔可以被 shipped_at / claimed_by_* 等歷史欄位蓋過 ──
     if (rawStatus === 'cancelled' || rawStatus === 'canceled' || rawStatus === 'cancelled_by_customer') {
-        return 'pending';   // 呼叫方 refreshInstantOrderStatus 會用 rawStatus 判斷係 cancelled
+        return 'pending';
     }
     if (rawStatus === 'completed' || rawStatus === 'done' || rawStatus === 'finished') {
-        return 'pending';   // 同上，會用 rawStatus 判斷係 completed
+        return 'pending';
     }
 
-    // ── 2) 「放出」／回池狀態優先：唔可以因為之前 shipped 過就當 matched ──
     if (
         rawStatus === 'pending' ||
         rawStatus === 'open' ||
@@ -777,7 +786,6 @@ function classifyOrderPairingState(orderObj, topData) {
         return 'pending';
     }
 
-    // ── 3) 以下係原本邏輯，只處理未到終止／未回池嘅情況 ──
     if (rawStatus === 'shipped') {
         return 'matched';
     }
