@@ -95,31 +95,10 @@
         max-width: 100%;
     }
     .status-static-icon,
-    .status-static-prefix {
+    .status-static-prefix,
+    .status-static-phrase {
         flex-shrink: 0;
         white-space: nowrap;
-    }
-    .status-blink-phrase {
-        display: inline-flex;
-        align-items: baseline;
-        flex-wrap: nowrap;
-        white-space: nowrap;
-        animation: statusBlinkPulse 1.35s ease-in-out infinite;
-    }
-    .status-dot-seq {
-        display: inline-flex;
-        align-items: baseline;
-        flex-shrink: 0;
-        white-space: nowrap;
-        margin-left: 1px;
-    }
-    @keyframes statusBlinkPulse {
-        0%, 100% {
-            opacity: 1;
-        }
-        50% {
-            opacity: 0.25;
-        }
     }
     .status-sync-subline {
         display: block;
@@ -127,8 +106,23 @@
         text-align: center;
         font-size: 20px;
         font-weight: 700;
-        opacity: 0.92;
         margin-top: 4px;
+    }
+    .status-sync-char {
+        display: inline-block;
+        opacity: 0.22;
+        animation: statusSyncCharStep 1.6s infinite;
+    }
+    @keyframes statusSyncCharStep {
+        0%, 15% {
+            opacity: 0.22;
+        }
+        30%, 50% {
+            opacity: 1;
+        }
+        75%, 100% {
+            opacity: 0.22;
+        }
     }
     .instant-status-text.is-accepted {
         color: #4ADE80;
@@ -596,7 +590,7 @@ const translations = {
         btn_cancel_order: "取消訂單",
         btn_cancelling_order: "正在取消...",
         status_pending_header: "⏳ 狀態：正等候同事跟進",
-        status_auto_sync_subline: "（自動同步中）",
+        status_auto_sync_subline: "自動同步中。。。",
         status_pending_desc: "請稍候，我們會盡快為你安排。",
         status_matching_header: "🔍 狀態：正在為你配對的士",
         status_matching_desc: "請耐心等候，\n過程一般在5分鐘內。",
@@ -638,7 +632,7 @@ const translations = {
         btn_cancel_order: "Cancel Order",
         btn_cancelling_order: "Cancelling...",
         status_pending_header: "⏳ Status: Awaiting colleague to follow up",
-        status_auto_sync_subline: "(Auto-syncing)",
+        status_auto_sync_subline: "Auto-syncing...",
         status_pending_desc: "Please wait, we will arrange this for you as soon as possible.",
         status_matching_header: "🔍 Status: Matching a taxi for you",
         status_matching_desc: "Please wait patiently,\nusually within 5 minutes.",
@@ -1118,19 +1112,19 @@ function renderStatusTextContent(el, normStatus) {
         var m = labelBody.match(/^(狀態[：:]\s*|Status:\s*)(.+)$/);
         var prefixLabel = m ? m[1] : '';
         var coreText = m ? m[2] : labelBody;
-        var dotsHtml =
-            '<span class="status-dot-seq" aria-hidden="true">' +
-                '<span class="status-dot-item">。</span>' +
-                '<span class="status-dot-item">。</span>' +
-                '<span class="status-dot-item">。</span>' +
-            '</span>';
+        var syncChars = Array.from(String(t.status_auto_sync_subline || '自動同步中。。。'));
+        var syncHtml = syncChars.map(function(ch, idx) {
+            var delaySec = (idx * 0.16).toFixed(2);
+            var safeChar = ch === ' ' ? '&nbsp;' : escapeHtml(ch);
+            return '<span class="status-sync-char" style="animation-delay:' + delaySec + 's">' + safeChar + '</span>';
+        }).join('');
         el.innerHTML =
             '<span class="status-waiting-line">' +
                 (iconPrefix ? '<span class="status-static-icon" aria-hidden="true">' + escapeHtml(iconPrefix) + '</span>' : '') +
                 (prefixLabel ? '<span class="status-static-prefix">' + escapeHtml(prefixLabel) + '</span>' : '') +
-                '<span class="status-blink-phrase">' + escapeHtml(coreText) + dotsHtml + '</span>' +
+                '<span class="status-static-phrase">' + escapeHtml(coreText) + '</span>' +
             '</span>' +
-            '<span class="status-sync-subline">' + escapeHtml(t.status_auto_sync_subline) + '</span>';
+            '<span class="status-sync-subline">' + syncHtml + '</span>';
         return;
     }
     el.textContent = headerText;
