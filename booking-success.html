@@ -93,6 +93,17 @@
         justify-content: center;
         gap: 2px;
         max-width: 100%;
+    }
+    .status-static-icon,
+    .status-static-prefix {
+        flex-shrink: 0;
+        white-space: nowrap;
+    }
+    .status-blink-phrase {
+        display: inline-flex;
+        align-items: baseline;
+        flex-wrap: nowrap;
+        white-space: nowrap;
         animation: statusBlinkPulse 1.35s ease-in-out infinite;
     }
     .status-dot-seq {
@@ -107,7 +118,7 @@
             opacity: 1;
         }
         50% {
-            opacity: 0.32;
+            opacity: 0.25;
         }
     }
     .status-sync-subline {
@@ -1095,6 +1106,18 @@ function renderStatusTextContent(el, normStatus) {
     var t = translations[currentLang] || translations.zh;
     var headerText = getStatusHeaderText(normStatus);
     if (normStatus === 'matching' || normStatus === 'pending') {
+        var iconPrefix = '';
+        var labelBody = headerText;
+        if (normStatus === 'pending') {
+            iconPrefix = '⏳';
+            labelBody = headerText.replace(/^⏳\s*/, '');
+        } else if (normStatus === 'matching') {
+            iconPrefix = '🔍';
+            labelBody = headerText.replace(/^🔍\s*/, '');
+        }
+        var m = labelBody.match(/^(狀態[：:]\s*|Status:\s*)(.+)$/);
+        var prefixLabel = m ? m[1] : '';
+        var coreText = m ? m[2] : labelBody;
         var dotsHtml =
             '<span class="status-dot-seq" aria-hidden="true">' +
                 '<span class="status-dot-item">。</span>' +
@@ -1102,7 +1125,11 @@ function renderStatusTextContent(el, normStatus) {
                 '<span class="status-dot-item">。</span>' +
             '</span>';
         el.innerHTML =
-            '<span class="status-waiting-line">' + escapeHtml(headerText) + dotsHtml + '</span>' +
+            '<span class="status-waiting-line">' +
+                (iconPrefix ? '<span class="status-static-icon" aria-hidden="true">' + escapeHtml(iconPrefix) + '</span>' : '') +
+                (prefixLabel ? '<span class="status-static-prefix">' + escapeHtml(prefixLabel) + '</span>' : '') +
+                '<span class="status-blink-phrase">' + escapeHtml(coreText) + dotsHtml + '</span>' +
+            '</span>' +
             '<span class="status-sync-subline">' + escapeHtml(t.status_auto_sync_subline) + '</span>';
         return;
     }
