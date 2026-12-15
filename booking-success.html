@@ -497,6 +497,10 @@
                     </div>
 
                     <div id="action-buttons-container" class="mt-4 action-btn-row">
+                        <button type="button" id="edit-booking-btn" onclick="goEditBooking()" class="edit-order-btn">
+                            <i class="fa-solid fa-pen-to-square"></i>
+                            <span data-i18n="btn_edit_booking">修改訂單</span>
+                        </button>
                         <button type="button" id="cancel-instant-order-btn" onclick="cancelOrderAction()" class="cancel-order-btn">
                             <i class="fa-solid fa-ban"></i>
                             <span data-i18n="btn_cancel_order">取消訂單</span>
@@ -599,6 +603,7 @@ const translations = {
         modal_desc: "為了方便下次叫車，您可以將本服務加到手機主畫面：",
         btn_close_guide: "了解，關閉",
         booking_id_label: "你的預約編號",
+        btn_edit_booking: "修改訂單",
         btn_cancel_order: "取消訂單",
         btn_cancelling_order: "正在取消...",
         status_pending_header: "⏳ 狀態：正等候同事跟進",
@@ -643,6 +648,7 @@ const translations = {
         modal_desc: "For quick booking next time, add this service to your phone's home screen:",
         btn_close_guide: "Got it, Close",
         booking_id_label: "Your Booking ID",
+        btn_edit_booking: "Edit Order",
         btn_cancel_order: "Cancel Order",
         btn_cancelling_order: "Cancelling...",
         status_pending_header: "⏳ Status: Awaiting colleague to follow up",
@@ -1302,6 +1308,7 @@ function syncInstantButtonsAndStatus() {
     const statusBar = document.getElementById('instant-status-bar');
     const statusTextEl = document.getElementById('instant-status-text');
     const btnContainer = document.getElementById('action-buttons-container');
+    const editBtn = document.getElementById('edit-booking-btn');
     const cancelBtn = document.getElementById('cancel-instant-order-btn');
 
     const norm = normalizeOrderStatus(currentOrderStatus);
@@ -1324,11 +1331,18 @@ function syncInstantButtonsAndStatus() {
     const hasBookingId = Boolean(getCurrentBookingId());
     const isMatched = norm === 'matched';
 
+    const showEditBtn = hasBookingId && (norm === 'pending' || norm === 'matching');
+
     if (!hasBookingId || isFinal || isMatched) {
+        if (editBtn) editBtn.classList.add('hidden');
         if (cancelBtn) cancelBtn.classList.add('hidden');
         if (btnContainer) btnContainer.classList.add('hidden');
     } else {
         if (btnContainer) btnContainer.classList.remove('hidden');
+        if (editBtn) {
+            editBtn.classList.toggle('hidden', !showEditBtn);
+            editBtn.disabled = !showEditBtn;
+        }
         if (cancelBtn) {
             cancelBtn.classList.remove('hidden');
             cancelBtn.disabled = false;
@@ -1778,6 +1792,20 @@ async function cancelOrderAction() {
 }
 
 window.cancelInstantOrder = cancelOrderAction;
+
+window.goEditBooking = function () {
+    const bookingId = getCurrentBookingId();
+    if (!bookingId) return;
+    try {
+        sessionStorage.setItem('taxiEditingBookingId', bookingId);
+        sessionStorage.setItem('taxiInternalAccess', '1');
+        const cleanUrl = new URL(location.href);
+        cleanUrl.searchParams.delete('updated');
+        sessionStorage.setItem('taxiLastSuccessUrl', cleanUrl.toString());
+        sessionStorage.removeItem('taxiChangedFields');
+    } catch(e) {}
+    location.href = 'booking.html?edit=' + encodeURIComponent(bookingId);
+};
 
 function toggleLanguage() {
     currentLang = currentLang === 'zh' ? 'en' : 'zh';
