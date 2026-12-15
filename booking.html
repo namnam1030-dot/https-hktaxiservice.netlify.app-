@@ -834,8 +834,11 @@ function verifyInternalPinAndSubmit() {
                     if (btnEl) btnEl.disabled = false;
                     if (inputEl) { inputEl.value = ''; inputEl.focus(); }
                     if (statusEl) {
+                        var leftAttempts = Math.max(0, INTERNAL_PIN_MAX_ATTEMPTS - getInternalFailCount());
                         statusEl.className = 'text-xs text-red-400 min-h-[1.5rem] mb-3';
-                        statusEl.textContent = (res && res.error) ? res.error : '工作人員密碼錯誤';
+                        statusEl.textContent = (res && res.error && res.error !== '密碼錯誤')
+                            ? res.error
+                            : ('密碼錯誤（還剩 ' + leftAttempts + ' 次機會）');
                     }
                 }
             }
@@ -2186,7 +2189,11 @@ function submitBookingAfterUpgrade() {
                     } else {
                         setInternalFailCount(getInternalFailCount() + 1);
                     }
-                    openInternalPinModal(res.error);
+                    var leftAfterSubmit = Math.max(0, INTERNAL_PIN_MAX_ATTEMPTS - getInternalFailCount());
+                    var submitPinMsg = (res.error && res.error !== '密碼錯誤')
+                        ? res.error
+                        : ('密碼錯誤（還剩 ' + leftAfterSubmit + ' 次機會）');
+                    openInternalPinModal(submitPinMsg);
                 }
             } else {
                 showAppAlert((res && res.error) ? res.error : (currentLang === 'en' ? 'Booking failed. Please try again.' : '預約送出失敗，請重試。'));
