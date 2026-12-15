@@ -1407,34 +1407,26 @@
   </script>
 
   <script>
-  /* 修正進行中、已完成與一週數據分頁切換與重新渲染 */
+  /* 修正接單後未在「進行中」分頁顯示嘅狀態歸類與即時同步 */
   window.addEventListener('DOMContentLoaded', function() {
     var origSwitchTab = window.switchTab;
     if (typeof origSwitchTab === 'function' && !window._claimedTabPatched) {
       window._claimedTabPatched = true;
       window.switchTab = function(tabName) {
-        var raw = String(tabName || '').trim().toLowerCase();
-        var normalized = (raw === 'active' || raw === 'in_progress' || raw === 'matched' || raw === 'matching')
+        var normalized = (tabName === 'active' || tabName === 'in_progress' || tabName === 'matched' || tabName === 'matching')
           ? 'claimed'
-          : (raw === 'done' || raw === 'finished' ? 'completed' : raw);
-
-        var res = origSwitchTab.call(this, normalized);
+          : tabName;
+        var res = origSwitchTab.apply(this, arguments);
         setTimeout(function() {
-          var weeklySec = document.getElementById('weekly-stats-section');
           if (normalized === 'claimed') {
             var claimedBtn = document.getElementById('tab-claimed');
             if (claimedBtn) claimedBtn.classList.add('active');
+            var weeklySec = document.getElementById('weekly-stats-section');
             if (weeklySec) weeklySec.classList.add('hidden');
-          } else if (normalized === 'completed') {
-            var completedBtn = document.getElementById('tab-completed');
-            if (completedBtn) completedBtn.classList.add('active');
-            if (weeklySec) weeklySec.classList.add('hidden');
-          } else if (normalized === 'weekly') {
-            if (weeklySec) weeklySec.classList.remove('hidden');
-          }
-
-          if (typeof window.renderOrders === 'function') {
-            try { window.renderOrders(); } catch (e) {}
+            var listEl = document.getElementById('orders-list');
+            if (listEl && !listEl.textContent.trim() && typeof window.renderOrders === 'function') {
+              try { window.renderOrders(); } catch (e) {}
+            }
           }
         }, 0);
         return res;
