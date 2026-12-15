@@ -93,6 +93,7 @@
         justify-content: center;
         gap: 2px;
         max-width: 100%;
+        animation: statusBlinkPulse 1.35s ease-in-out infinite;
     }
     .status-dot-seq {
         display: inline-flex;
@@ -101,26 +102,12 @@
         white-space: nowrap;
         margin-left: 1px;
     }
-    .status-dot-item {
-        display: inline-block;
-        opacity: 0.2;
-        animation: statusDotStep 1.2s infinite;
-    }
-    .status-dot-item:nth-child(2) {
-        animation-delay: 0.25s;
-    }
-    .status-dot-item:nth-child(3) {
-        animation-delay: 0.5s;
-    }
-    @keyframes statusDotStep {
-        0%, 20% {
-            opacity: 0.2;
-        }
-        45%, 70% {
+    @keyframes statusBlinkPulse {
+        0%, 100% {
             opacity: 1;
         }
-        100% {
-            opacity: 0.2;
+        50% {
+            opacity: 0.32;
         }
     }
     .status-sync-subline {
@@ -597,10 +584,10 @@ const translations = {
         booking_id_label: "你的預約編號",
         btn_cancel_order: "取消訂單",
         btn_cancelling_order: "正在取消...",
-        status_pending_header: "狀態：正等候同事跟進",
+        status_pending_header: "⏳ 狀態：正等候同事跟進",
         status_auto_sync_subline: "（自動同步中）",
         status_pending_desc: "請稍候，我們會盡快為你安排。",
-        status_matching_header: "狀態：正在為你配對的士",
+        status_matching_header: "🔍 狀態：正在為你配對的士",
         status_matching_desc: "請耐心等候，\n過程一般在5分鐘內。",
         status_matched_header: "🚕 狀態：已成功配對的士",
         matched_driver_notice: "司機會在短時間內與你聯絡，\n確認上落車地點，請留意電話；\n如需客服協助，請直接聯絡：",
@@ -639,10 +626,10 @@ const translations = {
         booking_id_label: "Your Booking ID",
         btn_cancel_order: "Cancel Order",
         btn_cancelling_order: "Cancelling...",
-        status_pending_header: "Status: Awaiting colleague to follow up",
+        status_pending_header: "⏳ Status: Awaiting colleague to follow up",
         status_auto_sync_subline: "(Auto-syncing)",
         status_pending_desc: "Please wait, we will arrange this for you as soon as possible.",
-        status_matching_header: "Status: Matching a taxi for you",
+        status_matching_header: "🔍 Status: Matching a taxi for you",
         status_matching_desc: "Please wait patiently,\nusually within 5 minutes.",
         status_matched_header: "🚕 狀態：已成功配對的士",
         matched_driver_notice: "The driver will contact you shortly,\nto confirm pickup/dropoff details. Please watch for incoming calls;\nFor customer service, please contact:",

@@ -2426,7 +2426,7 @@ function extractStaffCreatorName(record) {
     record.is_staff_order === true ||
     record.placedByStaff === true ||
     record.placed_by_staff === true ||
-    /^(?:staff|worker|employee|dispatcher|admin_order|工作人員|職員|落單員|客服)$/i.test(
+    /^(?:staff|worker|employee|dispatcher|admin|admin_order|工作人員|職員|落單員|客服|管理員)$/i.test(
       String(
         record.orderSource ||
         record.order_source ||
@@ -2443,8 +2443,12 @@ function extractStaffCreatorName(record) {
     record.created_by_staff_name,
     record.staffName,
     record.staff_name,
+    record.adminName,
+    record.admin_name,
     record.placedByName,
     record.placed_by_name,
+    record.bookedBy,
+    record.booked_by,
     record.orderedBy,
     record.ordered_by,
     record.createdByName,
@@ -2461,7 +2465,7 @@ function extractStaffCreatorName(record) {
     if (typeof field === 'string') {
       const cleaned = field
         .trim()
-        .replace(/^(?:由|工作人員|職員|落單|落單員)[：:\s-]*/i, '')
+        .replace(/^(?:由|管理員|工作人員|職員|落單|落單員)[：:\s-]*/i, '')
         .trim();
       if (
         cleaned &&
@@ -2481,6 +2485,14 @@ function extractStaffCreatorName(record) {
         return n;
       }
     }
+  }
+
+  const textFallback = [getOrderRawMessage(record), record.remarks, record.remark, record.note]
+    .filter(Boolean)
+    .join('\n');
+  const match = textFallback.match(/(?:內部代落單|代落單|落單管理員|管理員落單)[：:\s]*([^\n\s，,。；;]+)/i);
+  if (match && match[1]) {
+    return match[1].trim();
   }
 
   return '';
