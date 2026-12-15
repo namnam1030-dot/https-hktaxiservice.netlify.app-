@@ -908,21 +908,6 @@ function extractShipperPhoneFromOrder(orderObj, topData) {
     const src = (orderObj && typeof orderObj === 'object') ? orderObj : {};
     const extra = (topData && typeof topData === 'object') ? topData : {};
 
-    const directCandidates = [
-        src.shippedByPhone, src.shipped_by_phone,
-        src.dispatcherPhone, src.dispatcher_phone,
-        src.adminPhone, src.admin_phone,
-        src.dispatchedByPhone, src.dispatched_by_phone,
-        src.actorPhone, src.actor_phone,
-        extra.shippedByPhone, extra.shipped_by_phone,
-        extra.dispatcherPhone, extra.dispatcher_phone,
-        extra.adminPhone, extra.admin_phone
-    ];
-    for (const c of directCandidates) {
-        const cleaned = normalizeHkPhoneDigits(c);
-        if (cleaned.length >= 7) return cleaned;
-    }
-
     let logs = src.reassignmentLogs || src.reassignment_logs || extra.reassignmentLogs || extra.reassignment_logs || [];
     if (typeof logs === 'string') {
         try { logs = JSON.parse(logs); } catch (e) { logs = []; }
@@ -933,13 +918,23 @@ function extractShipperPhoneFromOrder(orderObj, topData) {
             if (!entry || typeof entry !== 'object') continue;
             const kind = String(entry.kind || '').trim().toLowerCase();
             const text = String(entry.text || entry.note || '').trim();
-            const isShipOrAssign = kind === 'shipped' || kind === 'assign' || kind === 'reassign' || /已出貨|已指派|已改派|派單/.test(text);
-            const phoneCandidate = entry.phone || entry.adminPhone || entry.admin_phone || entry.dispatcherPhone || entry.dispatcher_phone || entry.byPhone || entry.by_phone || '';
+            const isShipLog = kind === 'shipped' || /已出貨/.test(text);
+            if (!isShipLog) continue;
+            const phoneCandidate = entry.phone || entry.shippedByPhone || entry.shipped_by_phone || entry.adminPhone || entry.admin_phone || entry.dispatcherPhone || entry.dispatcher_phone || entry.byPhone || entry.by_phone || '';
             const cleaned = normalizeHkPhoneDigits(phoneCandidate);
-            if (cleaned.length >= 7 && (isShipOrAssign || i === logs.length - 1)) {
-                return cleaned;
-            }
+            if (cleaned.length >= 7) return cleaned;
         }
+    }
+
+    const directCandidates = [
+        src.shippedByPhone, src.shipped_by_phone,
+        src.shipperPhone, src.shipper_phone,
+        extra.shippedByPhone, extra.shipped_by_phone,
+        extra.shipperPhone, extra.shipper_phone
+    ];
+    for (const c of directCandidates) {
+        const cleaned = normalizeHkPhoneDigits(c);
+        if (cleaned.length >= 7) return cleaned;
     }
 
     return '';
