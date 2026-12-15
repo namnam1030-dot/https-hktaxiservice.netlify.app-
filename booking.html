@@ -792,22 +792,6 @@ function verifyInternalPinAndSubmit() {
     })
     .then(function(res) {
         if (res && res.success) {
-            var roleVal = String(res.role || res.staffRole || res.userRole || res.accountType || '').trim().toLowerCase();
-            var isAdminFlag = (res.isAdmin === true) || (roleVal === 'admin' || roleVal === 'administrator' || roleVal === '管理員' || roleVal === '系統管理員');
-            var isDriverRole = (roleVal === 'driver' || roleVal === '司機');
-            if (isDriverRole || (roleVal && !isAdminFlag)) {
-                staffOrderSession = null;
-                pendingInternalAutoSubmit = false;
-                if (btnEl) btnEl.disabled = false;
-                if (inputEl) { inputEl.value = ''; inputEl.focus(); }
-                var adminOnlyMsg = '密碼錯誤';
-                if (statusEl) {
-                    statusEl.className = 'text-xs text-red-400 min-h-[1.5rem] mb-3';
-                    statusEl.textContent = adminOnlyMsg;
-                }
-                showAppAlert(adminOnlyMsg);
-                return;
-            }
             setInternalFailCount(0);
             try { sessionStorage.removeItem(INTERNAL_PIN_LOCK_KEY); } catch(e) {}
             var verifiedStaff = {
@@ -2365,7 +2349,8 @@ function submitBooking(event) {
         pendingInternalAutoSubmit = false;
         return;
     }
-    if (!(editingInstantOrderId && orderType === 'instant') && (selectedCarName === '豐田混能的士' || selectedCarName === 'MAXUS MIFA 7')) {
+    var isInternalVerified = !!(staffOrderSession && staffOrderSession.isStaffOrder && staffOrderSession.isAdmin);
+    if (!isInternalVerified && !(editingInstantOrderId && orderType === 'instant') && (selectedCarName === '豐田混能的士' || selectedCarName === 'MAXUS MIFA 7')) {
         showUpgradeModal(selectedCarName, passengerCount);
         return;
     }
