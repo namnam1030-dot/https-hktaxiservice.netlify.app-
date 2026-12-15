@@ -1521,14 +1521,15 @@ exports.handler = async function (event) {
 
   function resolveCancelledByFromRow(row) {
     if (!row || typeof row !== 'object') return '未記錄取消人';
+    const normStatus = String(row.status || '').trim().toLowerCase();
     const isCancelledStatus =
-      row.status === 'cancelled' ||
-      row.status === 'canceled' ||
-      row.status === 'cancelled_by_customer';
+      normStatus === 'cancelled' ||
+      normStatus === 'canceled' ||
+      normStatus === 'cancelled_by_customer';
     if (!isCancelledStatus) return null;
 
     if (
-      row.status === 'cancelled_by_customer' ||
+      normStatus === 'cancelled_by_customer' ||
       row.cancelled_by_customer === true ||
       String(row.cancel_source || '').trim().toLowerCase() === 'customer'
     ) {
@@ -1742,7 +1743,14 @@ exports.handler = async function (event) {
     if (!row) return null;
     const isAdmin = String(role || '').toLowerCase() === 'admin';
     const rawStatus = String(row.status || '').trim().toLowerCase();
-    const isReleasedOpen = rawStatus === 'open' || rawStatus === 'pending' || rawStatus === 'released';
+    const statusBucket = normalizeOrderStatusBucket(rawStatus);
+    const isReleasedOpen = statusBucket === 'open';
+    const normalizedStatus =
+      statusBucket === 'completed'
+        ? 'completed'
+        : statusBucket === 'cancelled'
+          ? 'cancelled'
+          : (rawStatus || 'open');
 
     const claimedBy = (!isReleasedOpen && row.claimed_by_profile_id)
       ? {
@@ -1756,10 +1764,9 @@ exports.handler = async function (event) {
     const claimedAtDisplay = (!isReleasedOpen && row.claimed_at) ? formatTimeHK(row.claimed_at) : null;
     const completedAtDisplay = row.completed_at ? formatTimeHK(row.completed_at) : null;
     const cancelledAtDisplay = row.cancelled_at ? formatTimeHK(row.cancelled_at) : null;
-    const cancelledByLabel = resolveCancelledByFromRow(row);
-    const statusBucket = normalizeOrderStatusBucket(row.status);
+    const cancelledByLabel = resolveCancelledByFromRow({ ...row, status: normalizedStatus });
     const eventMs = getOrderEventTimeMs(row, statusBucket);
-    const fullReassignInfo = parseReassignmentInfoFromRow(row);
+    const fullReassignInfo = parseReassignmentInfoFromRow({ ...row, status: normalizedStatus });
     const reassignInfo = isAdmin
       ? fullReassignInfo
       : {
@@ -1783,7 +1790,7 @@ exports.handler = async function (event) {
     const isMatchedOrder = Boolean(
       !isReleasedOpen &&
       row.claimed_by_profile_id &&
-      (row.matched_at || rawStatus === 'claimed' || rawStatus === 'matched' || rawStatus === 'shipped' || rawStatus === 'completed')
+      (row.matched_at || normalizedStatus === 'claimed' || normalizedStatus === 'matched' || normalizedStatus === 'shipped' || normalizedStatus === 'completed')
     );
 
     const passengerStatusText =
@@ -1804,7 +1811,7 @@ exports.handler = async function (event) {
     return {
       id: row.id,
       bookingId: row.booking_id,
-      status: row.status,
+      status: normalizedStatus,
       statusBucket,
       matchStatus: isMatchedOrder ? 'matched' : 'unmatched',
       isMatched: isMatchedOrder,
@@ -1828,7 +1835,7 @@ exports.handler = async function (event) {
       luggages: row.luggages || '-',
       remarks: stripReassignmentTag(row.remarks || ''),
       customerName: row.customer_name || '客人',
-      customerPhone: isAdmin || row.status !== 'open' ? row.customer_phone : null,
+      customerPhone: isAdmin || statusBucket !== 'open' ? row.customer_phone : null,
       isStaffOrder: Boolean(row.is_staff_order),
       staffName: row.staff_name || '',
       claimedBy,
@@ -1847,7 +1854,7 @@ exports.handler = async function (event) {
       shippedByPhone: resolvedShippedByPhone,
       completedAt: completedAtDisplay,
       completedAtIso: row.completed_at || null,
-      completedBy: row.status === 'completed' ? (row.completed_by || claimedBy?.name || '系統') : null,
+      completedBy: statusBucket === 'completed' ? (row.completed_by || claimedBy?.name || '系統') : null,
       cancelledAt: cancelledAtDisplay,
       cancelledAtIso: row.cancelled_at || null,
       cancelledBy: cancelledByLabel,
@@ -2038,7 +2045,7 @@ exports.handler = async function (event) {
       let filteredRows = list;
       if (!isAdmin) {
         filteredRows = list.filter((r) => {
-          if (r.status === 'open') return true;
+          if (normalizeOrderStatusBucket(r.status) === 'open') return true;
           return r.claimed_by_profile_id === profile.id;
         });
       }
