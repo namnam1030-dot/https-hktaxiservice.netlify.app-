@@ -486,6 +486,92 @@ exports.handler = async (event) => {
     const bookingData = JSON.parse(event.body || '{}');
     console.log('收到訂單：', bookingData);
 
+    const proto =
+      (event && event.headers && (event.headers['x-forwarded-proto'] || event.headers['X-Forwarded-Proto'])) ||
+      'https';
+    const host =
+      (event && event.headers && (event.headers['x-forwarded-host'] || event.headers['host'] || event.headers['Host'])) ||
+      '';
+    const forwardedIp =
+      (event && event.headers && (event.headers['x-nf-client-connection-ip'] || event.headers['x-forwarded-for'] || event.headers['X-Forwarded-For'])) ||
+      '';
+
+    if (bookingData.action === 'verify-staff-pin' || bookingData.action === 'verify_staff_pin') {
+      if (!host) {
+        return err(500, '密碼錯誤');
+      }
+
+      const dispatchRes = await fetch(`${proto}://${host}/.netlify/functions/dispatch`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(forwardedIp ? { 'x-forwarded-for': String(forwardedIp).split(',')[0].trim() } : {})
+        },
+        body: JSON.stringify({
+          action: 'verify-staff-pin',
+          staffPin: bookingData.staffPin,
+          pin: bookingData.staffPin,
+          loginCode: bookingData.loginCode
+        })
+      });
+
+      const dispatchJson = await dispatchRes.json().catch(() => ({}));
+      if (!dispatchRes.ok || !dispatchJson || !dispatchJson.success) {
+        return {
+          statusCode: dispatchRes.status || 401,
+          headers: CORS_HEADERS,
+          body: JSON.stringify({
+            success: false,
+            locked: Boolean(dispatchJson && dispatchJson.locked),
+            remainingAttempts:
+              dispatchJson && typeof dispatchJson.remainingAttempts === 'number'
+                ? dispatchJson.remainingAttempts
+                : undefined,
+            error: (dispatchJson && dispatchJson.error) || '密碼錯誤'
+          })
+        };
+      }
+
+      return ok({
+        success: true,
+        verified: true,
+        isStaffOrder: true,
+        isAdmin: true,
+        role: 'admin',
+        staffName: dispatchJson.staffName || '管理員',
+        staffId: dispatchJson.staffId || '',
+        staffLoginCode: dispatchJson.staffLoginCode || ''
+      });
+    }
+
+    if (
+      bookingData.isStaffOrder === true ||
+      bookingData.isInternalBooking === true ||
+      bookingData.requireAdmin === true
+    ) {
+      const providedPin = String(bookingData.staffPin || '').trim();
+      if (!host || !providedPin) {
+        return err(401, '密碼錯誤');
+      }
+
+      const recheckRes = await fetch(`${proto}://${host}/.netlify/functions/dispatch`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(forwardedIp ? { 'x-forwarded-for': String(forwardedIp).split(',')[0].trim() } : {})
+        },
+        body: JSON.stringify({
+          action: 'verify-staff-pin',
+          staffPin: providedPin,
+          pin: providedPin
+        })
+      });
+      const recheckJson = await recheckRes.json().catch(() => ({}));
+      if (!recheckRes.ok || !recheckJson || !recheckJson.success) {
+        return err(401, '密碼錯誤');
+      }
+    }
+
     const rawConvertedId =
       bookingData.convertedFromInstantId ||
       bookingData.fromInstantBookingId ||
