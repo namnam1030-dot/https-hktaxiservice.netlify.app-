@@ -135,6 +135,10 @@ async function syncInstantOrderToSupabase(data, bookingId, discordMessageId, tel
     remarks: String(data.remarks || '').trim(),
     customer_name: passengerLabel,
     customer_phone: String(data.phone || '').trim(),
+    is_staff_order: Boolean(data.isStaffOrder || data.isInternalBooking),
+    staff_name: (data.isStaffOrder || data.isInternalBooking)
+      ? String(data.staffName || '管理員').trim()
+      : null,
     discord_message_id: discordMessageId ? String(discordMessageId) : null,
     telegram_message_id: telegramMessageId ? String(telegramMessageId) : null
   };
@@ -582,6 +586,11 @@ exports.handler = async (event) => {
           })
         };
       }
+      bookingData.isStaffOrder = true;
+      bookingData.isInternalBooking = true;
+      bookingData.staffName = String(
+        recheckJson.staffName || bookingData.staffName || '管理員'
+      ).trim();
     }
 
     const rawConvertedId =
@@ -945,8 +954,10 @@ function buildCalendarEvent(data, bookingId, discordMessageId) {
   const endTime = new Date(startTime);
   endTime.setMinutes(endTime.getMinutes() + 60);
 
-  const bookingSourceMark = data.isInternalBooking === true
-    ? '\n\n[網站預約] 👤 工作人員落單'
+  const isStaffBooking = data.isInternalBooking === true || data.isStaffOrder === true;
+  const resolvedStaffName = isStaffBooking ? String(data.staffName || '工作人員').trim() : '';
+  const bookingSourceMark = isStaffBooking
+    ? ('\n\n[網站預約] 👤 由 ' + resolvedStaffName + ' 落單')
     : '\n\n[網站預約]';
 
   let description = data.fullMessage || data.customerMessage
@@ -1001,7 +1012,9 @@ function buildCalendarEvent(data, bookingId, discordMessageId) {
     surcharge: String(data.surcharge || 0),
     selectedFareMode: String(data.selectedFareMode || 'normal'),
     selectedCarName: String(data.selectedCarName || ''),
-    orderType: data.orderType || 'booking'
+    orderType: data.orderType || 'booking',
+    isStaffOrder: isStaffBooking ? 'true' : 'false',
+    staffName: resolvedStaffName
   };
   if (discordMessageId) privateProps.discordMessageId = String(discordMessageId);
 
