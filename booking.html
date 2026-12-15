@@ -2357,7 +2357,7 @@ function submitBooking(event) {
         return;
     }
     var isInternalVerified = !!(staffOrderSession && staffOrderSession.isStaffOrder && staffOrderSession.isAdmin);
-    if (!isInternalVerified && !(editingInstantOrderId && orderType === 'instant') && (selectedCarName === '豐田混能的士' || selectedCarName === 'MAXUS MIFA 7')) {
+    if (!(editingInstantOrderId && orderType === 'instant') && (selectedCarName === '豐田混能的士' || selectedCarName === 'MAXUS MIFA 7')) {
         showUpgradeModal(selectedCarName, passengerCount);
         return;
     }
