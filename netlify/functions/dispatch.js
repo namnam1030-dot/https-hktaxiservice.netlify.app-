@@ -2724,7 +2724,9 @@ exports.handler = async function (event) {
           claimed_by_plate: driver.plate_no || '',
           assigned_by_admin: !isDriverAccount,
           claimed_at: nowIso,
-          matched_at: isDriverAccount ? nowIso : null
+          matched_at: isDriverAccount ? nowIso : null,
+          shipped_at: null,
+          shipped_by: null
         };
 
         const fullClaimPatch = {
@@ -2779,6 +2781,8 @@ exports.handler = async function (event) {
           ...updated[0],
           status: updated[0].status || nextStatus,
           matched_at: isDriverAccount ? (updated[0].matched_at || nowIso) : null,
+          shipped_at: null,
+          shipped_by: null,
           reassignment_logs:
             Array.isArray(updated[0].reassignment_logs) && updated[0].reassignment_logs.length > 0
               ? updated[0].reassignment_logs
@@ -3412,6 +3416,8 @@ exports.handler = async function (event) {
           assigned_by_admin: false,
           claimed_at: null,
           matched_at: null,
+          shipped_at: null,
+          shipped_by: null,
           remarks: cleanedRemarks
         };
 
