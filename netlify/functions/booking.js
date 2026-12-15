@@ -568,7 +568,19 @@ exports.handler = async (event) => {
       });
       const recheckJson = await recheckRes.json().catch(() => ({}));
       if (!recheckRes.ok || !recheckJson || !recheckJson.success) {
-        return err(401, '密碼錯誤');
+        return {
+          statusCode: recheckRes.status || 401,
+          headers: CORS_HEADERS,
+          body: JSON.stringify({
+            success: false,
+            locked: Boolean(recheckJson && recheckJson.locked),
+            remainingAttempts:
+              recheckJson && typeof recheckJson.remainingAttempts === 'number'
+                ? recheckJson.remainingAttempts
+                : undefined,
+            error: (recheckJson && recheckJson.error) || '密碼錯誤'
+          })
+        };
       }
     }
 
