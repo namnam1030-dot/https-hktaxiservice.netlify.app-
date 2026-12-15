@@ -299,7 +299,12 @@ exports.handler = async function (event) {
       driverPlate: showDriverInfo ? (row.claimed_by_plate || '') : '',
       activeStartAt: activeStartAt,
       matchedAt: row.matched_at || (isMatched ? row.claimed_at : null) || null,
-      shippedAt: row.shipped_at || row.matched_at || null,
+      shippedAt: row.shipped_at || null,
+      shippedBy: row.shipped_by || null,
+      assignedByAdmin: Boolean(row.assigned_by_admin),
+      claimedByRole: row.assigned_by_admin
+        ? 'admin'
+        : ((row.claimed_by_profile_id || row.claimed_by_name) ? 'driver' : null),
       cancelledAt: row.cancelled_at || null,
       cancelledBy: isCancelled ? (row.cancelled_by || '客人自行取消') : null
     };
