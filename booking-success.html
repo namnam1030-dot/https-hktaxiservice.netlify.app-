@@ -764,9 +764,36 @@ function isExplicitlyShippedByAdmin(orderObj, topData) {
     return false;
 }
 
+function hasExplicitAssignedDriver(orderObj, topData) {
+    const src = (orderObj && typeof orderObj === 'object') ? orderObj : {};
+    const extra = (topData && typeof topData === 'object') ? topData : {};
+
+    const driverName = String(
+        src.driverName || src.driver_name ||
+        src.claimed_by_name || src.claimedBy?.name ||
+        src.assignedDriverName || src.assigned_driver_name ||
+        extra.driverName || extra.driver_name ||
+        extra.claimedByName || extra.assignedDriverName || ''
+    ).trim();
+
+    const driverPhone = String(
+        src.driverPhone || src.driver_phone ||
+        src.claimed_by_phone || src.claimedBy?.phone ||
+        src.assignedDriverPhone || src.assigned_driver_phone ||
+        extra.driverPhone || extra.driver_phone ||
+        extra.assignedDriverPhone || ''
+    ).trim();
+
+    return Boolean(driverName || driverPhone);
+}
+
 function isAdminAccountClaim(orderObj, topData) {
     const src = (orderObj && typeof orderObj === 'object') ? orderObj : {};
     const extra = (topData && typeof topData === 'object') ? topData : {};
+
+    if (!isExplicitlyShippedByAdmin(src, extra) && hasExplicitAssignedDriver(src, extra)) {
+        return false;
+    }
 
     const roleCandidates = [
         src.claimedByRole, src.claimed_by_role,
