@@ -1086,6 +1086,7 @@ exports.handler = async function (event) {
           pushLog({
             kind,
             by: entry.by || null,
+            phone: entry.phone || entry.byPhone || null,
             from: entry.from || null,
             to: entry.to || null,
             at,
@@ -1157,6 +1158,7 @@ exports.handler = async function (event) {
       pushLog({
         kind: 'shipped',
         by: shipActor,
+        phone: row.shipped_by_phone || null,
         from: null,
         to: row.claimed_by_name || null,
         at: shippedAtVal,
@@ -1723,10 +1725,26 @@ exports.handler = async function (event) {
     };
   }
 
+  function resolveShippedPhoneFromRow(row, reassignLogs = []) {
+    if (!row || typeof row !== 'object') return null;
+    if (row.shipped_by_phone) return String(row.shipped_by_phone).trim();
+    const list = Array.isArray(reassignLogs) ? reassignLogs : [];
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const entry = list[i];
+      if (entry && entry.kind === 'shipped' && entry.phone) {
+        return String(entry.phone).trim();
+      }
+    }
+    return null;
+  }
+
   function formatOrderForRole(row, role) {
     if (!row) return null;
     const isAdmin = String(role || '').toLowerCase() === 'admin';
-    const claimedBy = row.claimed_by_profile_id
+    const rawStatus = String(row.status || '').trim().toLowerCase();
+    const isReleasedOpen = rawStatus === 'open' || rawStatus === 'pending' || rawStatus === 'released';
+
+    const claimedBy = (!isReleasedOpen && row.claimed_by_profile_id)
       ? {
           id: row.claimed_by_profile_id,
           name: row.claimed_by_name || '已指派司機',
@@ -1735,14 +1753,15 @@ exports.handler = async function (event) {
         }
       : null;
 
-    const claimedAtDisplay = row.claimed_at ? formatTimeHK(row.claimed_at) : null;
+    const claimedAtDisplay = (!isReleasedOpen && row.claimed_at) ? formatTimeHK(row.claimed_at) : null;
     const completedAtDisplay = row.completed_at ? formatTimeHK(row.completed_at) : null;
     const cancelledAtDisplay = row.cancelled_at ? formatTimeHK(row.cancelled_at) : null;
     const cancelledByLabel = resolveCancelledByFromRow(row);
     const statusBucket = normalizeOrderStatusBucket(row.status);
     const eventMs = getOrderEventTimeMs(row, statusBucket);
+    const fullReassignInfo = parseReassignmentInfoFromRow(row);
     const reassignInfo = isAdmin
-      ? parseReassignmentInfoFromRow(row)
+      ? fullReassignInfo
       : {
           reassignedBy: null,
           reassignedFrom: null,
@@ -1761,8 +1780,8 @@ exports.handler = async function (event) {
       row.full_message ||
       '';
 
-    const rawStatus = String(row.status || '').trim().toLowerCase();
     const isMatchedOrder = Boolean(
+      !isReleasedOpen &&
       row.claimed_by_profile_id &&
       (row.matched_at || rawStatus === 'claimed' || rawStatus === 'matched' || rawStatus === 'shipped' || rawStatus === 'completed')
     );
@@ -1774,7 +1793,13 @@ exports.handler = async function (event) {
           ? '狀態：已完成'
           : isMatchedOrder
             ? '狀態：已成功配對的士'
-            : '狀態：正在配對的士';
+            : isReleasedOpen
+              ? '狀態：正等候同事跟進'
+              : '狀態：正在配對的士';
+
+    const resolvedShippedByPhone = isReleasedOpen
+      ? null
+      : resolveShippedPhoneFromRow(row, fullReassignInfo.reassignmentLogs);
 
     return {
       id: row.id,
@@ -1784,8 +1809,8 @@ exports.handler = async function (event) {
       matchStatus: isMatchedOrder ? 'matched' : 'unmatched',
       isMatched: isMatchedOrder,
       passengerStatusText,
-      matchedAt: row.matched_at ? formatTimeHK(row.matched_at) : claimedAtDisplay,
-      matchedAtIso: row.matched_at || row.claimed_at || null,
+      matchedAt: (!isReleasedOpen && row.matched_at) ? formatTimeHK(row.matched_at) : claimedAtDisplay,
+      matchedAtIso: isReleasedOpen ? null : (row.matched_at || row.claimed_at || null),
       eventAtIso: eventMs > 0 ? new Date(eventMs).toISOString() : null,
       createdAt: formatTimeHK(row.created_at) || '剛剛',
       createdAtIso: row.created_at || null,
@@ -1808,17 +1833,18 @@ exports.handler = async function (event) {
       staffName: row.staff_name || '',
       claimedBy,
       claimedAt: claimedAtDisplay,
-      claimedAtIso: row.claimed_at || null,
-      assignedByAdmin: Boolean(row.assigned_by_admin),
+      claimedAtIso: isReleasedOpen ? null : (row.claimed_at || null),
+      assignedByAdmin: isReleasedOpen ? false : Boolean(row.assigned_by_admin),
       reassignedBy: reassignInfo.reassignedBy,
       reassignedFrom: reassignInfo.reassignedFrom,
       reassignedTo: reassignInfo.reassignedTo,
       reassignedAt: reassignInfo.reassignedAt,
       reassignmentNote: reassignInfo.reassignmentNote,
       reassignmentLogs: reassignInfo.reassignmentLogs,
-      shippedAt: row.shipped_at ? formatTimeHK(row.shipped_at) : null,
-      shippedAtIso: row.shipped_at || null,
-      shippedBy: row.shipped_by || null,
+      shippedAt: (!isReleasedOpen && row.shipped_at) ? formatTimeHK(row.shipped_at) : null,
+      shippedAtIso: isReleasedOpen ? null : (row.shipped_at || null),
+      shippedBy: isReleasedOpen ? null : (row.shipped_by || null),
+      shippedByPhone: resolvedShippedByPhone,
       completedAt: completedAtDisplay,
       completedAtIso: row.completed_at || null,
       completedBy: row.status === 'completed' ? (row.completed_by || claimedBy?.name || '系統') : null,
@@ -2649,6 +2675,7 @@ exports.handler = async function (event) {
         }
       }
 
+      /* ===== 司機接單直接跳到成功配對狀態；管理員接單先入配對中，按已出貨才成功配對 ===== */
       if (action === 'claim') {
         const { bookingId, driverId } = body;
         console.log('[DISPATCH DEBUG CLAIM]', { bookingId, driverId });
@@ -2723,7 +2750,9 @@ exports.handler = async function (event) {
           claimed_by_plate: driver.plate_no || '',
           assigned_by_admin: !isDriverAccount,
           claimed_at: nowIso,
-          matched_at: isDriverAccount ? nowIso : null
+          matched_at: isDriverAccount ? nowIso : null,
+          shipped_at: null,
+          shipped_by: null
         };
 
         const fullClaimPatch = {
@@ -2778,6 +2807,8 @@ exports.handler = async function (event) {
           ...updated[0],
           status: updated[0].status || nextStatus,
           matched_at: isDriverAccount ? (updated[0].matched_at || nowIso) : null,
+          shipped_at: null,
+          shipped_by: null,
           reassignment_logs:
             Array.isArray(updated[0].reassignment_logs) && updated[0].reassignment_logs.length > 0
               ? updated[0].reassignment_logs
@@ -3298,6 +3329,7 @@ exports.handler = async function (event) {
           shippedByUserId: body.shippedByUserId,
           shippedByName: body.shippedByName,
           resolvedActorName: actorName,
+          resolvedActorPhone: actorPhone,
           claimedByName: currentOrder.claimed_by_name
         });
 
@@ -3310,6 +3342,7 @@ exports.handler = async function (event) {
           {
             kind: 'shipped',
             by: actorName,
+            phone: actorPhone || null,
             from: null,
             to: currentOrder?.claimed_by_name || null,
             at: nowIso,
@@ -3351,6 +3384,7 @@ exports.handler = async function (event) {
           status: 'shipped',
           shipped_at: updated[0].shipped_at || nowIso,
           shipped_by: updated[0].shipped_by || actorName,
+          shipped_by_phone: actorPhone || null,
           reassignment_logs:
             Array.isArray(updated[0].reassignment_logs) && updated[0].reassignment_logs.length > 0
               ? updated[0].reassignment_logs
@@ -3411,6 +3445,8 @@ exports.handler = async function (event) {
           assigned_by_admin: false,
           claimed_at: null,
           matched_at: null,
+          shipped_at: null,
+          shipped_by: null,
           remarks: cleanedRemarks
         };
 
@@ -3424,7 +3460,17 @@ exports.handler = async function (event) {
           reassignment_logs: nextLogs
         };
 
-        const fallbackReleasePatch = { ...baseReleasePatch };
+        const fallbackReleasePatch = {
+          status: 'open',
+          claimed_by_profile_id: null,
+          claimed_by_name: null,
+          claimed_by_phone: null,
+          claimed_by_plate: null,
+          assigned_by_admin: false,
+          claimed_at: null,
+          matched_at: null,
+          remarks: cleanedRemarks
+        };
 
         const updated = await patchOrderSafe(
           `booking_id=eq.${encodeURIComponent(bookingId)}`,
@@ -3436,6 +3482,15 @@ exports.handler = async function (event) {
         const releasedOrder = rawReleased
           ? {
               ...rawReleased,
+              status: 'open',
+              claimed_by_profile_id: null,
+              claimed_by_name: null,
+              claimed_by_phone: null,
+              claimed_by_plate: null,
+              claimed_at: null,
+              matched_at: null,
+              shipped_at: null,
+              shipped_by: null,
               reassignment_logs: Array.isArray(rawReleased.reassignment_logs) && rawReleased.reassignment_logs.length > 0
                 ? rawReleased.reassignment_logs
                 : nextLogs
