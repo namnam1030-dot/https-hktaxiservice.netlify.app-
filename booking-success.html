@@ -563,6 +563,7 @@ let statusPollTimer = null;
 let statusEndpointUnsupported = false;
 let isConfirmedBookingOrder = false;
 let isPairedTaxi = false;
+let isClaimedByDriverAccount = false;
 
 const STATUS_POLL_INTERVAL_MS = 3000;
 const MATCHING_AUTO_CANCEL_MS = 8 * 60 * 1000;
@@ -597,6 +598,7 @@ const translations = {
         status_matched_header: "🚕 狀態：已成功配對的士",
         matched_driver_notice: "司機會在短時間內與你聯絡，\n確認上落車地點，請留意電話；\n如需客服協助，請直接聯絡：",
         btn_call_order_cs: "致電本單客服",
+        btn_call_driver: "致電司機",
         status_followed_by: "🚖 狀態：已有同事接手跟進",
         default_colleague_name: "跟進同事",
         status_completed_header: "✅ 狀態：已完成",
@@ -639,6 +641,7 @@ const translations = {
         status_matched_header: "🚕 狀態：已成功配對的士",
         matched_driver_notice: "The driver will contact you shortly,\nto confirm pickup/dropoff details. Please watch for incoming calls;\nFor customer service, please contact:",
         btn_call_order_cs: "Call Order Support",
+        btn_call_driver: "Call Driver",
         status_followed_by: "🚖 Status: A colleague has taken over follow-up",
         default_colleague_name: "Assigned Colleague",
         status_completed_header: "✅ Status: Completed",
@@ -1173,22 +1176,27 @@ function syncStatusSections(normStatus) {
 
     const t = translations[currentLang] || translations.zh;
     const isCompleted = normStatus === 'completed';
+    const isMatched = normStatus === 'matched';
+    const isDriverDirect = isMatched && isClaimedByDriverAccount;
     const showUnassignedCancelCall = false;
     const showDriverActions = hasAssignedColleagueInfo(normStatus) && !isCompleted;
+    const showBookmarkBtn = isCompleted || isMatched;
 
-    const rawContactPhone = (shipperAdminPhone || assignedDriverPhone);
+    const rawContactPhone = isDriverDirect
+        ? (assignedDriverPhone || shipperAdminPhone)
+        : (shipperAdminPhone || assignedDriverPhone);
     const cleanDriverPhone = normalizeHkPhoneDigits(rawContactPhone);
     const contactDigits = cleanDriverPhone.length >= 7 ? cleanDriverPhone : FALLBACK_HOTLINE_HK;
 
     detailBox.classList.remove('hidden');
-    detailBox.classList.toggle('is-accepted', normStatus === 'matched' || isCompleted);
+    detailBox.classList.toggle('is-accepted', isMatched || isCompleted);
     detailBox.classList.toggle('is-cancelled', isCancelled);
 
     if (noticeEl) {
         const noticeText = getStatusDetailNotice(normStatus);
         noticeEl.textContent = noticeText;
         noticeEl.classList.toggle('hidden', !noticeText);
-        noticeEl.classList.toggle('has-gap', showUnassignedCancelCall || showDriverActions || isCompleted);
+        noticeEl.classList.toggle('has-gap', showUnassignedCancelCall || showDriverActions || showBookmarkBtn);
     }
 
     if (cancelledCallBox) {
@@ -1204,13 +1212,13 @@ function syncStatusSections(normStatus) {
         callLink.href = 'tel:' + contactDigits;
     }
     if (callLabel) {
-        callLabel.textContent = (normStatus === 'matched')
-            ? t.btn_call_order_cs
+        callLabel.textContent = isMatched
+            ? (isDriverDirect ? t.btn_call_driver : t.btn_call_order_cs)
             : t.btn_call_short;
     }
 
     if (bookmarkBtn) {
-        bookmarkBtn.classList.toggle('hidden', !isCompleted);
+        bookmarkBtn.classList.toggle('hidden', !showBookmarkBtn);
     }
     if (bookmarkLabel) {
         bookmarkLabel.textContent = currentLang === 'en' ? 'Bookmark This Site' : '收藏本網站';
@@ -1357,24 +1365,31 @@ async function refreshBookingAssignmentFromDispatch(bookingId) {
     }
 
     const pairedState = classifyOrderPairingState(b, {});
+    const isDriverDirectBk = (pairedState === 'matched' && !isShippedOrder(b, {}) && !isAdminAccountClaim(b, {}));
 
     if (isReleased && pairedState === 'pending') {
         isPairedTaxi = false;
+        isClaimedByDriverAccount = false;
         currentOrderStatus = 'pending';
     } else if (ds === 'cancelled' || ds === 'canceled') {
         isPairedTaxi = false;
+        isClaimedByDriverAccount = false;
         currentOrderStatus = 'cancelled';
     } else if (ds === 'completed' || ds === 'done' || ds === 'finished') {
         isPairedTaxi = pairedState === 'matched';
+        isClaimedByDriverAccount = false;
         currentOrderStatus = 'completed';
     } else if (pairedState === 'matched') {
         isPairedTaxi = true;
+        isClaimedByDriverAccount = isDriverDirectBk;
         currentOrderStatus = 'matched';
     } else if (pairedState === 'matching') {
         isPairedTaxi = false;
+        isClaimedByDriverAccount = false;
         currentOrderStatus = 'matching';
     } else {
         isPairedTaxi = false;
+        isClaimedByDriverAccount = false;
         currentOrderStatus = 'pending';
     }
 
@@ -1457,6 +1472,7 @@ async function refreshInstantOrderStatus() {
 
             const pairedState = classifyOrderPairingState(orderObj, data);
             isPairedTaxi = (pairedState === 'matched');
+            isClaimedByDriverAccount = (pairedState === 'matched' && !isShippedOrder(orderObj, data) && !isAdminAccountClaim(orderObj, data));
 
             const nextCancelledBy = orderObj.cancelledBy || orderObj.cancelled_by || orderObj.cancelReason || orderObj.cancel_reason || data.cancelledBy || data.cancelled_by || '';
             if (nextCancelledBy !== undefined && nextCancelledBy !== null) {
@@ -1670,6 +1686,7 @@ async function cancelOrderAction() {
                 if (latest.shippedAt || latest.shipped_at) shippedAtTimestamp = parseTimestampMs(latest.shippedAt || latest.shipped_at);
                 const pairedState = classifyOrderPairingState(latest, data);
                 isPairedTaxi = (pairedState === 'matched');
+                isClaimedByDriverAccount = (pairedState === 'matched' && !isShippedOrder(latest, data) && !isAdminAccountClaim(latest, data));
                 currentOrderStatus = normalizeOrderStatus(pairedState === 'pending' ? (latest.status || data.status || 'matching') : pairedState);
                 syncInstantButtonsAndStatus();
             } else if (cancelBtn) {
