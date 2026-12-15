@@ -1137,6 +1137,18 @@ function buildDiscordMessage(data, bookingId, isUpdate, changedFields, platform 
     );
   }
 
+  const isStaffBooking = data.isInternalBooking === true || data.isStaffOrder === true;
+  if (isStaffBooking && body.indexOf('落單') < 0) {
+    const resolvedStaffName = String(data.staffName || '管理員').trim();
+    const staffLine = '👤 由 **' + resolvedStaffName + '** 落單';
+    const dividerMatch = body.match(/\n\n🔴+$/);
+    if (dividerMatch) {
+      body = body.slice(0, dividerMatch.index) + '\n' + staffLine + dividerMatch[0];
+    } else {
+      body = body + '\n' + staffLine;
+    }
+  }
+
   return dedupeRouteTunnelSuffixes(body);
 }
 
