@@ -1140,12 +1140,16 @@ function buildDiscordMessage(data, bookingId, isUpdate, changedFields, platform 
   const isStaffBooking = data.isInternalBooking === true || data.isStaffOrder === true;
   if (isStaffBooking && body.indexOf('落單') < 0) {
     const resolvedStaffName = String(data.staffName || '管理員').trim();
-    const staffLine = '👤 由 **' + resolvedStaffName + '** 落單';
-    const dividerMatch = body.match(/\n\n🔴+$/);
-    if (dividerMatch) {
-      body = body.slice(0, dividerMatch.index) + '\n' + staffLine + dividerMatch[0];
+    if (body.indexOf('⚡ 即時訂單 ⚡') >= 0) {
+      body = body.replace('⚡ 即時訂單 ⚡', '⚡ 即時訂單 ⚡ **' + resolvedStaffName + '** 落單');
     } else {
-      body = body + '\n' + staffLine;
+      const staffLine = '👤 由 **' + resolvedStaffName + '** 落單';
+      const dividerMatch = body.match(/\n*🔴+$/);
+      if (dividerMatch) {
+        body = body.slice(0, dividerMatch.index) + '\n\n' + staffLine + '\n\n' + dividerMatch[0].replace(/^\n+/, '');
+      } else {
+        body = body + '\n\n' + staffLine;
+      }
     }
   }
 
