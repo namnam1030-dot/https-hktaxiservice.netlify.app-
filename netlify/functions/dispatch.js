@@ -1306,16 +1306,26 @@ exports.handler = async function (event) {
     const explicitName = String(
       body.shippedByName || body.shippedBy || body.operatorName || body.actorName || ''
     ).trim();
+    const explicitPhone = String(
+      body.shippedByPhone || body.shipped_by_phone || body.adminPhone || body.dispatcherPhone || ''
+    ).trim();
     if (explicitName) {
       return {
         name: explicitName,
-        phone: String(body.shippedByPhone || '').trim()
+        phone: explicitPhone
+      };
+    }
+
+    if (adminAuth && adminAuth.ok) {
+      return {
+        name: String(adminAuth.adminUser?.display_name || adminAuth.adminUser?.login_code || '管理員').trim(),
+        phone: String(adminAuth.adminUser?.phone || explicitPhone || '').trim()
       };
     }
 
     return {
       name: '管理員',
-      phone: ''
+      phone: explicitPhone
     };
   }
 
