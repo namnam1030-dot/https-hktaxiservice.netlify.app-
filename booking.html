@@ -2049,6 +2049,7 @@ function submitBookingAfterUpgrade() {
         isInternalBooking: !!(staffOrderSession && staffOrderSession.isStaffOrder && staffOrderSession.isAdmin),
         requireAdmin: !!(staffOrderSession && staffOrderSession.isStaffOrder),
         requiredRole: (staffOrderSession && staffOrderSession.isStaffOrder) ? 'admin' : undefined,
+        staffName: (staffOrderSession && staffOrderSession.isAdmin) ? staffOrderSession.staffName : undefined,
         staffPin: (staffOrderSession && staffOrderSession.isAdmin) ? staffOrderSession.staffPin : undefined
     };
 

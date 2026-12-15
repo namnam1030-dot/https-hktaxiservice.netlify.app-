@@ -135,6 +135,10 @@ async function syncInstantOrderToSupabase(data, bookingId, discordMessageId, tel
     remarks: String(data.remarks || '').trim(),
     customer_name: passengerLabel,
     customer_phone: String(data.phone || '').trim(),
+    is_staff_order: Boolean(data.isStaffOrder || data.isInternalBooking),
+    staff_name: (data.isStaffOrder || data.isInternalBooking)
+      ? String(data.staffName || '管理員').trim()
+      : null,
     discord_message_id: discordMessageId ? String(discordMessageId) : null,
     telegram_message_id: telegramMessageId ? String(telegramMessageId) : null
   };
@@ -485,6 +489,109 @@ exports.handler = async (event) => {
   try {
     const bookingData = JSON.parse(event.body || '{}');
     console.log('收到訂單：', bookingData);
+
+    const proto =
+      (event && event.headers && (event.headers['x-forwarded-proto'] || event.headers['X-Forwarded-Proto'])) ||
+      'https';
+    const host =
+      (event && event.headers && (event.headers['x-forwarded-host'] || event.headers['host'] || event.headers['Host'])) ||
+      '';
+    const forwardedIp =
+      (event && event.headers && (event.headers['x-nf-client-connection-ip'] || event.headers['x-forwarded-for'] || event.headers['X-Forwarded-For'])) ||
+      '';
+
+    if (bookingData.action === 'verify-staff-pin' || bookingData.action === 'verify_staff_pin') {
+      if (!host) {
+        return err(500, '密碼錯誤');
+      }
+
+      const dispatchRes = await fetch(`${proto}://${host}/.netlify/functions/dispatch`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(forwardedIp ? { 'x-forwarded-for': String(forwardedIp).split(',')[0].trim() } : {})
+        },
+        body: JSON.stringify({
+          action: 'verify-staff-pin',
+          staffPin: bookingData.staffPin,
+          pin: bookingData.staffPin,
+          loginCode: bookingData.loginCode
+        })
+      });
+
+      const dispatchJson = await dispatchRes.json().catch(() => ({}));
+      if (!dispatchRes.ok || !dispatchJson || !dispatchJson.success) {
+        return {
+          statusCode: dispatchRes.status || 401,
+          headers: CORS_HEADERS,
+          body: JSON.stringify({
+            success: false,
+            locked: Boolean(dispatchJson && dispatchJson.locked),
+            remainingAttempts:
+              dispatchJson && typeof dispatchJson.remainingAttempts === 'number'
+                ? dispatchJson.remainingAttempts
+                : undefined,
+            error: (dispatchJson && dispatchJson.error) || '密碼錯誤'
+          })
+        };
+      }
+
+      return ok({
+        success: true,
+        verified: true,
+        isStaffOrder: true,
+        isAdmin: true,
+        role: 'admin',
+        staffName: dispatchJson.staffName || '管理員',
+        staffId: dispatchJson.staffId || '',
+        staffLoginCode: dispatchJson.staffLoginCode || ''
+      });
+    }
+
+    if (
+      bookingData.isStaffOrder === true ||
+      bookingData.isInternalBooking === true ||
+      bookingData.requireAdmin === true
+    ) {
+      const providedPin = String(bookingData.staffPin || '').trim();
+      if (!host || !providedPin) {
+        return err(401, '密碼錯誤');
+      }
+
+      const recheckRes = await fetch(`${proto}://${host}/.netlify/functions/dispatch`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(forwardedIp ? { 'x-forwarded-for': String(forwardedIp).split(',')[0].trim() } : {})
+        },
+        body: JSON.stringify({
+          action: 'verify-staff-pin',
+          staffPin: providedPin,
+          pin: providedPin
+        })
+      });
+      const recheckJson = await recheckRes.json().catch(() => ({}));
+      if (!recheckRes.ok || !recheckJson || !recheckJson.success) {
+        return {
+          statusCode: recheckRes.status || 401,
+          headers: CORS_HEADERS,
+          body: JSON.stringify({
+            success: false,
+            locked: Boolean(recheckJson && recheckJson.locked),
+            remainingAttempts:
+              recheckJson && typeof recheckJson.remainingAttempts === 'number'
+                ? recheckJson.remainingAttempts
+                : undefined,
+            error: (recheckJson && recheckJson.error) || '密碼錯誤'
+          })
+        };
+      }
+      bookingData.isStaffOrder = true;
+      bookingData.isInternalBooking = true;
+      bookingData.staffName = String(
+        recheckJson.staffName || bookingData.staffName || '管理員'
+      ).trim();
+    }
 
     const rawConvertedId =
       bookingData.convertedFromInstantId ||
@@ -847,8 +954,10 @@ function buildCalendarEvent(data, bookingId, discordMessageId) {
   const endTime = new Date(startTime);
   endTime.setMinutes(endTime.getMinutes() + 60);
 
-  const bookingSourceMark = data.isInternalBooking === true
-    ? '\n\n[網站預約] 👤 工作人員落單'
+  const isStaffBooking = data.isInternalBooking === true || data.isStaffOrder === true;
+  const resolvedStaffName = isStaffBooking ? String(data.staffName || '工作人員').trim() : '';
+  const bookingSourceMark = isStaffBooking
+    ? ('\n\n[網站預約] 👤 由 ' + resolvedStaffName + ' 落單')
     : '\n\n[網站預約]';
 
   let description = data.fullMessage || data.customerMessage
@@ -903,7 +1012,9 @@ function buildCalendarEvent(data, bookingId, discordMessageId) {
     surcharge: String(data.surcharge || 0),
     selectedFareMode: String(data.selectedFareMode || 'normal'),
     selectedCarName: String(data.selectedCarName || ''),
-    orderType: data.orderType || 'booking'
+    orderType: data.orderType || 'booking',
+    isStaffOrder: isStaffBooking ? 'true' : 'false',
+    staffName: resolvedStaffName
   };
   if (discordMessageId) privateProps.discordMessageId = String(discordMessageId);
 
