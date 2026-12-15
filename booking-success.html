@@ -111,7 +111,7 @@
     .status-sync-char {
         display: inline-block;
         opacity: 0.22;
-        animation: statusSyncCharStep 1.6s infinite;
+        animation: statusSyncCharStep 2.4s infinite;
     }
     @keyframes statusSyncCharStep {
         0%, 15% {
@@ -1114,7 +1114,7 @@ function renderStatusTextContent(el, normStatus) {
         var coreText = m ? m[2] : labelBody;
         var syncChars = Array.from(String(t.status_auto_sync_subline || '自動同步中。。。'));
         var syncHtml = syncChars.map(function(ch, idx) {
-            var delaySec = (idx * 0.16).toFixed(2);
+            var delaySec = (idx * 0.24).toFixed(2);
             var safeChar = ch === ' ' ? '&nbsp;' : escapeHtml(ch);
             return '<span class="status-sync-char" style="animation-delay:' + delaySec + 's">' + safeChar + '</span>';
         }).join('');
@@ -1173,7 +1173,7 @@ function syncStatusSections(normStatus) {
 
     const t = translations[currentLang] || translations.zh;
     const isCompleted = normStatus === 'completed';
-    const showUnassignedCancelCall = isCancelled && !isMatchingTimeoutOrAdminCancel(cancelledByReason);
+    const showUnassignedCancelCall = false;
     const showDriverActions = hasAssignedColleagueInfo(normStatus) && !isCompleted;
 
     const rawContactPhone = (shipperAdminPhone || assignedDriverPhone);
