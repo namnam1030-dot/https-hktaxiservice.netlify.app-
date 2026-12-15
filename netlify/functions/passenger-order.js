@@ -301,6 +301,8 @@ exports.handler = async function (event) {
       matchedAt: row.matched_at || (isMatched ? row.claimed_at : null) || null,
       shippedAt: row.shipped_at || null,
       shippedBy: row.shipped_by || null,
+      shippedByPhone: row.shipped_by_phone || null,
+      reassignmentLogs: row.reassignment_logs || null,
       assignedByAdmin: Boolean(row.assigned_by_admin),
       claimedByRole: row.assigned_by_admin
         ? 'admin'
