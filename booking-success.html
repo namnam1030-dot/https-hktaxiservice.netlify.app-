@@ -718,6 +718,39 @@ function isShippedOrder(orderObj, topData) {
     return false;
 }
 
+function isExplicitlyShippedByAdmin(orderObj, topData) {
+    const src = (orderObj && typeof orderObj === 'object') ? orderObj : {};
+    const extra = (topData && typeof topData === 'object') ? topData : {};
+
+    const rawStatus = String(
+        src.status || src.order_status || src.currentStatus || src.dispatchStatus ||
+        extra.status || extra.order_status || extra.currentStatus || ''
+    ).trim().toLowerCase();
+
+    if (rawStatus === 'shipped') return true;
+    if (src.isShipped === true || src.shipped === true || extra.isShipped === true || extra.shipped === true) {
+        return true;
+    }
+
+    const shipStatus = String(
+        src.shipStatus || src.ship_status ||
+        src.fulfillmentStatus || src.fulfillment_status ||
+        extra.shipStatus || extra.ship_status || ''
+    ).trim().toLowerCase();
+    if (shipStatus === 'shipped' || shipStatus === 'dispatched_out' || shipStatus === 'sent') {
+        return true;
+    }
+
+    if (
+        src.shippedAt || src.shipped_at || extra.shippedAt || extra.shipped_at ||
+        String(src.shippedBy || src.shipped_by || src.shippedByName || src.shipped_by_name || extra.shippedBy || extra.shippedByName || '').trim()
+    ) {
+        return true;
+    }
+
+    return false;
+}
+
 function isAdminAccountClaim(orderObj, topData) {
     const src = (orderObj && typeof orderObj === 'object') ? orderObj : {};
     const extra = (topData && typeof topData === 'object') ? topData : {};
@@ -1365,7 +1398,7 @@ async function refreshBookingAssignmentFromDispatch(bookingId) {
     }
 
     const pairedState = classifyOrderPairingState(b, {});
-    const isDriverDirectBk = (pairedState === 'matched' && !isShippedOrder(b, {}) && !isAdminAccountClaim(b, {}));
+    const isDriverDirectBk = (pairedState === 'matched' && !isExplicitlyShippedByAdmin(b, {}) && !isAdminAccountClaim(b, {}));
 
     if (isReleased && pairedState === 'pending') {
         isPairedTaxi = false;
@@ -1472,7 +1505,7 @@ async function refreshInstantOrderStatus() {
 
             const pairedState = classifyOrderPairingState(orderObj, data);
             isPairedTaxi = (pairedState === 'matched');
-            isClaimedByDriverAccount = (pairedState === 'matched' && !isShippedOrder(orderObj, data) && !isAdminAccountClaim(orderObj, data));
+            isClaimedByDriverAccount = (pairedState === 'matched' && !isExplicitlyShippedByAdmin(orderObj, data) && !isAdminAccountClaim(orderObj, data));
 
             const nextCancelledBy = orderObj.cancelledBy || orderObj.cancelled_by || orderObj.cancelReason || orderObj.cancel_reason || data.cancelledBy || data.cancelled_by || '';
             if (nextCancelledBy !== undefined && nextCancelledBy !== null) {
@@ -1686,7 +1719,7 @@ async function cancelOrderAction() {
                 if (latest.shippedAt || latest.shipped_at) shippedAtTimestamp = parseTimestampMs(latest.shippedAt || latest.shipped_at);
                 const pairedState = classifyOrderPairingState(latest, data);
                 isPairedTaxi = (pairedState === 'matched');
-                isClaimedByDriverAccount = (pairedState === 'matched' && !isShippedOrder(latest, data) && !isAdminAccountClaim(latest, data));
+                isClaimedByDriverAccount = (pairedState === 'matched' && !isExplicitlyShippedByAdmin(latest, data) && !isAdminAccountClaim(latest, data));
                 currentOrderStatus = normalizeOrderStatus(pairedState === 'pending' ? (latest.status || data.status || 'matching') : pairedState);
                 syncInstantButtonsAndStatus();
             } else if (cancelBtn) {
