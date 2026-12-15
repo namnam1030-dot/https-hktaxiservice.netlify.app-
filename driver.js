@@ -2700,10 +2700,10 @@ function extractFareMode(order) {
     .map(v => String(v))
     .join('\n');
 
-  if (/八五\s*折|85\s*折|\b0\.85\b/i.test(fullText)) return '85折';
-  if (/九\s*折|9\s*折|\b0\.9\b/i.test(fullText)) return '9折';
-  if (/最低消費|最低/i.test(fullText)) return '最低消費';
-  if (/正價/i.test(fullText)) return '正價';
+  if (/八五\s*折|85\s*折|15%\s*discount|\b0\.85\b/i.test(fullText)) return '85折';
+  if (/九\s*折|9\s*折|10%\s*discount|\b0\.9\b/i.test(fullText)) return '9折';
+  if (/最低消費|最低|minimum\s*(?:charge|fare)/i.test(fullText)) return '最低消費';
+  if (/正價|standard\s*metered\s*fare/i.test(fullText)) return '正價';
 
   const fareNum = Number(order.estimatedFare ?? order.estimated_fare);
   if (fareNum > 0 && fareNum <= 100) return '最低消費';
@@ -2858,7 +2858,7 @@ function extractExtraCustomerFields(order) {
   if (rawMessage) {
     const lines = rawMessage.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
     for (const line of lines) {
-      if (/^(?:📍\s*(?:起點|Pickup)|🏁\s*(?:終點|Dropoff)|🛑\s*(?:中途站|Stop)?|中途站\s*\d*\s*[：:]|🚘\s*(?:預約車款|Vehicle)|💰\s*(?:預計車費總額|Estimated Total|收費模式：最低消費|Pricing: Minimum charge)|💎\s*(?:收費模式|Pricing|八五折優惠|九折優惠)|📝\s*(?:備注|備註|Remarks)|👤\s*(?:聯絡人|Contact)|📞\s*(?:電話|Phone))/i.test(line)) {
+      if (/^(?:📍\s*(?:起點|Pickup)|🏁\s*(?:終點|Dropoff)|🛑\s*(?:中途站|Stop)?|中途站\s*\d*\s*[：:]|🚘\s*(?:預約車款|Vehicle)|💰\s*(?:預計車費總額|Estimated Total|收費模式：最低消費|Pricing: Minimum charge)|💎\s*(?:收費模式|Pricing|八五折優惠|九折優惠|15%\s*Discount|10%\s*Discount)|📝\s*(?:備注|備註|Remarks)|👤\s*(?:聯絡人|Contact)|📞\s*(?:電話|Phone))/i.test(line)) {
         continue;
       }
 
