@@ -1086,6 +1086,7 @@ exports.handler = async function (event) {
           pushLog({
             kind,
             by: entry.by || null,
+            phone: entry.phone || null,
             from: entry.from || null,
             to: entry.to || null,
             at,
@@ -1157,6 +1158,7 @@ exports.handler = async function (event) {
       pushLog({
         kind: 'shipped',
         by: shipActor,
+        phone: row.shipped_by_phone || null,
         from: null,
         to: row.claimed_by_name || null,
         at: shippedAtVal,
@@ -3317,6 +3319,7 @@ exports.handler = async function (event) {
           {
             kind: 'shipped',
             by: actorName,
+            phone: actorPhone || null,
             from: null,
             to: currentOrder?.claimed_by_name || null,
             at: nowIso,
@@ -3333,6 +3336,7 @@ exports.handler = async function (event) {
         const fullShippedPatch = {
           ...baseShippedPatch,
           shipped_by: actorName,
+          shipped_by_phone: actorPhone || null,
           reassignment_logs: nextLogs
         };
 
@@ -3548,3 +3552,22 @@ exports.handler = async function (event) {
     };
   }
 };
+``` [file-tag: code-generated-file-f78e8c26-8904-4fb4-98ff-5db8add07ba4]
+
+### 部署核對
+
+<Steps>
+  <Step subtitle="GitHub / Netlify" title="覆蓋部署 dispatch.js">
+    將以上程式碼貼入 `netlify/functions/dispatch.js`（或用下載嘅 `dispatch_updated.js` 改名覆蓋），並確認 Netlify 最新一次部署已完成。
+    *Verification:* Netlify 後台顯示最新部署為 Published，且 Functions Log 冇啟動錯誤[span_1](start_span)[span_1](end_span)。
+  </Step>
+  <Step subtitle="接單系統 + 乘客確認頁" title="核對出貨管理員電話撥號">
+    由管理員 A 接單或派單，再由管理員 B 按「已出貨」，然後喺乘客端確認頁撳「致電本單客服」。
+    *Verification:* 撥號畫面顯示管理員 B 嘅電話號碼[span_2](start_span)[span_2](end_span)。
+  </Step>
+</Steps>
+
+<ElicitationsGroup message="部署測試後如果仲想調整，可以直接揀：">
+  <Elicitation label="出貨管理員冇電話時" query="如果按已出貨嘅管理員戶口未有設定電話，想改做撥打固定熱線，幫我改埋。"/>
+  <Elicitation label="預約單出貨電話都想同步" query="如果係預約單由管理員按已出貨，想確認係咪都會連去按已出貨管理員嘅電話。"/>
+</ElicitationsGroup>
