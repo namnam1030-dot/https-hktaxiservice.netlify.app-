@@ -2189,7 +2189,7 @@ exports.handler = async function (event) {
             body: JSON.stringify({
               success: false,
               remainingAttempts: failState.remainingAttempts,
-              error: '密碼錯誤'
+              error: `密碼錯誤（還剩 ${failState.remainingAttempts} 次機會）`
             })
           };
         }
