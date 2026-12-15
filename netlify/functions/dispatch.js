@@ -2150,25 +2150,26 @@ exports.handler = async function (event) {
           return {
             statusCode: 400,
             headers,
-            body: JSON.stringify({ success: false, error: '請輸入 4 位數字工作人員密碼' })
+            body: JSON.stringify({ success: false, error: '密碼錯誤' })
           };
         }
 
         const profiles = await sbRequest('profiles?is_active=eq.true&limit=300');
         const list = Array.isArray(profiles) ? profiles : [];
-        const matchedStaff = list.find((p) => {
+        const matchedAdmin = list.find((p) => {
           if (!p || p.is_active === false) return false;
-          if (p.role === 'driver' && p.is_approved === false) return false;
+          if (String(p.role || '').toLowerCase() !== 'admin') return false;
           if (loginCodeHint) {
             const hintLower = loginCodeHint.toLowerCase();
-            const codeMatch = String(p.login_code || '').trim().toLowerCase() === hintLower ||
+            const codeMatch =
+              String(p.login_code || '').trim().toLowerCase() === hintLower ||
               String(p.phone || '').trim() === loginCodeHint;
             if (!codeMatch) return false;
           }
           return extractFourDigitPin(p) === inputPin;
         });
 
-        if (!matchedStaff) {
+        if (!matchedAdmin) {
           const failState = await recordRateLimitFailure(rateKey);
           if (failState.locked) {
             return {
@@ -2188,13 +2189,13 @@ exports.handler = async function (event) {
             body: JSON.stringify({
               success: false,
               remainingAttempts: failState.remainingAttempts,
-              error: `工作人員密碼錯誤（還剩 ${failState.remainingAttempts} 次機會）`
+              error: '密碼錯誤'
             })
           };
         }
 
         await clearRateLimit(rateKey);
-        const staffName = matchedStaff.display_name || matchedStaff.login_code || '工作人員';
+        const staffName = matchedAdmin.display_name || matchedAdmin.login_code || '管理員';
 
         return {
           statusCode: 200,
@@ -2203,10 +2204,11 @@ exports.handler = async function (event) {
             success: true,
             verified: true,
             isStaffOrder: true,
+            isAdmin: true,
             staffName,
-            staffId: matchedStaff.id,
-            staffLoginCode: matchedStaff.login_code || '',
-            role: matchedStaff.role || 'driver'
+            staffId: matchedAdmin.id,
+            staffLoginCode: matchedAdmin.login_code || '',
+            role: 'admin'
           })
         };
       }
