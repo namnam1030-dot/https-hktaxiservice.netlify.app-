@@ -2700,7 +2700,7 @@ exports.handler = async function (event) {
         const isDriverAccount = String(driver.role || '').toLowerCase() === 'driver';
         const nextStatus = isDriverAccount ? 'matched' : 'matching';
         const claimLogText = isDriverAccount
-          ? `已接單 · ${actorName}（已成功配對）`
+          ? `已接單 · ${actorName}（司機接單）`
           : `已接單 · ${actorName}（配對中）`;
         const prevLogs = Array.isArray(targetOrder?.reassignment_logs)
           ? targetOrder.reassignment_logs
