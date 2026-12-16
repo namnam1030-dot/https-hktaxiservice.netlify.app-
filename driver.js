@@ -2518,15 +2518,30 @@ function buildOrderHeaderMetaHtml(record, fallbackCode = '') {
 
   let editLineHtml = '';
   if (isAdmin) {
-    const editedBy = String(record?.lastEditedBy || record?.last_edited_by || '').trim();
-    const editedAtRaw = record?.lastEditedAt || record?.last_edited_at || record?.lastEditedAtIso || '';
-    const editedTimeStr = editedAtRaw ? formatAnyTimestamp(editedAtRaw) : '';
-    if (editedBy || editedTimeStr) {
-      const editPrefix = (!editedBy || editedBy === '自助修改')
-        ? '自助修改'
-        : `由 <strong>${escapeDriverHtml(editedBy)}</strong> 修改`;
-      const editText = editedTimeStr ? `${editPrefix} ${escapeDriverHtml(editedTimeStr)}` : editPrefix;
-      editLineHtml = `<div class="order-header-sub"><span class="order-time-meta">${editText}</span></div>`;
+    const rawHistory = Array.isArray(record?.editHistory)
+      ? record.editHistory
+      : (Array.isArray(record?.edit_history) ? record.edit_history : []);
+
+    const historyItems = rawHistory.length > 0
+      ? rawHistory
+      : (() => {
+          const editedBy = String(record?.lastEditedBy || record?.last_edited_by || '').trim();
+          const editedAtRaw = record?.lastEditedAt || record?.last_edited_at || record?.lastEditedAtIso || '';
+          return (editedBy || editedAtRaw) ? [{ by: editedBy, at: editedAtRaw }] : [];
+        })();
+
+    if (historyItems.length > 0) {
+      editLineHtml = historyItems.map(item => {
+        const editedBy = String(item?.by || '').trim();
+        const editedAtRaw = item?.atDisplay || item?.at || '';
+        const editedTimeStr = editedAtRaw ? formatAnyTimestamp(editedAtRaw) : '';
+        if (!editedBy && !editedTimeStr) return '';
+        const editPrefix = (!editedBy || editedBy === '自助修改')
+          ? '自助修改'
+          : `由 <strong>${escapeDriverHtml(editedBy)}</strong> 修改`;
+        const editText = editedTimeStr ? `${editPrefix} ${escapeDriverHtml(editedTimeStr)}` : editPrefix;
+        return `<div class="order-header-sub"><span class="order-time-meta">${editText}</span></div>`;
+      }).filter(Boolean).join('');
     }
   }
 
