@@ -191,7 +191,14 @@ async function patchInstantOrderInSupabase(data, bookingId, discordMessageId, te
   if (discordMessageId) patchBody.discord_message_id = String(discordMessageId);
   if (telegramMessageId) patchBody.telegram_message_id = String(telegramMessageId);
 
-  const res = await fetch(
+  const isStaffEdit = Boolean(data.isStaffOrder || data.isInternalBooking);
+  const fullPatchBody = {
+    ...patchBody,
+    last_edited_by: isStaffEdit ? String(data.staffName || '管理員').trim() : '自助修改',
+    last_edited_at: new Date().toISOString()
+  };
+
+  let res = await fetch(
     `${cleanUrl}/rest/v1/instant_orders?booking_id=eq.${encodeURIComponent(String(bookingId))}`,
     {
       method: 'PATCH',
@@ -201,12 +208,32 @@ async function patchInstantOrderInSupabase(data, bookingId, discordMessageId, te
         'Content-Type': 'application/json',
         Prefer: 'return=representation'
       },
-      body: JSON.stringify(patchBody)
+      body: JSON.stringify(fullPatchBody)
     }
   );
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
-    throw new Error(`Supabase instant_orders 更新失敗 (${res.status}): ${errText}`);
+    if (/column|does not exist|schema cache/i.test(errText)) {
+      res = await fetch(
+        `${cleanUrl}/rest/v1/instant_orders?booking_id=eq.${encodeURIComponent(String(bookingId))}`,
+        {
+          method: 'PATCH',
+          headers: {
+            apikey: SUPABASE_SERVICE_ROLE_KEY,
+            Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+            'Content-Type': 'application/json',
+            Prefer: 'return=representation'
+          },
+          body: JSON.stringify(patchBody)
+        }
+      );
+      if (!res.ok) {
+        const errText2 = await res.text().catch(() => '');
+        throw new Error(`Supabase instant_orders 更新失敗 (${res.status}): ${errText2}`);
+      }
+    } else {
+      throw new Error(`Supabase instant_orders 更新失敗 (${res.status}): ${errText}`);
+    }
   }
 }
 
@@ -1045,11 +1072,16 @@ async function updateGoogleCalendar(existing, data) {
   const calendar = getCalendarClient();
   const resource = buildCalendarEvent(data, existing.bookingId, existing.discordMessageId);
 
+  if (!resource.extendedProperties) resource.extendedProperties = {};
+  if (!resource.extendedProperties.private) resource.extendedProperties.private = {};
   if (existing.telegramMessageId) {
-    if (!resource.extendedProperties) resource.extendedProperties = {};
-    if (!resource.extendedProperties.private) resource.extendedProperties.private = {};
     resource.extendedProperties.private.telegramMessageId = String(existing.telegramMessageId);
   }
+  const isStaffEditCal = Boolean(data.isStaffOrder || data.isInternalBooking);
+  resource.extendedProperties.private.lastEditedBy = isStaffEditCal
+    ? String(data.staffName || '管理員').trim()
+    : '自助修改';
+  resource.extendedProperties.private.lastEditedAt = new Date().toISOString();
 
   const result = await calendar.events.patch({
     calendarId: process.env.GOOGLE_CALENDAR_ID,
