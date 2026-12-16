@@ -1135,6 +1135,8 @@ function buildCalendarEvent(data, bookingId, discordMessageId) {
     isWechatCustomer: data.isWechatCustomer ? 'true' : 'false',
     carDisplayText: data.carType || '',
     feeMode: data.feeMode || '',
+    estimatedFare: String(data.totalFare || ''),
+    tunnelNote: String(data.tunnelNote || '').trim(),
     baseFare: String(data.currentBaseFare || 0),
     tunnelFee: String(data.currentTunnelFee || 0),
     surcharge: String(data.surcharge || 0),
