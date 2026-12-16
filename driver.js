@@ -2592,12 +2592,14 @@ function getOrderRawMessage(order) {
 }
 
 function cleanTunnelLabel(raw) {
-  let s = String(raw || '')
+  const original = String(raw || '').trim();
+  if (/^(?:行經)?隧道費\s*\$?\d*/i.test(original)) return '';
+  let s = original
     .replace(/^(?:行經|經|隧道|行經隧道|途經隧道)[：:\s-]*/i, '')
     .replace(/^[（(]+|[）)]+$/g, '')
     .trim();
   if (!s) return '';
-  if (/^隧道費$|^行經隧道費$|^無$|^沒有$|^冇$|^none$|^nil$|^na$|^n\/a$/i.test(s)) return '';
+  if (/^(?:隧道費|行經隧道費|費\s*\$?\d+|無|沒有|冇|none|nil|na|n\/a)$/i.test(s)) return '';
   return s;
 }
 
@@ -2931,8 +2933,11 @@ function extractExtraCustomerFields(order) {
     paxNum === 1 ||
     /^(?:1(?:\s*(?:人|位|pax))?|一人|一位)$/i.test(String(passengersVal ?? '').trim());
 
-  addItem('📅 日期', dateVal);
-  addItem(flightVal ? '⏰ 降落時間' : '⏰ 時間', timeVal);
+  const isBookingCard = Boolean(order.isBookingOrder || order.orderType === 'booking');
+  if (!isBookingCard) {
+    addItem('📅 日期', dateVal);
+    addItem(flightVal ? '⏰ 降落時間' : '⏰ 時間', timeVal);
+  }
   addItem('✈️ 航班編號', flightVal);
   if (!isDefaultSinglePassenger || hasSpecialCargoOrOption) {
     addItem('👥 人數', passengersVal);
@@ -3138,7 +3143,7 @@ function buildBookingCardHtml(bk) {
   const bookingCode = String(bk.bookingId || bk.id || '');
   const eventId = String(bk.id || '');
   const status = String(bk.dispatchStatus || 'pending').toLowerCase();
-  const cleanPhone = cleanHkPhoneDigits(bk.phone);
+  const cleanPhone = cleanHkPhoneDigits(bk.customerPhone || bk.phone);
   const assignedName = String(bk.assignedDriverName || bk.claimedBy?.name || '').trim();
   const assignedPlate = String(bk.assignedDriverPlate || bk.claimedBy?.plate || '').trim();
   const assignedPhone = String(bk.assignedDriverPhone || bk.claimedBy?.phone || '').trim();

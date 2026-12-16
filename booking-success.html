@@ -615,7 +615,8 @@ const translations = {
         matched_driver_direct_notice: "司機會在短時間內與你聯絡，\n確認上落車地點，請留意電話",
         btn_call_order_cs: "致電本單客服",
         btn_call_driver: "致電司機",
-        status_followed_by: "🚖 狀態：已有同事接手跟進",
+        status_followed_by: "📆 狀態：已有同事接手跟進",
+        booking_followed_notice: "此訂單現由同事 {name} 跟進，\n5-10分鐘內會透過電話或WhatsApp回覆確認，謝謝！",
         default_colleague_name: "跟進同事",
         status_completed_header: "✅ 狀態：已完成",
         status_cancelled_header: "❌ 狀態：已取消",
@@ -662,7 +663,8 @@ const translations = {
         matched_driver_direct_notice: "The driver will contact you shortly,\nto confirm pickup/dropoff details. Please watch for incoming calls",
         btn_call_order_cs: "Call Order Support",
         btn_call_driver: "Call Driver",
-        status_followed_by: "🚖 Status: A colleague has taken over follow-up",
+        status_followed_by: "📆 Status: A colleague has taken over follow-up",
+        booking_followed_notice: "This order is now handled by {name}.\nWe will confirm via phone or WhatsApp within 5-10 minutes. Thank you!",
         default_colleague_name: "Assigned Colleague",
         status_completed_header: "✅ Status: Completed",
         status_cancelled_header: "❌ Status: Cancelled",
@@ -1095,6 +1097,7 @@ function normalizeOrderStatus(rawStatus) {
     const s = String(rawStatus || 'pending').trim().toLowerCase();
     if (s === 'cancelled' || s === 'canceled' || s === 'cancelled_by_customer') return 'cancelled';
     if (s === 'completed' || s === 'done' || s === 'finished') return 'completed';
+    if (s === 'followed') return 'followed';
 
     if (
         s === 'shipped' ||
@@ -1138,7 +1141,7 @@ function getColleagueDisplayName() {
 }
 
 function hasAssignedColleagueInfo(normStatus) {
-    if (normStatus === 'matched') return true;
+    if (normStatus === 'matched' || normStatus === 'followed') return true;
     if (normStatus === 'completed') return isPairedTaxi || Boolean(String(assignedDriverName || '').trim());
     return false;
 }
@@ -1147,6 +1150,7 @@ function getStatusHeaderText(normStatus) {
     const t = translations[currentLang] || translations.zh;
     if (normStatus === 'cancelled') return t.status_cancelled_header;
     if (normStatus === 'completed') return t.status_completed_header;
+    if (normStatus === 'followed') return t.status_followed_by;
     if (normStatus === 'matched') return t.status_matched_header;
     if (normStatus === 'matching') return t.status_matching_header;
     return t.status_pending_header;
@@ -1165,6 +1169,9 @@ function getStatusDetailNotice(normStatus) {
     }
     if (normStatus === 'completed') {
         return t.driver_completed_notice;
+    }
+    if (normStatus === 'followed') {
+        return t.booking_followed_notice.replace('{name}', getColleagueDisplayName());
     }
     if (normStatus === 'matched') {
         return isClaimedByDriverAccount ? t.matched_driver_direct_notice : t.matched_driver_notice;
@@ -1259,10 +1266,11 @@ function syncStatusSections(normStatus) {
     const t = translations[currentLang] || translations.zh;
     const isCompleted = normStatus === 'completed';
     const isMatched = normStatus === 'matched';
+    const isFollowed = normStatus === 'followed';
     const isDriverDirect = isMatched && isClaimedByDriverAccount;
     const showUnassignedCancelCall = false;
     const showDriverActions = hasAssignedColleagueInfo(normStatus) && !isCompleted;
-    const showBookmarkBtn = isCompleted || isMatched;
+    const showBookmarkBtn = isCompleted || isMatched || isFollowed;
 
     const rawContactPhone = isDriverDirect
         ? (assignedDriverPhone || shipperAdminPhone)
@@ -1271,14 +1279,36 @@ function syncStatusSections(normStatus) {
     const contactDigits = cleanDriverPhone.length >= 7 ? cleanDriverPhone : FALLBACK_HOTLINE_HK;
 
     detailBox.classList.remove('hidden');
-    detailBox.classList.toggle('is-accepted', isMatched || isCompleted);
+    detailBox.classList.toggle('is-accepted', isMatched || isCompleted || isFollowed);
     detailBox.classList.toggle('is-cancelled', isCancelled);
 
     if (noticeEl) {
-        const noticeText = getStatusDetailNotice(normStatus);
-        noticeEl.textContent = noticeText;
-        noticeEl.classList.toggle('hidden', !noticeText);
-        noticeEl.classList.toggle('has-gap', showUnassignedCancelCall || showDriverActions || showBookmarkBtn);
+        if (isFollowed) {
+            const safeName = escapeHtml(getColleagueDisplayName());
+            const tmpl = escapeHtml(t.booking_followed_notice).replace('{name}', '<strong>' + safeName + '</strong>');
+            noticeEl.innerHTML = tmpl;
+            noticeEl.classList.remove('hidden');
+            noticeEl.classList.add('has-gap');
+        } else {
+            const noticeText = getStatusDetailNotice(normStatus);
+            noticeEl.textContent = noticeText;
+            noticeEl.classList.toggle('hidden', !noticeText);
+            noticeEl.classList.toggle('has-gap', showUnassignedCancelCall || showDriverActions || showBookmarkBtn);
+        }
+    }
+
+    const btnContainer = document.getElementById('action-buttons-container');
+    const bookingIdRow = document.getElementById('booking-id-row');
+    if (btnContainer) {
+        if (isFollowed && actionsEl && actionsEl.parentNode === detailBox) {
+            btnContainer.classList.remove('mt-4');
+            btnContainer.style.marginBottom = '10px';
+            detailBox.insertBefore(btnContainer, actionsEl);
+        } else if (bookingIdRow && btnContainer.parentNode !== bookingIdRow) {
+            btnContainer.classList.add('mt-4');
+            btnContainer.style.marginBottom = '';
+            bookingIdRow.appendChild(btnContainer);
+        }
     }
 
     if (cancelledCallBox) {
@@ -1294,9 +1324,11 @@ function syncStatusSections(normStatus) {
         callLink.href = 'tel:' + contactDigits;
     }
     if (callLabel) {
-        callLabel.textContent = isMatched
-            ? (isDriverDirect ? t.btn_call_driver : t.btn_call_order_cs)
-            : t.btn_call_short;
+        callLabel.textContent = isFollowed
+            ? t.btn_call_order_cs
+            : (isMatched
+                ? (isDriverDirect ? t.btn_call_driver : t.btn_call_order_cs)
+                : t.btn_call_short);
     }
 
     if (bookmarkBtn) {
@@ -1326,7 +1358,7 @@ function syncInstantButtonsAndStatus() {
     }
     if (statusTextEl) {
         renderStatusTextContent(statusTextEl, norm);
-        statusTextEl.classList.toggle('is-accepted', norm === 'matched' || norm === 'completed');
+        statusTextEl.classList.toggle('is-accepted', norm === 'matched' || norm === 'completed' || norm === 'followed');
         statusTextEl.classList.toggle('is-cancelled', norm === 'cancelled');
     }
 
@@ -1334,7 +1366,7 @@ function syncInstantButtonsAndStatus() {
     const hasBookingId = Boolean(getCurrentBookingId());
     const isMatched = norm === 'matched';
 
-    const showEditBtn = hasBookingId && (norm === 'pending' || norm === 'matching');
+    const showEditBtn = hasBookingId && (norm === 'pending' || norm === 'matching' || norm === 'followed');
 
     if (!hasBookingId || isFinal || isMatched) {
         if (editBtn) editBtn.classList.add('hidden');
@@ -1454,10 +1486,10 @@ async function refreshBookingAssignmentFromDispatch(bookingId) {
         cancelledByReason = String(nextCancelledBy).trim();
     }
 
-    const pairedState = classifyOrderPairingState(b, {});
-    const isDriverDirectBk = (pairedState === 'matched' && !isExplicitlyShippedByAdmin(b, {}) && !isAdminAccountClaim(b, {}));
+    const isShippedBk = ds === 'shipped' || isExplicitlyShippedByAdmin(b, {});
+    const hasAssignedColleague = Boolean(!isReleased && (assignedDriverName || ds === 'assigned' || ds === 'claimed' || ds === 'contacted'));
 
-    if (isReleased && pairedState === 'pending') {
+    if (isReleased) {
         isPairedTaxi = false;
         isClaimedByDriverAccount = false;
         currentOrderStatus = 'pending';
@@ -1466,17 +1498,17 @@ async function refreshBookingAssignmentFromDispatch(bookingId) {
         isClaimedByDriverAccount = false;
         currentOrderStatus = 'cancelled';
     } else if (ds === 'completed' || ds === 'done' || ds === 'finished') {
-        isPairedTaxi = pairedState === 'matched';
+        isPairedTaxi = true;
         isClaimedByDriverAccount = false;
         currentOrderStatus = 'completed';
-    } else if (pairedState === 'matched') {
+    } else if (isShippedBk) {
         isPairedTaxi = true;
-        isClaimedByDriverAccount = isDriverDirectBk;
+        isClaimedByDriverAccount = false;
         currentOrderStatus = 'matched';
-    } else if (pairedState === 'matching') {
+    } else if (hasAssignedColleague) {
         isPairedTaxi = false;
         isClaimedByDriverAccount = false;
-        currentOrderStatus = 'matching';
+        currentOrderStatus = 'followed';
     } else {
         isPairedTaxi = false;
         isClaimedByDriverAccount = false;
