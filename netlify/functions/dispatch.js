@@ -443,6 +443,23 @@ function formatCalendarBookingEvent(ev) {
     lastEditedBy: priv.lastEditedBy || '',
     lastEditedAt: priv.lastEditedAt ? formatTimeHK(priv.lastEditedAt) : null,
     lastEditedAtIso: priv.lastEditedAt || null,
+    editHistory: (() => {
+      let arr = [];
+      if (priv.editHistory) {
+        try {
+          const parsed = JSON.parse(priv.editHistory);
+          if (Array.isArray(parsed)) arr = parsed;
+        } catch {}
+      }
+      if (arr.length === 0 && (priv.lastEditedBy || priv.lastEditedAt)) {
+        arr = [{ by: priv.lastEditedBy || '自助修改', at: priv.lastEditedAt || null }];
+      }
+      return arr.map((item) => ({
+        by: String(item?.by || '自助修改').trim(),
+        at: item?.at || null,
+        atDisplay: item?.at ? formatTimeHK(item.at) : ''
+      }));
+    })(),
     assignedDriverId,
     assignedDriverLoginCode,
     assignedDriverName,
@@ -1822,6 +1839,19 @@ exports.handler = async function (event) {
       lastEditedBy: isAdmin ? (row.last_edited_by || '') : '',
       lastEditedAt: isAdmin && row.last_edited_at ? formatTimeHK(row.last_edited_at) : null,
       lastEditedAtIso: isAdmin ? (row.last_edited_at || null) : null,
+      editHistory: isAdmin
+        ? (() => {
+            let arr = Array.isArray(row.edit_history) ? row.edit_history : [];
+            if (arr.length === 0 && (row.last_edited_by || row.last_edited_at)) {
+              arr = [{ by: row.last_edited_by || '自助修改', at: row.last_edited_at || null }];
+            }
+            return arr.map((item) => ({
+              by: String(item?.by || '自助修改').trim(),
+              at: item?.at || null,
+              atDisplay: item?.at ? formatTimeHK(item.at) : ''
+            }));
+          })()
+        : [],
       claimedBy,
       claimedAt: claimedAtDisplay,
       claimedAtIso: row.claimed_at || null,
