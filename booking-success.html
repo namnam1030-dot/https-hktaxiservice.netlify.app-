@@ -615,8 +615,8 @@ const translations = {
         matched_driver_direct_notice: "司機會在短時間內與你聯絡，\n確認上落車地點，請留意電話",
         btn_call_order_cs: "致電本單客服",
         btn_call_driver: "致電司機",
-        status_followed_by: "📆 狀態：已有同事接手跟進",
-        booking_followed_notice: "此訂單現由同事 {name} 跟進，\n5-10分鐘內會透過電話或WhatsApp回覆確認，謝謝！",
+        status_followed_by: "🚖 狀態：已有同事接手跟進",
+        booking_followed_notice: "稍後我們會透過 <strong class=\"changed-value\">WhatsApp</strong> 或 <strong class=\"changed-value\">電話</strong>\n回覆確認，謝謝！\n閣下可隨時於主頁右下角使用放大鏡功能輸入 <strong class=\"changed-value\">預約編號</strong> 修改訂單，如需協助，請聯絡客服",
         default_colleague_name: "跟進同事",
         status_completed_header: "✅ 狀態：已完成",
         status_cancelled_header: "❌ 狀態：已取消",
@@ -663,8 +663,8 @@ const translations = {
         matched_driver_direct_notice: "The driver will contact you shortly,\nto confirm pickup/dropoff details. Please watch for incoming calls",
         btn_call_order_cs: "Call Order Support",
         btn_call_driver: "Call Driver",
-        status_followed_by: "📆 Status: A colleague has taken over follow-up",
-        booking_followed_notice: "This order is now handled by {name}.\nWe will confirm via phone or WhatsApp within 5-10 minutes. Thank you!",
+        status_followed_by: "🚖 Status: A colleague has taken over follow-up",
+        booking_followed_notice: "We will confirm via <strong class=\"changed-value\">WhatsApp</strong> or <strong class=\"changed-value\">phone</strong> shortly. Thank you!\nYou can edit your order anytime using the magnifying glass at the bottom-right of the home page with your <strong class=\"changed-value\">Booking ID</strong>. For assistance, please contact customer service.",
         default_colleague_name: "Assigned Colleague",
         status_completed_header: "✅ Status: Completed",
         status_cancelled_header: "❌ Status: Cancelled",
@@ -1284,9 +1284,7 @@ function syncStatusSections(normStatus) {
 
     if (noticeEl) {
         if (isFollowed) {
-            const safeName = escapeHtml(getColleagueDisplayName());
-            const tmpl = escapeHtml(t.booking_followed_notice).replace('{name}', '<strong>' + safeName + '</strong>');
-            noticeEl.innerHTML = tmpl;
+            noticeEl.innerHTML = t.booking_followed_notice;
             noticeEl.classList.remove('hidden');
             noticeEl.classList.add('has-gap');
         } else {
