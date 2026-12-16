@@ -557,7 +557,6 @@
     if (hasId && !isUpdated) {
         try {
             sessionStorage.removeItem('taxiChangedFields');
-           
         } catch (e) {}
     }
 })();
@@ -629,7 +628,9 @@ const translations = {
         confirm_cancel_booking: "確定要取消呢張預約訂單嗎？取消後將無法復原。",
         cancel_success_toast: "訂單已成功取消",
         updated_banner: "訂單資料已成功更新！",
-        updated_toast: "訂單資料已成功更新！"
+        updated_toast: "訂單資料已成功更新！",
+        converted_banner: "已成功由即時單改為預約單！",
+        converted_toast: "已成功由即時單改為預約單！"
     },
     en: {
         success_title: "Booking Submitted Successfully!",
@@ -674,7 +675,9 @@ const translations = {
         confirm_cancel_booking: "Are you sure you want to cancel this booking order? This cannot be undone.",
         cancel_success_toast: "Order cancelled",
         updated_banner: "Booking Updated Successfully!",
-        updated_toast: "Booking Updated Successfully!"
+        updated_toast: "Booking Updated Successfully!",
+        converted_banner: "Successfully converted from Instant to Booking Order!",
+        converted_toast: "Successfully converted to Booking Order!"
     }
 };
 
@@ -1487,7 +1490,8 @@ async function refreshInstantOrderStatus() {
     const bookingId = getCurrentBookingId();
     if (!bookingId) return;
 
-    if (!isInstantOrder && isConfirmedBookingOrder) {
+    if (!isInstantOrder) {
+        isConfirmedBookingOrder = true;
         await refreshBookingAssignmentFromDispatch(bookingId);
         return;
     }
@@ -1920,11 +1924,30 @@ function goBackToHome() {
 
 (function () {
     const urlParams = new URLSearchParams(location.search);
-    if (urlParams.get('updated') !== '1') return;
+    const isConverted = urlParams.get('converted') === '1';
+    if (urlParams.get('updated') !== '1' && !isConverted) return;
     const banner = document.getElementById('updated-banner');
-    if (banner) banner.classList.remove('hidden');
+    if (banner) {
+        banner.classList.remove('hidden');
+        if (isConverted) {
+            const bannerSpan = banner.querySelector('span');
+            if (bannerSpan) {
+                bannerSpan.setAttribute('data-i18n', 'converted_banner');
+                bannerSpan.textContent = translations[currentLang].converted_banner;
+            }
+        }
+    }
+    const toastSpan = document.querySelector('#updated-toast span');
+    if (isConverted && toastSpan) {
+        toastSpan.setAttribute('data-i18n', 'converted_toast');
+        toastSpan.textContent = translations[currentLang].converted_toast;
+    }
     const title = document.getElementById('bookingModalTitle');
-    if (title) title.textContent = currentLang === 'en' ? 'Booking Updated!' : '訂單已成功更新！';
+    if (title) {
+        title.textContent = isConverted
+            ? (currentLang === 'en' ? 'Converted to Booking Order!' : '已成功由即時單改為預約單！')
+            : (currentLang === 'en' ? 'Booking Updated!' : '訂單已成功更新！');
+    }
     window.addEventListener('load', function () {
         setTimeout(function () {
             const toast = document.getElementById('updated-toast');

@@ -1301,6 +1301,7 @@ function computeChangedFields(carDisplayText) {
         var oldPaymentStr = String(old.payments || '').trim() || '現金';
 
         var cur = {
+            orderType: orderType || 'instant',
             pickup: routeData.pickup || '', dropoff: stripTunnelSuffix(routeData.dropoff || ''),
             stopovers: Array.isArray(routeData.stopovers) ? routeData.stopovers.join('、') : (routeData.stopovers || ''),
             date: document.getElementById('date') ? document.getElementById('date').value : '',
@@ -1323,6 +1324,7 @@ function computeChangedFields(carDisplayText) {
         old.payments = oldPaymentStr;
 
         var labels = {
+            orderType: '訂單類型',
             pickup: '起點', dropoff: '終點', stopovers: '中途站', date: '日期', time: '時間',
             flightNo: '航班編號', passengers: '人數', luggages: '行李件數', hasPet: '寵物',
             hasWheelchair: '輪椅', remarks: '備注', payments: '付款方式', contactTitle: '稱謂',
@@ -1330,13 +1332,16 @@ function computeChangedFields(carDisplayText) {
             carDisplayText: '預約車款', selectedFareMode: '收費模式',
             totalFare: '預計參考車費'
         };
-        if (orderType === 'instant' || old.orderType === 'instant') {
+        if (orderType === 'instant') {
             delete labels.date;
             delete labels.time;
         }
 
         function fmt(val, key) {
             if (typeof val === 'boolean') return val ? '✅' : '❌';
+            if (key === 'orderType') {
+                return val === 'booking' ? '預約訂單' : '即時訂單';
+            }
             if (key === 'selectedFareMode') {
                 if (val === 'discount') return getDiscountLabel();
                 if (val === 'normal') return '正價';
@@ -2151,9 +2156,14 @@ function submitBookingAfterUpgrade() {
                 isCarChangedByUser = false;
                 clearAllFormData();
 
+                var isConvertedToBooking = Boolean(
+                    convertingFromInstantId ||
+                    (changedFields && changedFields.orderType && changedFields.orderType.old === '即時訂單' && changedFields.orderType.new === '預約訂單')
+                );
                 var queryParts = [];
                 if (newBookingId) queryParts.push('id=' + encodeURIComponent(newBookingId));
-                if (res.updated || convertingFromInstantId) queryParts.push('updated=1');
+                if (res.updated || isConvertedToBooking) queryParts.push('updated=1');
+                if (isConvertedToBooking) queryParts.push('converted=1');
                 if (orderType === 'instant') queryParts.push('instant=1');
                 if (orderType === 'booking' && res.date && res.time) {
                     var bdtVal = res.date + ' ' + res.time;
