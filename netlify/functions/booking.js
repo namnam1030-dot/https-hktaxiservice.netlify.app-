@@ -192,10 +192,40 @@ async function patchInstantOrderInSupabase(data, bookingId, discordMessageId, te
   if (telegramMessageId) patchBody.telegram_message_id = String(telegramMessageId);
 
   const isStaffEdit = Boolean(data.isStaffOrder || data.isInternalBooking);
+  const editorName = isStaffEdit ? String(data.staffName || '管理員').trim() : '自助修改';
+  const editedAtIso = new Date().toISOString();
+
+  let prevHistory = [];
+  try {
+    const prevRes = await fetch(
+      `${cleanUrl}/rest/v1/instant_orders?booking_id=eq.${encodeURIComponent(String(bookingId))}&select=edit_history,last_edited_by,last_edited_at&limit=1`,
+      {
+        headers: {
+          apikey: SUPABASE_SERVICE_ROLE_KEY,
+          Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`
+        }
+      }
+    );
+    if (prevRes.ok) {
+      const prevRows = await prevRes.json().catch(() => []);
+      const prevRow = Array.isArray(prevRows) && prevRows[0] ? prevRows[0] : null;
+      if (prevRow) {
+        if (Array.isArray(prevRow.edit_history) && prevRow.edit_history.length > 0) {
+          prevHistory = prevRow.edit_history;
+        } else if (prevRow.last_edited_by || prevRow.last_edited_at) {
+          prevHistory = [{ by: prevRow.last_edited_by || '自助修改', at: prevRow.last_edited_at || null }];
+        }
+      }
+    }
+  } catch (e) {}
+
+  const nextEditHistory = [...prevHistory, { by: editorName, at: editedAtIso }].slice(-20);
+
   const fullPatchBody = {
     ...patchBody,
-    last_edited_by: isStaffEdit ? String(data.staffName || '管理員').trim() : '自助修改',
-    last_edited_at: new Date().toISOString()
+    last_edited_by: editorName,
+    last_edited_at: editedAtIso,
+    edit_history: nextEditHistory
   };
 
   let res = await fetch(
@@ -940,11 +970,21 @@ async function findExistingBooking(bookingId) {
   if (items.length === 0) return null;
   const ev = items[0];
   const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
+  let editHistory = [];
+  if (priv.editHistory) {
+    try {
+      const parsed = JSON.parse(priv.editHistory);
+      if (Array.isArray(parsed)) editHistory = parsed;
+    } catch {}
+  } else if (priv.lastEditedBy || priv.lastEditedAt) {
+    editHistory = [{ by: priv.lastEditedBy || '自助修改', at: priv.lastEditedAt || null }];
+  }
   return {
     eventId: ev.id,
     bookingId: cleanId,
     discordMessageId: priv.discordMessageId || null,
-    telegramMessageId: priv.telegramMessageId || null
+    telegramMessageId: priv.telegramMessageId || null,
+    editHistory
   };
 }
 
@@ -1078,10 +1118,15 @@ async function updateGoogleCalendar(existing, data) {
     resource.extendedProperties.private.telegramMessageId = String(existing.telegramMessageId);
   }
   const isStaffEditCal = Boolean(data.isStaffOrder || data.isInternalBooking);
-  resource.extendedProperties.private.lastEditedBy = isStaffEditCal
+  const calEditorName = isStaffEditCal
     ? String(data.staffName || '管理員').trim()
     : '自助修改';
-  resource.extendedProperties.private.lastEditedAt = new Date().toISOString();
+  const calEditedAtIso = new Date().toISOString();
+  const prevCalHistory = Array.isArray(existing.editHistory) ? existing.editHistory : [];
+  const nextCalHistory = [...prevCalHistory, { by: calEditorName, at: calEditedAtIso }].slice(-15);
+  resource.extendedProperties.private.lastEditedBy = calEditorName;
+  resource.extendedProperties.private.lastEditedAt = calEditedAtIso;
+  resource.extendedProperties.private.editHistory = JSON.stringify(nextCalHistory);
 
   const result = await calendar.events.patch({
     calendarId: process.env.GOOGLE_CALENDAR_ID,
