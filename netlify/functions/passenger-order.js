@@ -563,12 +563,23 @@ exports.handler = async function (event) {
 
       patchData.customer_message = buildUpdatedCustomerMessage(order, patchData);
 
+      const poEditorName = (body.isStaffOrder && body.staffName)
+        ? String(body.staffName).trim()
+        : '自助修改';
+      const poEditedAtIso = new Date().toISOString();
+      let prevPoHistory = [];
+      if (Array.isArray(order.edit_history) && order.edit_history.length > 0) {
+        prevPoHistory = order.edit_history;
+      } else if (order.last_edited_by || order.last_edited_at) {
+        prevPoHistory = [{ by: order.last_edited_by || '自助修改', at: order.last_edited_at || null }];
+      }
+      const nextPoHistory = [...prevPoHistory, { by: poEditorName, at: poEditedAtIso }].slice(-20);
+
       const fullPatchData = {
         ...patchData,
-        last_edited_by: (body.isStaffOrder && body.staffName)
-          ? String(body.staffName).trim()
-          : '自助修改',
-        last_edited_at: new Date().toISOString()
+        last_edited_by: poEditorName,
+        last_edited_at: poEditedAtIso,
+        edit_history: nextPoHistory
       };
 
       const updated = await patchOrderSafe(
