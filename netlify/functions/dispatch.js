@@ -390,10 +390,19 @@ function formatCalendarBookingEvent(ev) {
     : String(priv.assignedAt || (assignedDriverName ? (priv.updatedAt || ev.updated || createdAtIso || '') : '')).trim();
 
   const fareMode = String(priv.feeMode || priv.fareMode || priv.selectedFareMode || '').trim();
+  const descFareMatch = desc.match(/預計(?:參考)?車費(?:總額)?[：:\s]*HK\$\s*(\d+)/i);
   const estimatedFare =
-    Number(priv.baseFare || 0) + Number(priv.tunnelFee || 0) + Number(priv.surcharge || 0) ||
-    priv.estimatedFare ||
+    (priv.estimatedFare && Number(priv.estimatedFare) > 0 ? Number(priv.estimatedFare) : null) ||
+    (priv.totalFare && Number(priv.totalFare) > 0 ? Number(priv.totalFare) : null) ||
+    (descFareMatch && Number(descFareMatch[1]) > 0 ? Number(descFareMatch[1]) : null) ||
+    (Number(priv.baseFare || 0) + Number(priv.tunnelFee || 0) + Number(priv.surcharge || 0)) ||
     '';
+  const descTunnelMatch = desc.match(/→[^
+]*?[（(]([^（）()]+)[）)]/);
+  const resolvedTunnelNote =
+    (priv.tunnelNote && priv.tunnelNote !== '無' ? priv.tunnelNote : '') ||
+    (descTunnelMatch && descTunnelMatch[1] ? descTunnelMatch[1].trim() : '') ||
+    '無';
 
   let stopovers = priv.stopovers || [];
   if (typeof stopovers === 'string') {
@@ -432,11 +441,12 @@ function formatCalendarBookingEvent(ev) {
     selectedFareMode: fareMode,
     customerMessage: priv.customerMessage || priv.summaryText || '',
     estimatedFare,
-    tunnelNote: priv.tunnelNote || (Number(priv.tunnelFee || 0) > 0 ? `隧道費 $${Number(priv.tunnelFee)}` : '無'),
+    tunnelNote: resolvedTunnelNote,
     passengers: priv.passengers || '-',
     luggages: priv.luggages || '-',
     remarks: priv.remarks || '',
     customerName: priv.customerName || priv.contactName || '客人',
+    phone: priv.phone || priv.customerPhone || '',
     customerPhone: priv.phone || priv.customerPhone || '',
     isStaffOrder: priv.isStaffOrder === 'true',
     staffName: priv.staffName || '',
