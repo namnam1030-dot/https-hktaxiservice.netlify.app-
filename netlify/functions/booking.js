@@ -689,6 +689,15 @@ exports.handler = async (event) => {
       const instantBookingId = incomingBookingId || generateBookingId();
       console.log('即時訂單，跳過 Calendar。bookingId:', instantBookingId);
 
+      const isStaffEdit = Boolean(bookingData.isStaffOrder || bookingData.isInternalBooking);
+      if (isEdit && !isStaffEdit) {
+        const lockCheck = await checkInstantOrderEditableForCustomer(instantBookingId);
+        if (!lockCheck.allowed) {
+          console.log('[EditLock] 已攔截自助修改，bookingId:', instantBookingId, lockCheck.error);
+          return err(409, lockCheck.error);
+        }
+      }
+
       let discordMsgId = null;
       let tgResult = null;
 
@@ -986,6 +995,58 @@ async function findExistingBooking(bookingId) {
     telegramMessageId: priv.telegramMessageId || null,
     editHistory
   };
+}
+
+async function checkInstantOrderEditableForCustomer(bookingId) {
+  if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY || !bookingId) {
+    return { allowed: true };
+  }
+  const cleanId = String(bookingId).trim().replace(/^#/, '');
+  const cleanUrl = SUPABASE_URL.replace(/\/+$/, '');
+  try {
+    const res = await fetch(
+      `${cleanUrl}/rest/v1/instant_orders?booking_id=eq.${encodeURIComponent(cleanId)}&select=status,shipped_at,matched_at&limit=1`,
+      {
+        headers: {
+          apikey: SUPABASE_SERVICE_ROLE_KEY,
+          Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`
+        }
+      }
+    );
+    if (!res.ok) return { allowed: true };
+    const rows = await res.json().catch(() => []);
+    const row = Array.isArray(rows) && rows[0] ? rows[0] : null;
+    if (!row) return { allowed: true };
+
+    const st = String(row.status || '').trim().toLowerCase();
+    const isCompleted = st === 'completed' || st === 'done' || st === 'finished';
+    const isCancelled = st === 'cancelled' || st === 'canceled' || st === 'cancelled_by_customer';
+    const isShipped = st === 'shipped' || Boolean(row.shipped_at);
+    const isDriverMatchedOrAssigned =
+      st === 'matched' ||
+      st === 'claimed' ||
+      st === 'assigned' ||
+      st === 'accepted' ||
+      st === 'driver_matched' ||
+      st === 'paired' ||
+      Boolean(row.matched_at);
+
+    if (isCancelled) {
+      return { allowed: false, error: '此訂單已取消，未能修改。' };
+    }
+    if (isCompleted) {
+      return { allowed: false, error: '此訂單已完成，未能修改。' };
+    }
+    if (isShipped || isDriverMatchedOrAssigned) {
+      return { allowed: false, error: '司機已接單或訂單已出貨，如需修改請直接聯絡司機或客服。' };
+    }
+
+    // open / pending / matching（未出貨、未派司機）容許自助修改
+    return { allowed: true };
+  } catch (e) {
+    console.warn('[EditLockCheck] 檢查訂單狀態出錯：', e.message || e);
+    return { allowed: true };
+  }
 }
 
 async function getInstantOrderMessageIds(bookingId) {
