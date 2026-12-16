@@ -1182,6 +1182,18 @@ function saveFormSnapshot(carDisplayText) {
             carChangedByUser: !!isCarChangedByUser
         };
         localStorage.setItem('taxiEditPrefillData', JSON.stringify(snapshot));
+        var existingBd = loadBookingDataFromLocalStorage() || {};
+        localStorage.setItem('taxiBookingData', JSON.stringify(Object.assign({}, existingBd, {
+            selectedCarName: selectedCarName || existingBd.selectedCarName || '',
+            selectedCarNameEn: selectedCarNameEn || selectedCarName || existingBd.selectedCarNameEn || '',
+            selectedSurcharge: selectedSurcharge || 0,
+            selectedMinFare: selectedMinFare || 0,
+            selectedFeeMode: selectedFeeMode || existingBd.selectedFeeMode || '',
+            selectedFeeModeEn: selectedFeeModeEn || existingBd.selectedFeeModeEn || '',
+            selectedFareMode: selectedFareMode || existingBd.selectedFareMode || '',
+            currentBaseFare: currentBaseFare || existingBd.currentBaseFare || 0,
+            currentTunnelFee: currentTunnelFee || 0
+        })));
     } catch(e) { console.error('[Snapshot] 保存失敗：', e); }
 }
 
@@ -1218,13 +1230,7 @@ function restoreFormSnapshot() {
 
         var pickingFromFleetNow = false;
         try { pickingFromFleetNow = sessionStorage.getItem('taxiPickingCarFromBooking') === '1'; } catch(e) {}
-        var hasNewCarFromFleet = !!(
-            latestBooking && latestBooking.selectedCarName && (
-                pickingFromFleetNow ||
-                latestBooking.selectedCarName !== s.selectedCarName ||
-                (latestBooking.selectedFareMode && latestBooking.selectedFareMode !== s.selectedFareMode)
-            )
-        );
+        var hasNewCarFromFleet = !!(pickingFromFleetNow && latestBooking && latestBooking.selectedCarName);
         if (hasNewCarFromFleet || s.carChangedByUser) {
             isCarChangedByUser = true;
             if (latestBooking.selectedCarName) {
@@ -2224,7 +2230,32 @@ function submitBookingAfterUpgrade() {
             submitBtn.disabled = false;
             submitBtn.innerHTML = '<i class="fa-solid fa-calendar-check text-lg"></i> ' + translations[currentLang].btn_confirm_booking;
         }
-        showAppAlert((error && error.message) ? error.message : (currentLang === 'en' ? 'Booking failed. Please try again.' : '預約送出失敗，請重試。'));
+        var errMsg = (error && error.message) ? error.message : (currentLang === 'en' ? 'Booking failed. Please try again.' : '預約送出失敗，請重試。');
+        var isLockedConflict = (error && error.status === 409) || /司機已接單|已出貨|已完成|已取消/.test(errMsg);
+        if (isLockedConflict && (editingBookingId || editingInstantOrderId)) {
+            showAppAlert(errMsg, function() {
+                var targetId = editingBookingId || editingInstantOrderId || '';
+                var lastSuccessUrl = '';
+                try {
+                    lastSuccessUrl = sessionStorage.getItem('taxiLastSuccessUrl') || '';
+                    sessionStorage.removeItem('taxiEditingBookingId');
+                    sessionStorage.removeItem('taxiEditingInstantOrderId');
+                    sessionStorage.removeItem('taxiEditingInstantPhone');
+                    sessionStorage.removeItem('taxiEditingInstantPayload');
+                    sessionStorage.removeItem('taxiOriginalOrderData');
+                    sessionStorage.removeItem('taxiPickingCarFromBooking');
+                } catch(e) {}
+                clearAllFormData();
+                if (lastSuccessUrl) {
+                    window.location.replace(lastSuccessUrl);
+                } else {
+                    var fallbackUrl = 'booking-success.html' + (targetId ? ('?id=' + encodeURIComponent(targetId) + (orderType === 'instant' ? '&instant=1' : '')) : '');
+                    window.location.replace(fallbackUrl);
+                }
+            });
+            return;
+        }
+        showAppAlert(errMsg);
     });
 }
 
