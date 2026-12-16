@@ -563,12 +563,18 @@ exports.handler = async function (event) {
 
       patchData.customer_message = buildUpdatedCustomerMessage(order, patchData);
 
-      const updated = await sbRequest(
+      const fullPatchData = {
+        ...patchData,
+        last_edited_by: (body.isStaffOrder && body.staffName)
+          ? String(body.staffName).trim()
+          : '自助修改',
+        last_edited_at: new Date().toISOString()
+      };
+
+      const updated = await patchOrderSafe(
         `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&status=eq.open`,
-        {
-          method: 'PATCH',
-          body: JSON.stringify(patchData)
-        }
+        fullPatchData,
+        patchData
       );
 
       if (!Array.isArray(updated) || updated.length === 0) {
