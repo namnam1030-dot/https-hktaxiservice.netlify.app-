@@ -2516,9 +2516,25 @@ function buildOrderHeaderMetaHtml(record, fallbackCode = '') {
     subParts.push(`落單 ${escapeDriverHtml(placedTimeStr)}`);
   }
 
-  const subHtml = subParts.length > 0
+  let editLineHtml = '';
+  if (isAdmin) {
+    const editedBy = String(record?.lastEditedBy || record?.last_edited_by || '').trim();
+    const editedAtRaw = record?.lastEditedAt || record?.last_edited_at || record?.lastEditedAtIso || '';
+    const editedTimeStr = editedAtRaw ? formatAnyTimestamp(editedAtRaw) : '';
+    if (editedBy || editedTimeStr) {
+      const editPrefix = (!editedBy || editedBy === '自助修改')
+        ? '自助修改'
+        : `由 <strong>${escapeDriverHtml(editedBy)}</strong> 修改`;
+      const editText = editedTimeStr ? `${editPrefix} ${escapeDriverHtml(editedTimeStr)}` : editPrefix;
+      editLineHtml = `<div class="order-header-sub"><span class="order-time-meta">${editText}</span></div>`;
+    }
+  }
+
+  const placedLineHtml = subParts.length > 0
     ? `<div class="order-header-sub"><span class="order-time-meta">${subParts.join(' ')}</span></div>`
     : '';
+
+  const subHtml = placedLineHtml + editLineHtml;
 
   return { idHtml, subHtml };
 }
