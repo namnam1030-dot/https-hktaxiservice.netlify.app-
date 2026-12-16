@@ -397,8 +397,7 @@ function formatCalendarBookingEvent(ev) {
     (descFareMatch && Number(descFareMatch[1]) > 0 ? Number(descFareMatch[1]) : null) ||
     (Number(priv.baseFare || 0) + Number(priv.tunnelFee || 0) + Number(priv.surcharge || 0)) ||
     '';
-  const descTunnelMatch = desc.match(/→[^
-]*?[（(]([^（）()]+)[）)]/);
+  const descTunnelMatch = desc.match(/→[^\n]*?[（(]([^（）()]+)[）)]/);
   const resolvedTunnelNote =
     (priv.tunnelNote && priv.tunnelNote !== '無' ? priv.tunnelNote : '') ||
     (descTunnelMatch && descTunnelMatch[1] ? descTunnelMatch[1].trim() : '') ||
