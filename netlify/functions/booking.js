@@ -1257,6 +1257,8 @@ function buildDiscordMessage(data, bookingId, isUpdate, changedFields, platform 
     const diffText = buildChangedFieldsText(changedFields, isInstantOrder);
     if (diffText) {
       header += '\n**修改內容：**\n' + diffText + '\n\n';
+    } else if (data.convertedFromInstantId) {
+      header += '\n**修改內容：**\n```diff\n- 訂單類型：即時訂單\n+ 訂單類型：預約訂單\n```\n\n';
     } else {
       header += '\n_（未能偵測具體修改欄位）_\n\n';
     }
