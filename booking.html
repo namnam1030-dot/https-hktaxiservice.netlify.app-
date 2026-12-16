@@ -1189,6 +1189,9 @@ function restoreFormSnapshot() {
     try {
         var raw = localStorage.getItem('taxiEditPrefillData');
         if (!raw) return false;
+        if (!sessionStorage.getItem('taxiOriginalOrderData')) {
+            sessionStorage.setItem('taxiOriginalOrderData', raw);
+        }
         var s = JSON.parse(raw);
         var latestBooking = loadBookingDataFromLocalStorage() || {};
 
@@ -1213,7 +1216,15 @@ function restoreFormSnapshot() {
             }
         }
 
-        var hasNewCarFromFleet = !!(latestBooking && latestBooking.selectedCarName && latestBooking.selectedCarName !== s.selectedCarName);
+        var pickingFromFleetNow = false;
+        try { pickingFromFleetNow = sessionStorage.getItem('taxiPickingCarFromBooking') === '1'; } catch(e) {}
+        var hasNewCarFromFleet = !!(
+            latestBooking && latestBooking.selectedCarName && (
+                pickingFromFleetNow ||
+                latestBooking.selectedCarName !== s.selectedCarName ||
+                (latestBooking.selectedFareMode && latestBooking.selectedFareMode !== s.selectedFareMode)
+            )
+        );
         if (hasNewCarFromFleet || s.carChangedByUser) {
             isCarChangedByUser = true;
             if (latestBooking.selectedCarName) {
@@ -1926,7 +1937,8 @@ function submitBookingAfterUpgrade() {
         if (data.luggages && data.luggages !== '0 件') msgLines.push('🧳 Luggages: ' + data.luggages);
         if (data.hasPet) msgLines.push('🐶 Pet: ✅');
         if (data.hasWheelchair) msgLines.push('♿ Wheelchair: ✅');
-        if (data.surname) msgLines.push('👤 Contact: ' + data.surname + ' ' + data.title);
+        var contactDisplayEn = [data.surname, data.title].filter(Boolean).join(' ').trim();
+        if (contactDisplayEn) msgLines.push('👤 Contact: ' + contactDisplayEn);
         msgLines.push('📞 Phone: ' + data.phone);
         msgLines.push('🚘 Vehicle: ' + carDisplayText);
         if (data.paymentStr) msgLines.push('💳 Payment: ' + data.paymentStr);
@@ -1940,7 +1952,8 @@ function submitBookingAfterUpgrade() {
         if (data.luggages && data.luggages !== '0 件') msgLines.push('🧳 行李件數：' + data.luggages);
         if (data.hasPet) msgLines.push('🐶 寵物：✅');
         if (data.hasWheelchair) msgLines.push('♿️ 輪椅放置尾箱：✅');
-        if (data.surname) msgLines.push('👤 聯絡人：' + data.surname + ' ' + data.title);
+        var contactDisplayZh = [data.surname, data.title].filter(Boolean).join(' ').trim();
+        if (contactDisplayZh) msgLines.push('👤 聯絡人：' + contactDisplayZh);
         msgLines.push('📞 電話：' + data.phone);
         msgLines.push('🚘 預約車款：' + carDisplayText);
         if (data.paymentStr) msgLines.push('💳 付款方式：' + data.paymentStr);
@@ -1991,7 +2004,8 @@ function submitBookingAfterUpgrade() {
     }
 
     var p = normalizePhone(data.phone);
-    if (data.surname) discordMsgLines.push('👤 ' + data.surname + data.title + ' | 📞 **[' + p.display + '](tel:' + p.tel + ')** | [WhatsApp](<https://wa.me/' + p.wa + '>)');
+    var contactDisplayDc = (String(data.surname || '') + String(data.title || '')).trim();
+    if (contactDisplayDc) discordMsgLines.push('👤 ' + contactDisplayDc + ' | 📞 **[' + p.display + '](tel:' + p.tel + ')** | [WhatsApp](<https://wa.me/' + p.wa + '>)');
     else discordMsgLines.push('📞 **[' + p.display + '](tel:' + p.tel + ')** | [WhatsApp](<https://wa.me/' + p.wa + '>)');
     discordMsgLines.push('🚘 ' + carDisplayText);
     if (data.paymentStr) discordMsgLines.push('💳 ' + data.paymentStr);
@@ -2917,7 +2931,7 @@ window.addEventListener('DOMContentLoaded', function() {
         try {
             var snapRaw = localStorage.getItem('taxiEditPrefillData');
             var snapObj = snapRaw ? JSON.parse(snapRaw) : null;
-            if (bookingData && bookingData.selectedCarName && (!snapObj || bookingData.selectedCarName !== snapObj.selectedCarName)) {
+            if (bookingData && bookingData.selectedCarName && (!snapObj || bookingData.selectedCarName !== snapObj.selectedCarName || (bookingData.selectedFareMode && bookingData.selectedFareMode !== snapObj.selectedFareMode))) {
                 isCarChangedByUser = true;
                 selectedCarName = bookingData.selectedCarName;
                 selectedCarNameEn = bookingData.selectedCarNameEn || bookingData.selectedCarName;
