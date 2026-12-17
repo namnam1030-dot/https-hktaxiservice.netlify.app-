@@ -1395,6 +1395,7 @@ function syncAvailableDriversFromData(data) {
     const cleanedBackendDrivers = dedupeDrivers(combinedBackend);
     availableDrivers = cleanedBackendDrivers;
     saveLocalDriversToStorage(cleanedBackendDrivers);
+    renderCurrentUserGreeting();
   } else {
     availableDrivers = dedupeDrivers(readLocalDriversFromStorage());
   }
@@ -2648,6 +2649,33 @@ function logout() {
   document.getElementById('header-role-badge').classList.add('hidden');
 }
 
+function getCurrentUserCarText() {
+  const direct = String(currentUser?.car || currentUser?.carType || currentUser?.car_type || '').trim();
+  if (direct) return direct;
+  const myId = String(currentUser?.id || '').trim().toLowerCase();
+  const myCode = String(currentUser?.loginCode || '').trim().toLowerCase();
+  const matched = (Array.isArray(availableDrivers) ? availableDrivers : []).find(d =>
+    (myId && String(d.id || '').trim().toLowerCase() === myId) ||
+    (myCode && String(d.loginCode || '').trim().toLowerCase() === myCode)
+  );
+  return matched ? String(matched.carType || '').trim() : '';
+}
+
+function renderCurrentUserGreeting() {
+  if (!currentUser) return;
+  const nameEl = document.getElementById('current-user-name');
+  const plateEl = document.getElementById('current-user-plate');
+  if (nameEl) nameEl.innerText = currentUser.name || '-';
+  if (plateEl) {
+    const plate = String(currentUser.plate || '').trim();
+    const car = getCurrentUserCarText();
+    const parts = [];
+    if (plate) parts.push(`(${plate})`);
+    if (car) parts.push(car);
+    plateEl.innerText = parts.join(' ');
+  }
+}
+
 function enterDashboard() {
   if (!currentUser) return;
   document.getElementById('login-section').classList.add('hidden');
@@ -2670,8 +2698,7 @@ function enterDashboard() {
   }
   syncDriverAdminButtonVisibility();
 
-  document.getElementById('current-user-name').innerText = currentUser.name;
-  document.getElementById('current-user-plate').innerText = currentUser.plate ? `(${currentUser.plate})` : '';
+  renderCurrentUserGreeting();
 
   if (!initialTabApplied) {
     initialTabApplied = true;
