@@ -333,32 +333,28 @@ function mergeBookingWithLocalMeta(bk) {
 }
 
 function buildBookingSnapshotPayload(bk) {
-  return {
+  const payload = {
     date: String(bk?.date || '').trim(),
     time: normalize24HourTimeStr(String(bk?.time || '').trim()),
     pickup: String(bk?.pickup || '').trim(),
-    stopovers: String(bk?.stopovers || '').trim(),
+    stopovers: Array.isArray(bk?.stopovers) ? bk.stopovers.join('、') : String(bk?.stopovers || '').trim(),
     dropoff: String(bk?.dropoff || '').trim(),
+    tunnelNote: String(bk?.tunnelNote || '').trim(),
+    flightNo: String(bk?.flightNo || '').trim(),
+    passengers: String(bk?.passengers || '').trim(),
+    luggages: String(bk?.luggages || '').trim(),
+    hasPet: bk?.hasPet === true || String(bk?.hasPet) === 'true' ? '有' : '無',
+    hasWheelchair: bk?.hasWheelchair === true || String(bk?.hasWheelchair) === 'true' ? '有' : '無',
+    payments: String(bk?.payments || bk?.paymentMethod || '').trim(),
+    customerName: String(bk?.customerName || '').trim(),
+    phone: cleanHkPhoneDigits(bk?.customerPhone || bk?.phone || ''),
     carType: String(bk?.carType || '').trim(),
     fareMode: String(bk?.fareMode || '').trim(),
     estimatedFare: String(bk?.estimatedFare ?? '').trim(),
-    phone: cleanHkPhoneDigits(bk?.phone || ''),
     remarks: String(bk?.remarks || '').trim(),
-    summary: String(bk?.summary || '').trim(),
-    signature: JSON.stringify({
-      date: String(bk?.date || '').trim(),
-      time: normalize24HourTimeStr(String(bk?.time || '').trim()),
-      pickup: String(bk?.pickup || '').trim(),
-      stopovers: String(bk?.stopovers || '').trim(),
-      dropoff: String(bk?.dropoff || '').trim(),
-      carType: String(bk?.carType || '').trim(),
-      fareMode: String(bk?.fareMode || '').trim(),
-      estimatedFare: String(bk?.estimatedFare ?? '').trim(),
-      phone: cleanHkPhoneDigits(bk?.phone || ''),
-      remarks: String(bk?.remarks || '').trim(),
-      summary: String(bk?.summary || '').trim()
-    })
+    isWechatCustomer: bk?.isWechatCustomer === true || String(bk?.isWechatCustomer) === 'true' ? '是' : '否'
   };
+  return Object.assign({}, payload, { signature: JSON.stringify(payload) });
 }
 
 function diffBookingSnapshots(oldSnap, newSnap) {
@@ -368,12 +364,20 @@ function diffBookingSnapshots(oldSnap, newSnap) {
     ['pickup', '起點'],
     ['stopovers', '中途站'],
     ['dropoff', '終點'],
+    ['tunnelNote', '行經隧道'],
+    ['flightNo', '航班編號'],
+    ['passengers', '人數'],
+    ['luggages', '行李件數'],
+    ['hasPet', '寵物'],
+    ['hasWheelchair', '輪椅放置尾箱'],
+    ['payments', '付款方式'],
+    ['customerName', '聯絡人'],
+    ['phone', '聯絡電話'],
     ['carType', '車型'],
     ['fareMode', '收費模式'],
     ['estimatedFare', '預計車費'],
-    ['phone', '聯絡電話'],
     ['remarks', '備註'],
-    ['summary', '行程摘要']
+    ['isWechatCustomer', '微信客戶']
   ];
   const changes = [];
   for (const [key, label] of fields) {
