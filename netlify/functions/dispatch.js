@@ -229,6 +229,77 @@ function isBookingCompletedOrContacted(bk) {
   return st === 'completed' || st === 'contacted' || Boolean(bk.contacted);
 }
 
+function isBookingCancelled(bk) {
+  if (!bk) return false;
+  const st = String(bk.dispatchStatus || bk.status || '').trim().toLowerCase();
+  return st === 'cancelled' || st === 'canceled' || st === 'cancelled_by_customer';
+}
+
+function mapCancelledBookingToOrderItem(bk) {
+  const cancelAtIso = bk.cancelledAtIso || bk.assignedAtIso || bk.startIso || bk.createdAtIso || null;
+  const cancelActor = String(bk.cancelledBy || '客人自行取消').trim();
+  return {
+    id: bk.id,
+    bookingId: bk.bookingId,
+    isBookingOrder: true,
+    orderType: 'booking',
+    date: bk.date || '',
+    time: bk.time || '',
+    startDisplay: bk.startDisplay || '',
+    startIso: bk.startIso || null,
+    status: 'cancelled',
+    statusBucket: 'cancelled',
+    matchStatus: 'unmatched',
+    isMatched: false,
+    passengerStatusText: '狀態：已取消',
+    matchedAt: null,
+    matchedAtIso: null,
+    eventAtIso: cancelAtIso,
+    createdAt: bk.createdAt || '剛剛',
+    createdAtIso: bk.createdAtIso || null,
+    pickup: bk.pickup || '',
+    dropoff: bk.dropoff || '',
+    stopovers: bk.stopovers || [],
+    carType: bk.carType || '',
+    fareMode: bk.fareMode || '',
+    discountMode: bk.discountMode || bk.fareMode || '',
+    selectedFareMode: bk.selectedFareMode || bk.fareMode || '',
+    customerMessage: bk.customerMessage || '',
+    estimatedFare: bk.estimatedFare ?? '',
+    tunnelNote: bk.tunnelNote || '無',
+    passengers: bk.passengers || '-',
+    luggages: bk.luggages || '-',
+    hasPet: Boolean(bk.hasPet),
+    hasWheelchair: Boolean(bk.hasWheelchair),
+    payments: bk.payments || '',
+    paymentMethod: bk.payments || '',
+    flightNo: bk.flightNo || '',
+    isWechatCustomer: Boolean(bk.isWechatCustomer),
+    remarks: bk.remarks || '',
+    customerName: bk.customerName || '客人',
+    customerPhone: bk.customerPhone || '',
+    isStaffOrder: Boolean(bk.isStaffOrder),
+    staffName: bk.staffName || '',
+    claimedBy: bk.claimedBy || null,
+    claimedAt: bk.claimedAt || null,
+    claimedAtIso: bk.claimedAtIso || null,
+    assignedByAdmin: Boolean(bk.assignedByAdmin),
+    reassignedBy: null,
+    reassignedFrom: null,
+    reassignedTo: null,
+    reassignedAt: null,
+    reassignmentNote: null,
+    reassignmentLogs: [],
+    completedAt: null,
+    completedAtIso: null,
+    completedBy: null,
+    cancelledAt: bk.cancelledAt || (cancelAtIso ? formatTimeHK(cancelAtIso) : '已取消'),
+    cancelledAtIso: cancelAtIso,
+    cancelledBy: cancelActor,
+    cancelledByCustomer: /客人自行取消|customer|passenger/i.test(cancelActor)
+  };
+}
+
 function mapCompletedBookingToOrderItem(bk) {
   const doneAtIso = bk.contactedAtIso || bk.assignedAtIso || bk.startIso || bk.createdAtIso || null;
   return {
@@ -443,10 +514,21 @@ function formatCalendarBookingEvent(ev) {
     tunnelNote: resolvedTunnelNote,
     passengers: priv.passengers || '-',
     luggages: priv.luggages || '-',
+    hasPet: priv.hasPet === 'true',
+    hasWheelchair: priv.hasWheelchair === 'true',
+    payments: priv.payments || '',
+    paymentMethod: priv.payments || '',
+    flightNo: priv.flightNo || '',
+    isWechatCustomer: priv.isWechatCustomer === 'true',
+    contactSurname: priv.contactSurname || '',
+    contactTitle: priv.contactTitle || '',
     remarks: priv.remarks || '',
-    customerName: priv.customerName || priv.contactName || '客人',
+    customerName: [priv.contactSurname, priv.contactTitle].filter(Boolean).join(' ').trim() || priv.customerName || priv.contactName || '客人',
     phone: priv.phone || priv.customerPhone || '',
     customerPhone: priv.phone || priv.customerPhone || '',
+    cancelledAt: priv.cancelledAt ? formatTimeHK(priv.cancelledAt) : null,
+    cancelledAtIso: priv.cancelledAt || null,
+    cancelledBy: priv.cancelledBy || '',
     isStaffOrder: priv.isStaffOrder === 'true',
     staffName: priv.staffName || '',
     lastEditedBy: priv.lastEditedBy || '',
@@ -498,7 +580,7 @@ async function autoCompleteExpiredCalendarBookings(items, nowMs = Date.now()) {
   for (const ev of list) {
     const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
     const currentStatus = String(priv.dispatchStatus || '').trim().toLowerCase();
-    const alreadyDone = currentStatus === 'contacted' || currentStatus === 'completed';
+    const alreadyDone = currentStatus === 'contacted' || currentStatus === 'completed' || currentStatus === 'cancelled' || currentStatus === 'canceled';
     const startMs = parseBookingStartMs(ev, priv);
 
     if (!alreadyDone && startMs !== null && startMs < nowMs) {
@@ -725,7 +807,9 @@ async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {} })
         ...(patch.contactedByName !== undefined ? { contactedByName: String(patch.contactedByName) } : {}),
         ...(patch.claimedByAdmin !== undefined ? { claimedByAdmin: String(patch.claimedByAdmin) } : {}),
         ...(patch.followedByName !== undefined ? { followedByName: String(patch.followedByName) } : {}),
-        ...(patch.followedAt !== undefined ? { followedAt: String(patch.followedAt) } : {})
+        ...(patch.followedAt !== undefined ? { followedAt: String(patch.followedAt) } : {}),
+        ...(patch.cancelledAt !== undefined ? { cancelledAt: String(patch.cancelledAt) } : {}),
+        ...(patch.cancelledBy !== undefined ? { cancelledBy: String(patch.cancelledBy) } : {})
       };
 
   let nextDescription = targetEvent.description || '';
@@ -1002,6 +1086,98 @@ exports.handler = async function (event) {
         });
       }
       throw err;
+    }
+  }
+
+  async function archiveCancelledBookingToSupabase(bk, cancelledBy, cancelledAtIso) {
+    if (!bk || !bk.bookingId) return;
+    const cleanId = String(bk.bookingId).trim().replace(/^#/, '');
+    if (!cleanId) return;
+    const nowIso = cancelledAtIso || new Date().toISOString();
+    const actor = String(cancelledBy || '客人自行取消').trim();
+
+    try {
+      const existing = await sbRequest(
+        `instant_orders?booking_id=eq.${encodeURIComponent(cleanId)}&select=id,booking_id&limit=1`
+      ).catch(() => []);
+
+      if (Array.isArray(existing) && existing.length > 0) {
+        await patchOrderSafe(
+          `booking_id=eq.${encodeURIComponent(cleanId)}`,
+          {
+            status: 'cancelled',
+            cancelled_by: actor,
+            cancelled_at: nowIso
+          },
+          {
+            status: 'cancelled'
+          }
+        );
+        return;
+      }
+
+      const schedTag = [bk.date, bk.time].filter(Boolean).join(' ');
+      const baseRemarks = String(bk.remarks || '').trim();
+      const remarksWithTag = schedTag
+        ? (baseRemarks ? `[預約單 ${schedTag}] ${baseRemarks}` : `[預約單 ${schedTag}]`)
+        : (baseRemarks || '[預約單]');
+
+      const row = {
+        booking_id: cleanId,
+        status: 'cancelled',
+        pickup: String(bk.pickup || '').trim(),
+        dropoff: String(bk.dropoff || '').trim(),
+        stopovers: Array.isArray(bk.stopovers) ? bk.stopovers : [],
+        car_type: String(bk.carType || '的士').trim(),
+        fare_mode: String(bk.fareMode || '正價').trim(),
+        discount_mode: String(bk.fareMode || '正價').trim(),
+        customer_message: String(bk.customerMessage || '').trim(),
+        estimated_fare: Number(bk.estimatedFare) || 0,
+        tunnel_note: String(bk.tunnelNote || '無').trim(),
+        passengers: String(bk.passengers || '1 人').trim(),
+        luggages: String(bk.luggages || '0 件').trim(),
+        remarks: remarksWithTag,
+        customer_name: String(bk.customerName || '客人').trim(),
+        customer_phone: String(bk.customerPhone || bk.phone || '').trim(),
+        is_staff_order: Boolean(bk.isStaffOrder),
+        staff_name: bk.isStaffOrder ? (String(bk.staffName || '管理員').trim()) : null,
+        cancelled_by: actor,
+        cancelled_at: nowIso
+      };
+
+      await sbRequest('instant_orders', {
+        method: 'POST',
+        body: JSON.stringify(row)
+      });
+    } catch (e) {
+      console.warn('[ARCHIVE CANCELLED BOOKING WARN]', cleanId, e?.message || e);
+    }
+  }
+
+  async function findCancelledBookingFallbackFromSupabase(bookingId) {
+    const cleanId = String(bookingId || '').trim().replace(/^#/, '');
+    if (!cleanId) return null;
+    try {
+      const rows = await sbRequest(
+        `instant_orders?booking_id=eq.${encodeURIComponent(cleanId)}&limit=1`
+      );
+      const row = Array.isArray(rows) ? rows[0] : null;
+      if (!row) return null;
+      const st = String(row.status || '').trim().toLowerCase();
+      if (st !== 'cancelled' && st !== 'canceled' && st !== 'cancelled_by_customer') return null;
+      return {
+        id: row.id,
+        bookingId: row.booking_id,
+        isBookingOrder: true,
+        orderType: 'booking',
+        status: 'cancelled',
+        dispatchStatus: 'cancelled',
+        cancelledAt: row.cancelled_at ? formatTimeHK(row.cancelled_at) : null,
+        cancelledAtIso: row.cancelled_at || null,
+        cancelledBy: row.cancelled_by || '客人自行取消'
+      };
+    } catch {
+      return null;
     }
   }
 
@@ -2019,10 +2195,11 @@ exports.handler = async function (event) {
       const publicEventId = String(params.eventId || '').trim();
 
       if (!userId && (publicBookingId || publicEventId)) {
-        const booking = await getSingleCalendarBooking({
-          eventId: publicEventId,
-          bookingId: publicBookingId
-        });
+        const booking =
+          (await getSingleCalendarBooking({
+            eventId: publicEventId,
+            bookingId: publicBookingId
+          })) || (await findCancelledBookingFallbackFromSupabase(publicBookingId));
         if (!booking) {
           return {
             statusCode: 404,
@@ -2092,13 +2269,16 @@ exports.handler = async function (event) {
       }
 
       const filteredProfileBookings = filterBookingsForProfile(allCalendarBookings, profile);
-      const activeBookings = filteredProfileBookings.filter((bk) => !isBookingCompletedOrContacted(bk));
+      const activeBookings = filteredProfileBookings.filter((bk) => !isBookingCompletedOrContacted(bk) && !isBookingCancelled(bk));
       const completedBookingOrders = filteredProfileBookings
         .filter((bk) => isBookingCompletedOrContacted(bk))
         .map(mapCompletedBookingToOrderItem);
+      const cancelledBookingOrders = filteredProfileBookings
+        .filter((bk) => isBookingCancelled(bk))
+        .map(mapCancelledBookingToOrderItem);
 
       const formattedInstantOrders = filteredRows.map((r) => formatOrderForRole(r, profile.role));
-      const mergedOrders = [...formattedInstantOrders, ...completedBookingOrders].sort((a, b) => {
+      const mergedOrders = [...formattedInstantOrders, ...completedBookingOrders, ...cancelledBookingOrders].sort((a, b) => {
         const aMs = Date.parse(a.eventAtIso || a.createdAtIso || '') || 0;
         const bMs = Date.parse(b.eventAtIso || b.createdAtIso || '') || 0;
         return bMs - aMs;
@@ -2136,10 +2316,11 @@ exports.handler = async function (event) {
           };
         }
 
-        const booking = await getSingleCalendarBooking({
-          eventId: cleanEventId,
-          bookingId: cleanBookingId
-        });
+        const booking =
+          (await getSingleCalendarBooking({
+            eventId: cleanEventId,
+            bookingId: cleanBookingId
+          })) || (await findCancelledBookingFallbackFromSupabase(cleanBookingId));
 
         if (!booking) {
           return {
@@ -2153,6 +2334,63 @@ exports.handler = async function (event) {
           statusCode: 200,
           headers,
           body: JSON.stringify({ success: true, booking })
+        };
+      }
+
+      if (action === 'customer_cancel_booking') {
+        const cleanBookingId = String(body.bookingId || '').trim().replace(/^#/, '');
+        const cleanEventId = String(body.eventId || '').trim();
+        const inputDigits = normalizeDigits(body.phone || '');
+        if (!cleanBookingId && !cleanEventId) {
+          return {
+            statusCode: 400,
+            headers,
+            body: JSON.stringify({ success: false, error: '缺少預約編號' })
+          };
+        }
+        const targetEv = await findCalendarBookingEvent({ eventId: cleanEventId, bookingId: cleanBookingId });
+        if (!targetEv) {
+          return {
+            statusCode: 404,
+            headers,
+            body: JSON.stringify({ success: false, error: '搵唔到該預約單' })
+          };
+        }
+        const priv = (targetEv.extendedProperties && targetEv.extendedProperties.private) || {};
+        const dbDigits = normalizeDigits(priv.phone || priv.customerPhone || '').replace(/^852(?=\d{8}$)/, '');
+        const normInput = inputDigits.replace(/^852(?=\d{8}$)/, '');
+        if (dbDigits && normInput.length >= 4) {
+          const matched = normInput.length === 4 ? dbDigits.slice(-4) === normInput : dbDigits === normInput;
+          if (!matched) {
+            return {
+              statusCode: 403,
+              headers,
+              body: JSON.stringify({ success: false, error: '電話號碼與預約紀錄不符' })
+            };
+          }
+        }
+        const nowIso = new Date().toISOString();
+        const formattedBk = formatCalendarBookingEvent(targetEv);
+        await archiveCancelledBookingToSupabase(formattedBk, '客人自行取消', nowIso);
+        await Promise.allSettled([
+          cleanupExternalMessagesOnCancel(priv),
+          deleteCalendarEventSafe({ eventId: targetEv.id, bookingId: cleanBookingId })
+        ]);
+        return {
+          statusCode: 200,
+          headers,
+          body: JSON.stringify({
+            success: true,
+            deleted: true,
+            booking: {
+              ...formattedBk,
+              status: 'cancelled',
+              dispatchStatus: 'cancelled',
+              cancelledAt: formatTimeHK(nowIso),
+              cancelledAtIso: nowIso,
+              cancelledBy: '客人自行取消'
+            }
+          })
         };
       }
 
@@ -3095,6 +3333,10 @@ exports.handler = async function (event) {
         } catch {}
 
         const priv = (targetEv && targetEv.extendedProperties && targetEv.extendedProperties.private) || {};
+        const cancelActorName = adminAuth.adminUser?.display_name || adminAuth.adminUser?.login_code || '同事';
+        if (targetEv) {
+          await archiveCancelledBookingToSupabase(formatCalendarBookingEvent(targetEv), cancelActorName, new Date().toISOString());
+        }
         await Promise.allSettled([
           cleanupExternalMessagesOnCancel({ ...priv, ...body }),
           deleteCalendarEventSafe({ eventId: targetEv?.id || cleanEventId, bookingId: cleanBookingId })
@@ -3174,6 +3416,26 @@ exports.handler = async function (event) {
             dispatchStatus: 'contacted',
             contactedAt: new Date().toISOString(),
             contactedByName: actorName
+          };
+        } else if (subAction === 'cancel') {
+          const targetEv = await findCalendarBookingEvent({ eventId: body.eventId, bookingId }).catch(() => null);
+          const priv = (targetEv && targetEv.extendedProperties && targetEv.extendedProperties.private) || {};
+          const nowIso = new Date().toISOString();
+          if (targetEv) {
+            await archiveCancelledBookingToSupabase(formatCalendarBookingEvent(targetEv), actorName, nowIso);
+          }
+          await Promise.allSettled([
+            cleanupExternalMessagesOnCancel({ ...priv, ...body }),
+            deleteCalendarEventSafe({ eventId: targetEv?.id || body.eventId, bookingId })
+          ]);
+          return {
+            statusCode: 200,
+            headers,
+            body: JSON.stringify({
+              success: true,
+              deleted: true,
+              bookingId: String(bookingId || priv.bookingId || '').trim()
+            })
           };
         } else {
           return {
