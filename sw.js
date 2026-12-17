@@ -1,7 +1,7 @@
 // ✅ HTML：網絡優先（確保反閃黑及最新頁面邏輯）
 // ✅ CSS / JS：網絡優先（確保主畫面 App 即時同步最新代碼，離線時 fallback cache）
 // ✅ 圖片 / 字體 / 鈴聲：緩存優先
-const CACHE_NAME = 'taxi-service-20261217-v1';
+const CACHE_NAME = 'taxi-service-20261217-v2';
 const urlsToCache = [
   '/',
   '/index.html',
@@ -24,7 +24,15 @@ const urlsToCache = [
 self.addEventListener('install', event => {
   event.waitUntil(
     caches.open(CACHE_NAME)
-      .then(cache => cache.addAll(urlsToCache))
+      .then(cache =>
+        Promise.allSettled(
+          urlsToCache.map(url =>
+            cache.add(url).catch(err => {
+              console.warn('[SW] Precache skipped:', url, err && err.message);
+            })
+          )
+        )
+      )
       .then(() => self.skipWaiting())
   );
 });
@@ -198,7 +206,16 @@ self.addEventListener('push', event => {
       }
     };
 
-    await self.registration.showNotification(title, options);
+    try {
+      await self.registration.showNotification(title, options);
+    } catch (showErr) {
+      console.warn('[SW] showNotification fallback:', showErr && showErr.message);
+      await self.registration.showNotification(title, {
+        body: options.body,
+        icon: options.icon,
+        data: options.data
+      });
+    }
 
     // 若接單頁面已開啟於前景，即時通知佢 refreshOrders()（唔會重複響聲）
     const clientList = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });

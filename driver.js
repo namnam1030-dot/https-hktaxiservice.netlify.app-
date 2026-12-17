@@ -68,6 +68,7 @@ let isRefreshingOrders = false;
 let isVerifyingDriverAdminPin = false;
 let isLoggingIn = false;
 let swRegistration = null;
+let lastSwError = '';
 
 let knownOrderIds = new Set();
 let isFirstOrderLoad = true;
@@ -817,20 +818,147 @@ function urlBase64ToUint8Array(base64String) {
   return outputArray;
 }
 
-async function registerAppServiceWorker() {
-  if (!('serviceWorker' in navigator)) return null;
-  try {
-    const reg = await navigator.serviceWorker.register('/sw.js');
-    swRegistration = reg;
-    reg.addEventListener('updatefound', () => {
-      const installing = reg.installing;
-      if (!installing) return;
-      installing.addEventListener('statechange', () => {
-        if (installing.state === 'installed' && navigator.serviceWorker.controller && currentUser) {
-          refreshOrders();
+function waitForServiceWorkerActivation(reg, timeoutMs = 10000) {
+  return new Promise((resolve, reject) => {
+    if (!reg) {
+      reject(new Error('找不到 Service Worker 註冊物件'));
+      return;
+    }
+    if (reg.active && reg.active.state === 'activated') {
+      resolve(reg);
+      return;
+    }
+
+    let settled = false;
+    let timer = null;
+
+    const finishResolve = (r) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(r);
+    };
+
+    const finishReject = (err) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      reject(err);
+    };
+
+    const watchWorker = (worker) => {
+      if (!worker) return;
+      if (worker.state === 'activated') {
+        finishResolve(reg);
+        return;
+      }
+      if (worker.state === 'redundant') {
+        finishReject(new Error('sw.js 安裝失敗（進入 redundant 狀態）'));
+        return;
+      }
+      worker.addEventListener('statechange', () => {
+        if (worker.state === 'activated') {
+          finishResolve(reg);
+        } else if (worker.state === 'redundant') {
+          finishReject(new Error('sw.js 安裝失敗（進入 redundant 狀態）'));
         }
       });
+    };
+
+    timer = setTimeout(() => {
+      if (reg.active && reg.active.state === 'activated') {
+        finishResolve(reg);
+      } else {
+        finishReject(new Error('等待 sw.js 啟用逾時，請確認 /sw.js 可正常載入並重開 App'));
+      }
+    }, timeoutMs);
+
+    if (reg.installing) {
+      watchWorker(reg.installing);
+    } else if (reg.waiting) {
+      watchWorker(reg.waiting);
+    }
+
+    reg.addEventListener('updatefound', () => {
+      watchWorker(reg.installing);
     });
+
+    if (navigator.serviceWorker.ready) {
+      navigator.serviceWorker.ready
+        .then(readyReg => {
+          if (readyReg && readyReg.active && readyReg.active.state === 'activated') {
+            finishResolve(readyReg);
+          }
+        })
+        .catch(() => {});
+    }
+  });
+}
+
+async function getActiveServiceWorkerRegistration(timeoutMs = 10000) {
+  if (!('serviceWorker' in navigator)) {
+    throw new Error('此瀏覽器不支援 Service Worker');
+  }
+
+  if (swRegistration && swRegistration.active && swRegistration.active.state === 'activated') {
+    return swRegistration;
+  }
+
+  let reg = null;
+  try {
+    reg = await navigator.serviceWorker.getRegistration('/');
+  } catch (_) {}
+
+  if (!reg) {
+    try {
+      reg = await navigator.serviceWorker.getRegistration();
+    } catch (_) {}
+  }
+
+  if (reg && reg.active && reg.active.state === 'activated') {
+    swRegistration = reg;
+    lastSwError = '';
+    return reg;
+  }
+
+  if (!reg) {
+    try {
+      reg = await navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' });
+    } catch (e) {
+      lastSwError = (e && e.message) ? e.message : String(e);
+      throw new Error(`無法註冊 /sw.js：${lastSwError}`);
+    }
+  } else {
+    try {
+      reg.update().catch(() => {});
+    } catch (_) {}
+  }
+
+  if (reg && reg.active && reg.active.state === 'activated') {
+    swRegistration = reg;
+    lastSwError = '';
+    return reg;
+  }
+
+  if (lastSwError && !reg.installing && !reg.waiting) {
+    throw new Error(`sw.js 未能啟動：${lastSwError}`);
+  }
+
+  const activeReg = await waitForServiceWorkerActivation(reg, timeoutMs);
+  if (!activeReg || !activeReg.active || activeReg.active.state !== 'activated') {
+    throw new Error('sw.js 尚未完成啟用，請完全關閉 App 後重開再試');
+  }
+  swRegistration = activeReg;
+  lastSwError = '';
+  return activeReg;
+}
+
+let swListenersBound = false;
+
+async function registerAppServiceWorker() {
+  if (!('serviceWorker' in navigator)) return null;
+  if (!swListenersBound) {
+    swListenersBound = true;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       if (currentUser) {
         refreshOrders();
@@ -846,8 +974,32 @@ async function registerAppServiceWorker() {
         refreshOrders();
       }
     });
+  }
+  try {
+    const reg = await navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' });
+    lastSwError = '';
+    if (reg && reg.active && reg.active.state === 'activated') {
+      swRegistration = reg;
+    }
+    reg.addEventListener('updatefound', () => {
+      const installing = reg.installing;
+      if (!installing) return;
+      installing.addEventListener('statechange', () => {
+        if (installing.state === 'activated') {
+          swRegistration = reg;
+          lastSwError = '';
+        } else if (installing.state === 'redundant' && !reg.active) {
+          lastSwError = 'sw.js 安裝失敗（進入 redundant 狀態）';
+        }
+        if (installing.state === 'installed' && navigator.serviceWorker.controller && currentUser) {
+          refreshOrders();
+        }
+      });
+    });
     return reg;
   } catch (e) {
+    lastSwError = (e && e.message) ? e.message : String(e);
+    console.warn('[SW Register Fail]', e);
     return null;
   }
 }
@@ -898,8 +1050,9 @@ async function syncPushSubscriptionForCurrentUser(isManual = false) {
       return false;
     }
 
-    const reg = swRegistration || (await navigator.serviceWorker.ready);
-    if (!reg || !reg.pushManager || !VAPID_PUBLIC_KEY) {
+    updatePushStatusUI('正在確認背景推播元件（sw.js）...', 'muted');
+    const reg = await getActiveServiceWorkerRegistration(10000);
+    if (!reg || !reg.active || reg.active.state !== 'activated' || !reg.pushManager || !VAPID_PUBLIC_KEY) {
       updatePushStatusUI('Service Worker 或推播金鑰尚未就緒。', 'err');
       return false;
     }
@@ -962,7 +1115,7 @@ async function testLocalNotification() {
   }
   if (Notification.permission === 'granted') {
     try {
-      const reg = swRegistration || (await navigator.serviceWorker.ready);
+      const reg = await getActiveServiceWorkerRegistration(10000);
       await reg.showNotification('🔔 測試訂單通知', {
         body: '背景提示訊息設定正常（鎖機時會使用系統預設提示聲）',
         icon: '/icon192.jpeg',
@@ -974,6 +1127,7 @@ async function testLocalNotification() {
         vibrate: [200, 100, 200],
         data: { url: '/driver.html?tab=open' }
       });
+      updatePushStatusUI('測試通知已送出（如未彈出橫額，請檢查手機設定 → 通知 → 接單系統）', 'ok');
     } catch (e) {
       console.warn('[Test Notification Fail]', e);
       updatePushStatusUI(`測試通知失敗：${(e && e.message) || '請檢查通知設定'}`, 'err');
