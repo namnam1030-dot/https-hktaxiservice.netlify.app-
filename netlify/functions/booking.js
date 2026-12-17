@@ -517,13 +517,11 @@ function buildChangedFieldsText(changedFields, isInstantOrder = false) {
     if (isInstantOrder && (f.label === '日期' || f.label === '時間')) continue;
     const oldVal = (key === 'dropoff' || key === 'pickup') ? stripTunnelSuffix(f.old || '') : (f.old || '');
     const newVal = (key === 'dropoff' || key === 'pickup') ? stripTunnelSuffix(f.new || '') : (f.new || '');
-    lines.push('- ' + f.label + '：' + (oldVal || '（空）'));
-    lines.push('+ ' + f.label + '：' + (newVal || '（空）'));
+    lines.push('· ' + f.label + '：' + (oldVal || '無') + ' → ' + (newVal || '無'));
   }
   if (lines.length === 0) return '';
 
-  const ticks = String.fromCharCode(96, 96, 96);
-  return ticks + 'diff\n' + lines.join('\n') + '\n' + ticks;
+  return lines.join('\n');
 }
 
 function ensureDateTime(data) {
@@ -1262,7 +1260,7 @@ function buildDiscordMessage(data, bookingId, isUpdate, changedFields, platform 
     if (diffText) {
       header += '\n**修改內容：**\n' + diffText + '\n\n';
     } else if (data.convertedFromInstantId) {
-      header += '\n**修改內容：**\n```diff\n- 訂單類型：即時訂單\n+ 訂單類型：預約訂單\n```\n\n';
+      header += '\n**修改內容：**\n· 訂單類型：即時訂單 → 預約訂單\n\n';
     } else {
       header += '\n_（未能偵測具體修改欄位）_\n\n';
     }
