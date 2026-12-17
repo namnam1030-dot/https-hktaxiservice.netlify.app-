@@ -1052,6 +1052,8 @@ async function findExistingBooking(bookingId) {
     bookingId: cleanId,
     discordMessageId: priv.discordMessageId || null,
     telegramMessageId: priv.telegramMessageId || null,
+    existingPrivateProps: priv,
+    existingDescription: String(ev.description || ''),
     editHistory
   };
 }
@@ -1239,6 +1241,23 @@ async function updateGoogleCalendar(existing, data) {
   if (existing.telegramMessageId) {
     resource.extendedProperties.private.telegramMessageId = String(existing.telegramMessageId);
   }
+  const prevPriv = existing.existingPrivateProps || {};
+  const preserveKeys = [
+    'dispatchStatus', 'claimedByAdmin', 'followedByName', 'followedAt',
+    'assignedDriverId', 'assignedDriverLoginCode', 'assignedDriverName',
+    'assignedDriverPhone', 'assignedDriverPlate', 'assignedAt',
+    'contactedAt', 'contactedByName'
+  ];
+  preserveKeys.forEach((k) => {
+    if (prevPriv[k] !== undefined && prevPriv[k] !== null && String(prevPriv[k]).trim() !== '') {
+      resource.extendedProperties.private[k] = String(prevPriv[k]);
+    }
+  });
+  const prevDesc = String(existing.existingDescription || '');
+  const preservedTagMatch = prevDesc.match(/[\[［](?:已接手跟進|已指派司機|已指派)[^\]］]*[\]］]/);
+  if (preservedTagMatch && resource.description.indexOf(preservedTagMatch[0]) < 0) {
+    resource.description = resource.description + '\n' + preservedTagMatch[0];
+  }
   const isStaffEditCal = Boolean(data.isStaffOrder || data.isInternalBooking);
   const calEditorName = isStaffEditCal
     ? String(data.staffName || '管理員').trim()
@@ -1345,11 +1364,16 @@ function buildDiscordMessage(data, bookingId, isUpdate, changedFields, platform 
       body = body.replace('⚡ 即時訂單 ⚡', '⚡ 即時訂單 ⚡ **' + resolvedStaffName + '** 落單');
     } else {
       const staffLine = '👤 由 **' + resolvedStaffName + '** 落單';
-      const dividerMatch = body.match(/\n*🔴+$/);
-      if (dividerMatch) {
-        body = body.slice(0, dividerMatch.index) + '\n\n' + staffLine + '\n\n' + dividerMatch[0].replace(/^\n+/, '');
+      const idLineRegex = /(🆔\s*`[^`]+`[^\n]*)/;
+      if (idLineRegex.test(body)) {
+        body = body.replace(idLineRegex, '$1\n' + staffLine);
       } else {
-        body = body + '\n\n' + staffLine;
+        const dividerMatch = body.match(/\n*🔴+$/);
+        if (dividerMatch) {
+          body = body.slice(0, dividerMatch.index) + '\n\n' + staffLine + '\n\n' + dividerMatch[0].replace(/^\n+/, '');
+        } else {
+          body = body + '\n\n' + staffLine;
+        }
       }
     }
   }
