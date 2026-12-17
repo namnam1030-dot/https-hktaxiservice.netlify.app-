@@ -8,6 +8,7 @@ const AUDIT_LOG_STORAGE_KEY = 'taxi_dispatch_audit_logs_v1';
 const BOOKING_META_STORAGE_KEY = 'taxi_dispatch_booking_meta_v1';
 const BOOKING_SNAPSHOT_STORAGE_KEY = 'taxi_dispatch_booking_snapshots_v1';
 const BOOKING_MODIFIED_STORAGE_KEY = 'taxi_dispatch_booking_modified_v1';
+const BOOKING_REMINDER30_STORAGE_KEY = 'taxi_dispatch_booking_rem30_v1';
 const INSTANT_SHIPPED_STORAGE_KEY = 'taxi_dispatch_instant_shipped_v1';
 const CLEAN_BADGE_STATE_PREFIX = 'taxi_clean_badge_v2_';
 const RINGTONE_CHOICE_KEY = 'taxi_driver_ringtone_choice';
@@ -274,16 +275,32 @@ function saveBookingMetaMap(map) {
   } catch (e) {}
 }
 
+const LOCAL_BOOKING_META_TTL_MS = 15000;
+
 function updateLocalBookingMeta(bookingKey, patch, replaceMode = false) {
   if (!bookingKey) return;
   const map = readBookingMetaMap();
   const k = String(bookingKey);
+  const stampedPatch = Object.assign({}, patch, { updatedAtMs: Date.now() });
   if (replaceMode) {
-    map[k] = Object.assign({}, patch);
+    map[k] = stampedPatch;
   } else {
-    map[k] = Object.assign({}, map[k] || {}, patch);
+    map[k] = Object.assign({}, map[k] || {}, stampedPatch);
   }
   saveBookingMetaMap(map);
+}
+
+function removeLocalBookingMeta(...bookingKeys) {
+  const map = readBookingMetaMap();
+  let dirty = false;
+  bookingKeys.forEach(rawKey => {
+    const k = String(rawKey || '').trim();
+    if (k && Object.prototype.hasOwnProperty.call(map, k)) {
+      delete map[k];
+      dirty = true;
+    }
+  });
+  if (dirty) saveBookingMetaMap(map);
 }
 
 function mergeBookingWithLocalMeta(bk) {
@@ -291,16 +308,28 @@ function mergeBookingWithLocalMeta(bk) {
   const map = readBookingMetaMap();
   const keys = [bk.id, bk.bookingId].map(v => String(v || '').trim()).filter(Boolean);
   let localPatch = {};
+  let hasLocalPatch = false;
   for (const k of keys) {
     if (map[k]) {
       localPatch = Object.assign({}, localPatch, map[k]);
+      hasLocalPatch = true;
     }
+  }
+
+  if (!hasLocalPatch) return bk;
+
+  const updatedAtMs = Number(localPatch.updatedAtMs || 0);
+  const isFresh = updatedAtMs > 0 && (Date.now() - updatedAtMs) <= LOCAL_BOOKING_META_TTL_MS;
+  if (!isFresh) {
+    removeLocalBookingMeta(...keys);
+    return bk;
   }
 
   const merged = Object.assign({}, bk);
   const serverStatus = String(bk.dispatchStatus || '').trim().toLowerCase();
+  const serverHasShipped = Boolean(bk.shipped || bk.shippedByName || bk.shippedAt);
 
-  if (serverStatus === 'pending' && !String(bk.assignedDriverName || '').trim() && !bk.contacted) {
+  if (serverStatus === 'pending' && !String(bk.assignedDriverName || '').trim() && !bk.contacted && !serverHasShipped) {
     if (localPatch.dispatchStatus === 'assigned' || localPatch.dispatchStatus === 'contacted' || localPatch.dispatchStatus === 'shipped') {
       if (!merged.assignedDriverName && localPatch.assignedDriverName) merged.assignedDriverName = localPatch.assignedDriverName;
       if (!merged.assignedDriverId && localPatch.assignedDriverId) merged.assignedDriverId = localPatch.assignedDriverId;
@@ -314,6 +343,7 @@ function mergeBookingWithLocalMeta(bk) {
       if (!merged.contactedByName && localPatch.contactedByName) merged.contactedByName = localPatch.contactedByName;
       if (!merged.contactedAt && localPatch.contactedAt) merged.contactedAt = localPatch.contactedAt;
       if (!merged.shippedByName && localPatch.shippedByName) merged.shippedByName = localPatch.shippedByName;
+      if (!merged.shippedByPhone && localPatch.shippedByPhone) merged.shippedByPhone = localPatch.shippedByPhone;
       if (!merged.shippedAt && localPatch.shippedAt) merged.shippedAt = localPatch.shippedAt;
       merged.dispatchStatus = localPatch.dispatchStatus;
     }
@@ -329,6 +359,7 @@ function mergeBookingWithLocalMeta(bk) {
   if (!merged.contactedByName && localPatch.contactedByName) merged.contactedByName = localPatch.contactedByName;
   if (!merged.contactedAt && localPatch.contactedAt) merged.contactedAt = localPatch.contactedAt;
   if (!merged.shippedByName && localPatch.shippedByName) merged.shippedByName = localPatch.shippedByName;
+  if (!merged.shippedByPhone && localPatch.shippedByPhone) merged.shippedByPhone = localPatch.shippedByPhone;
   if (!merged.shippedAt && localPatch.shippedAt) merged.shippedAt = localPatch.shippedAt;
   if (localPatch.dispatchStatus && (!merged.dispatchStatus || merged.dispatchStatus === 'pending')) {
     merged.dispatchStatus = localPatch.dispatchStatus;
@@ -1806,6 +1837,36 @@ function isInstantOrderOpenStatus(bookingId) {
   return !isOrderCancelled(found) && String(found.status || '').trim().toLowerCase() === 'open';
 }
 
+function getBookingScheduledStartMs(bk) {
+  if (!bk || typeof bk !== 'object') return null;
+  if (bk.startIso) {
+    const ms = Date.parse(String(bk.startIso));
+    if (Number.isFinite(ms)) return ms;
+  }
+  const dateStr = String(bk.date || '').trim();
+  const timeStr = String(bk.time || '').trim();
+  if (dateStr && timeStr) {
+    const normTime = timeStr.length === 5 ? `${timeStr}:00` : timeStr;
+    const ms = Date.parse(`${dateStr}T${normTime}+08:00`);
+    if (Number.isFinite(ms)) return ms;
+  }
+  return null;
+}
+
+function isBookingNotDueYet(bookingCode = '', eventId = '') {
+  const targetCode = String(bookingCode || '').trim().toLowerCase();
+  const targetEvent = String(eventId || '').trim().toLowerCase();
+  if (!targetCode && !targetEvent) return false;
+  const found = (Array.isArray(bookings) ? bookings : []).find(b => {
+    const bCode = String(b?.bookingId || '').trim().toLowerCase();
+    const bId = String(b?.id || '').trim().toLowerCase();
+    return (targetEvent && bId === targetEvent) || (targetCode && (bCode === targetCode || bId === targetCode));
+  });
+  if (!found) return false;
+  const startMs = getBookingScheduledStartMs(found);
+  return startMs !== null && startMs > Date.now();
+}
+
 function isBookingOrderOpenStatus(bookingCode = '', eventId = '') {
   const targetCode = String(bookingCode || '').trim().toLowerCase();
   const targetEvent = String(eventId || '').trim().toLowerCase();
@@ -1833,11 +1894,15 @@ function openManageModal(bookingId, targetKind = 'instant', bookingCode = '', ev
   const isPendingOpen = activeManageTargetKind === 'booking'
     ? isBookingOrderOpenStatus(activeManageBookingCode, activeManageEventId)
     : isInstantOrderOpenStatus(activeManageBookingId);
+  const isNotDueBooking = activeManageTargetKind === 'booking'
+    ? isBookingNotDueYet(activeManageBookingCode, activeManageEventId)
+    : false;
+  const blockComplete = isPendingOpen || isNotDueBooking;
 
   const completeBtn = document.querySelector('#manage-modal-backdrop .manage-choice-btn.complete');
   if (completeBtn) {
-    completeBtn.classList.toggle('hidden', isPendingOpen);
-    completeBtn.disabled = isPendingOpen;
+    completeBtn.classList.toggle('hidden', blockComplete);
+    completeBtn.disabled = blockComplete;
   }
 
   const shippedBtn = document.getElementById('manage-shipped-btn');
@@ -1894,9 +1959,16 @@ async function manageTriggerComplete() {
   const isPendingOpen = kind === 'booking'
     ? isBookingOrderOpenStatus(bCode, eId)
     : isInstantOrderOpenStatus(id);
+  const isNotDueBooking = kind === 'booking'
+    ? isBookingNotDueYet(bCode, eId)
+    : false;
   closeManageModal();
   if (isPendingOpen) {
     alert('待接單狀態禁止直接完成，請先接單或派單。');
+    return;
+  }
+  if (isNotDueBooking) {
+    alert('未到預約時間，禁止提前按完成。');
     return;
   }
   if (kind === 'booking') {
@@ -2441,6 +2513,40 @@ function handleNewOrderAlerts(allOrders) {
   return newlyArrived.length;
 }
 
+function checkUpcomingBookingReminders30(allBookings) {
+  const list = Array.isArray(allBookings) ? allBookings : [];
+  if (!list.length) return 0;
+  const nowMs = Date.now();
+  const remMap = readStorageJsonMap(BOOKING_REMINDER30_STORAGE_KEY);
+  let triggered = 0;
+  let dirty = false;
+
+  for (const bk of list) {
+    if (!bk) continue;
+    const st = String(bk.dispatchStatus || bk.status || '').trim().toLowerCase();
+    if (st === 'completed' || st === 'cancelled' || st === 'canceled') continue;
+    const key = getBookingIdentityKey(bk);
+    if (!key || remMap[key]) continue;
+    const startMs = getBookingScheduledStartMs(bk);
+    if (startMs === null) continue;
+    const diffMs = startMs - nowMs;
+    if (diffMs > 0 && diffMs <= 30 * 60 * 1000) {
+      remMap[key] = nowMs;
+      dirty = true;
+      triggered += 1;
+    }
+  }
+
+  Object.keys(remMap).forEach(k => {
+    if (nowMs - Number(remMap[k] || 0) > SEVEN_DAYS_MS) {
+      delete remMap[k];
+      dirty = true;
+    }
+  });
+  if (dirty) writeStorageJsonMap(BOOKING_REMINDER30_STORAGE_KEY, remMap);
+  return triggered;
+}
+
 function handleNewBookingAlerts(allBookings) {
   const admin = isCurrentUserAdmin();
   const alertList = (Array.isArray(allBookings) ? allBookings : []).filter(bk => {
@@ -2782,10 +2888,11 @@ async function refreshOrders() {
         bookings = [];
         bookingsError = String(data.bookingsError || '');
       }
-      if (newInstantCount > 0 || newBookingCount > 0) {
-        const alertType = (newInstantCount > 0 && newBookingCount > 0)
+      const upcomingRemCount = checkUpcomingBookingReminders30(bookings);
+      if (newInstantCount > 0 || newBookingCount > 0 || upcomingRemCount > 0) {
+        const alertType = (newInstantCount > 0 && (newBookingCount > 0 || upcomingRemCount > 0))
           ? 'both'
-          : (newBookingCount > 0 ? 'booking' : 'instant');
+          : ((newBookingCount > 0 || upcomingRemCount > 0) ? 'booking' : 'instant');
         playNewOrderChime(false, alertType);
         triggerNewOrderAlert();
       }
@@ -4131,9 +4238,6 @@ async function claimBookingOrder(bookingId, eventId) {
     assignedDriverPhone: currentUser.phone || '',
     assignedAtIso: new Date().toISOString()
   };
-  updateLocalBookingMeta(eventId, patch);
-  updateLocalBookingMeta(bookingId, patch);
-
   try {
     const res = await fetch(DISPATCH_API_URL, {
       method: 'POST',
@@ -4151,10 +4255,13 @@ async function claimBookingOrder(bookingId, eventId) {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.success === false) {
+      removeLocalBookingMeta(eventId, bookingId);
       alert(data.error || '預約單接單失敗');
       await refreshOrders();
       return;
     }
+    updateLocalBookingMeta(eventId, patch);
+    updateLocalBookingMeta(bookingId, patch);
     await refreshOrders();
   } catch (e) {
     alert('預約單接單請求失敗，請稍後再試');
@@ -4201,53 +4308,7 @@ async function adminUpdateBooking(bookingId, eventId, subAction, targetDriverLog
 
   const targetDriver = targetDriverLoginCode ? findDriverByCode(targetDriverLoginCode) : null;
   const actorPhone = getCurrentActorPhone();
-  if (subAction === 'assign' || subAction === 'reassign') {
-    const patch = {
-      dispatchStatus: 'assigned',
-      claimedByAdmin: false,
-      assignedDriverId: targetDriver?.id || '',
-      assignedDriverLoginCode: targetDriver?.loginCode || targetDriverLoginCode,
-      assignedDriverName: targetDriver?.name || targetDriverLoginCode,
-      assignedDriverPlate: targetDriver?.plate || '',
-      assignedDriverPhone: targetDriver?.phone || '',
-      assignedAtIso: new Date().toISOString()
-    };
-    updateLocalBookingMeta(eventId, patch);
-    updateLocalBookingMeta(bookingId, patch);
-  } else if (subAction === 'release') {
-    const cleanPatch = {
-      dispatchStatus: 'pending',
-      assignedDriverId: '',
-      assignedDriverLoginCode: '',
-      assignedDriverName: '',
-      assignedDriverPlate: '',
-      assignedDriverPhone: '',
-      assignedAtIso: '',
-      contactedByName: '',
-      contactedAt: '',
-      shippedByName: '',
-      shippedAt: ''
-    };
-    updateLocalBookingMeta(eventId, cleanPatch, true);
-    updateLocalBookingMeta(bookingId, cleanPatch, true);
-  } else if (subAction === 'contacted') {
-    const patch = {
-      dispatchStatus: 'contacted',
-      contactedByName: currentUser.name || '',
-      contactedAt: formatNowHkShort()
-    };
-    updateLocalBookingMeta(eventId, patch);
-    updateLocalBookingMeta(bookingId, patch);
-  } else if (subAction === 'shipped') {
-    const patch = {
-      dispatchStatus: 'shipped',
-      shippedByName: currentUser.name || '',
-      shippedByPhone: actorPhone,
-      shippedAt: formatNowHkShort()
-    };
-    updateLocalBookingMeta(eventId, patch);
-    updateLocalBookingMeta(bookingId, patch);
-  }
+  const actorName = String(currentUser.name || '').trim();
 
   try {
     const res = await fetch(DISPATCH_API_URL, {
@@ -4260,6 +4321,8 @@ async function adminUpdateBooking(bookingId, eventId, subAction, targetDriverLog
         driverId: currentUser.id,
         actorPhone: actorPhone,
         adminPhone: actorPhone,
+        shippedByName: actorName,
+        shippedByPhone: actorPhone,
         bookingId,
         eventId,
         targetDriverLoginCode
@@ -4268,8 +4331,44 @@ async function adminUpdateBooking(bookingId, eventId, subAction, targetDriverLog
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.success === false) {
       alert(data.error || '更新預約單失敗');
+      await refreshOrders();
       return;
     }
+
+    if (subAction === 'assign' || subAction === 'reassign') {
+      const patch = {
+        dispatchStatus: 'assigned',
+        claimedByAdmin: false,
+        assignedDriverId: targetDriver?.id || '',
+        assignedDriverLoginCode: targetDriver?.loginCode || targetDriverLoginCode,
+        assignedDriverName: targetDriver?.name || targetDriverLoginCode,
+        assignedDriverPlate: targetDriver?.plate || '',
+        assignedDriverPhone: targetDriver?.phone || '',
+        assignedAtIso: new Date().toISOString()
+      };
+      updateLocalBookingMeta(eventId, patch);
+      updateLocalBookingMeta(bookingId, patch);
+    } else if (subAction === 'release' || subAction === 'cancel') {
+      removeLocalBookingMeta(eventId, bookingId);
+    } else if (subAction === 'contacted') {
+      const patch = {
+        dispatchStatus: 'contacted',
+        contactedByName: actorName,
+        contactedAt: formatNowHkShort()
+      };
+      updateLocalBookingMeta(eventId, patch);
+      updateLocalBookingMeta(bookingId, patch);
+    } else if (subAction === 'shipped') {
+      const patch = {
+        dispatchStatus: 'shipped',
+        shippedByName: data.booking?.shippedByName || actorName,
+        shippedByPhone: data.booking?.shippedByPhone || actorPhone,
+        shippedAt: data.booking?.shippedAt || formatNowHkShort()
+      };
+      updateLocalBookingMeta(eventId, patch);
+      updateLocalBookingMeta(bookingId, patch);
+    }
+
     await refreshOrders();
   } catch (e) {
     alert('更新預約單請求失敗');
