@@ -355,6 +355,8 @@ async function cancelConvertedInstantOrder(instantBookingId, newBookingId) {
         },
         body: JSON.stringify({
           status: 'cancelled',
+          cancelled_by: '即時單轉預約單',
+          cancelled_at: new Date().toISOString(),
           remarks: existingRow && existingRow.remarks
             ? `${existingRow.remarks}（已轉為預約單 #${newBookingId}）`
             : `已轉為預約單 #${newBookingId}`
