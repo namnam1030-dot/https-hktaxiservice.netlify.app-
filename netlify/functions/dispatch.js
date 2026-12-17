@@ -449,8 +449,21 @@ function formatCalendarBookingEvent(ev) {
   const contactedAtDisplay = contactedAtIso ? formatTimeHK(contactedAtIso) : '';
   const contactedByName = isReleasedPending ? '' : String(priv.contactedByName || '').trim();
 
+  const descShippedMatch = isReleasedPending
+    ? null
+    : desc.match(/\[已出貨[：:\s·•]*([^\]·•\n]+?)(?:\s*[·•]\s*([^\]\n]+))?\]/);
+  const shippedAtIso = isReleasedPending ? '' : String(priv.shippedAt || '').trim();
+  const shippedAtDisplay = shippedAtIso
+    ? formatTimeHK(shippedAtIso)
+    : (descShippedMatch && descShippedMatch[2] ? descShippedMatch[2].trim() : '');
+  const shippedByName = isReleasedPending
+    ? ''
+    : String(priv.shippedByName || (descShippedMatch && descShippedMatch[1] ? descShippedMatch[1].trim() : '') || '').trim();
+  const shippedByPhone = isReleasedPending ? '' : String(priv.shippedByPhone || '').trim();
+
   if (!dispatchStatus) {
     if (contactedAtIso || contactedByName) dispatchStatus = 'contacted';
+    else if (shippedAtIso || shippedByName) dispatchStatus = 'shipped';
     else if (assignedDriverName) dispatchStatus = 'assigned';
     else dispatchStatus = 'pending';
   }
@@ -568,6 +581,11 @@ function formatCalendarBookingEvent(ev) {
     contactedAt: contactedAtDisplay,
     contactedAtIso,
     contactedByName,
+    shipped: Boolean(!isReleasedPending && (shippedAtIso || shippedByName || dispatchStatus === 'shipped')),
+    shippedAt: shippedAtDisplay,
+    shippedAtIso: shippedAtIso || null,
+    shippedByName,
+    shippedByPhone,
     reminder30Sent: priv.reminder30Sent === 'true',
     description: ev.description || '',
     htmlLink: ev.htmlLink || ''
@@ -788,6 +806,9 @@ async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {} })
         assignedAt: null,
         contactedAt: null,
         contactedByName: null,
+        shippedAt: null,
+        shippedByName: null,
+        shippedByPhone: null,
         claimedByAdmin: null,
         followedByName: null,
         followedAt: null,
@@ -806,6 +827,9 @@ async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {} })
           : {}),
         ...(patch.contactedAt !== undefined ? { contactedAt: String(patch.contactedAt) } : {}),
         ...(patch.contactedByName !== undefined ? { contactedByName: String(patch.contactedByName) } : {}),
+        ...(patch.shippedAt !== undefined ? { shippedAt: String(patch.shippedAt) } : {}),
+        ...(patch.shippedByName !== undefined ? { shippedByName: String(patch.shippedByName) } : {}),
+        ...(patch.shippedByPhone !== undefined ? { shippedByPhone: String(patch.shippedByPhone) } : {}),
         ...(patch.claimedByAdmin !== undefined ? { claimedByAdmin: String(patch.claimedByAdmin) } : {}),
         ...(patch.followedByName !== undefined ? { followedByName: String(patch.followedByName) } : {}),
         ...(patch.followedAt !== undefined ? { followedAt: String(patch.followedAt) } : {}),
@@ -825,8 +849,13 @@ async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {} })
   } else if (isRelease) {
     nextDescription = nextDescription
       .replace(assignTagRegex, '')
-      .replace(/\n?\[(?:已聯絡|已完成|預約已完成)[^\]]*\]/g, '')
+      .replace(/\n?\[(?:已聯絡|已完成|已出貨|預約已完成)[^\]]*\]/g, '')
       .trim();
+  } else if (patch.dispatchStatus === 'shipped') {
+    const timeLabel = formatTimeHK(patch.shippedAt || nowIso) || '';
+    const actorLabel = patch.shippedByName || existingPriv.shippedByName || '管理員';
+    const shippedLine = `[已出貨：${actorLabel}${timeLabel ? ' · ' + timeLabel : ''}]`;
+    nextDescription = nextDescription.replace(/\n?\[已出貨[^\]]*\]/g, '') + `\n${shippedLine}`;
   } else if (patch.dispatchStatus === 'contacted' || patch.dispatchStatus === 'completed') {
     const timeLabel = formatTimeHK(patch.contactedAt || nowIso) || '';
     const actorLabel = patch.contactedByName || existingPriv.contactedByName || '同事';
@@ -3545,7 +3574,21 @@ exports.handler = async function (event) {
             assignedDriverPhone: '',
             assignedDriverPlate: '',
             contactedAt: '',
-            contactedByName: ''
+            contactedByName: '',
+            shippedAt: '',
+            shippedByName: '',
+            shippedByPhone: ''
+          };
+        } else if (subAction === 'shipped') {
+          const shipper = await resolveShippedActor(adminAuth, body);
+          const nowShipIso = new Date().toISOString();
+          const shipActorName = shipper.name || actorName;
+          const shipActorPhone = shipper.phone || String(body.actorPhone || body.adminPhone || '').trim();
+          patch = {
+            dispatchStatus: 'shipped',
+            shippedAt: nowShipIso,
+            shippedByName: shipActorName,
+            shippedByPhone: shipActorPhone
           };
         } else if (subAction === 'contacted' || subAction === 'complete') {
           if (subAction === 'complete') {
