@@ -8,6 +8,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="theme-color" content="#FFF200">
 <link rel="apple-touch-icon" href="icon.jpeg">
+<link rel="manifest" href="manifest-driver.json">
 <title>接單系統</title>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
 
@@ -1139,6 +1140,20 @@
           </select>
           <button type="button" class="btn-secondary" onclick="unlockOrderAlertAudio(); playNewOrderChime(true);" style="padding:8px 12px;">
             試聽
+          </button>
+        </div>
+      </div>
+      <div class="settings-block">
+        <label class="settings-label"><i class="fa-solid fa-bell"></i> 背景推播通知</label>
+        <div id="push-status-text" style="color:var(--text-muted); font-weight:700; margin-bottom:8px;">檢查推播狀態中...</div>
+        <div class="quick-toggle-grid">
+          <button type="button" class="setting-toggle-btn" onclick="manualEnablePushSubscription()">
+            <i class="fa-solid fa-bell"></i>
+            <span>開啟／重試推播</span>
+          </button>
+          <button type="button" class="setting-toggle-btn" onclick="testLocalNotification()">
+            <i class="fa-solid fa-vial"></i>
+            <span>測試通知</span>
           </button>
         </div>
       </div>

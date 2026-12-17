@@ -71,9 +71,15 @@ let swRegistration = null;
 
 let knownOrderIds = new Set();
 let isFirstOrderLoad = true;
+let knownBookingIds = new Set();
+let isFirstBookingLoad = true;
 let soundEnabled = true;
 let audioCtx = null;
 let activeRingtoneAudio = null;
+let preloadedRingtoneMap = {};
+let audioFilesUnlocked = false;
+let isSyncingPush = false;
+let initialTabApplied = false;
 
 function isCurrentUserAdmin() {
   return Boolean(currentUser && String(currentUser.role || '').toLowerCase() === 'admin');
@@ -830,24 +836,73 @@ async function registerAppServiceWorker() {
         refreshOrders();
       }
     });
+    navigator.serviceWorker.addEventListener('message', event => {
+      const msg = event && event.data ? event.data : {};
+      if (msg.type === 'PUSH_RECEIVED' && currentUser) {
+        refreshOrders();
+      } else if (msg.type === 'OPEN_TAB' && currentUser) {
+        const targetTab = ['open', 'bookings', 'claimed', 'completed'].includes(msg.tab) ? msg.tab : 'open';
+        switchTab(targetTab);
+        refreshOrders();
+      }
+    });
     return reg;
   } catch (e) {
     return null;
   }
 }
 
-async function syncPushSubscriptionForCurrentUser() {
-  if (!currentUser || !currentUser.id) return;
-  if (!('Notification' in window) || !('serviceWorker' in navigator)) return;
+function isIosNonStandalone() {
+  const ua = String(navigator.userAgent || '');
+  const isIos = /iPad|iPhone|iPod/.test(ua);
+  const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+  return isIos && !isStandalone;
+}
 
+function updatePushStatusUI(message, tone = 'muted') {
+  const el = document.getElementById('push-status-text');
+  if (!el) return;
+  el.textContent = message || '';
+  if (tone === 'ok') el.style.color = 'var(--green)';
+  else if (tone === 'err') el.style.color = 'var(--red)';
+  else if (tone === 'warn') el.style.color = 'var(--fare-color)';
+  else el.style.color = 'var(--text-muted)';
+}
+
+async function syncPushSubscriptionForCurrentUser(isManual = false) {
+  if (isSyncingPush) return false;
+  if (!currentUser || !currentUser.id) {
+    updatePushStatusUI('登入後即可啟用背景推播通知', 'muted');
+    return false;
+  }
+  if (isIosNonStandalone()) {
+    updatePushStatusUI('iPhone 請先於 Safari 按分享 →「加到主畫面」開啟 App，再啟用背景推播。', 'warn');
+    return false;
+  }
+  if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) {
+    updatePushStatusUI('此瀏覽器暫不支援背景推播通知。', 'err');
+    return false;
+  }
+
+  isSyncingPush = true;
   try {
-    if (Notification.permission === 'default') {
+    if (Notification.permission === 'default' && isManual) {
       await Notification.requestPermission();
     }
-    if (Notification.permission !== 'granted') return;
+    if (Notification.permission === 'denied') {
+      updatePushStatusUI('通知權限已被封鎖，請到手機「設定 → 通知」開啟後再重試。', 'err');
+      return false;
+    }
+    if (Notification.permission !== 'granted') {
+      updatePushStatusUI('尚未開啟背景推播，請按下方「開啟／重試推播」。', 'warn');
+      return false;
+    }
 
     const reg = swRegistration || (await navigator.serviceWorker.ready);
-    if (!reg || !reg.pushManager || !VAPID_PUBLIC_KEY) return;
+    if (!reg || !reg.pushManager || !VAPID_PUBLIC_KEY) {
+      updatePushStatusUI('Service Worker 或推播金鑰尚未就緒。', 'err');
+      return false;
+    }
 
     let sub = await reg.pushManager.getSubscription();
     if (!sub) {
@@ -857,18 +912,73 @@ async function syncPushSubscriptionForCurrentUser() {
       });
     }
 
-    if (sub) {
-      await fetch(DISPATCH_API_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'save_push_subscription',
-          userId: currentUser.id,
-          subscription: sub.toJSON()
-        })
-      });
+    if (!sub) {
+      updatePushStatusUI('建立推播訂閱失敗，請重試。', 'err');
+      return false;
     }
-  } catch (e) {}
+
+    const saveRes = await fetch(DISPATCH_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'save_push_subscription',
+        userId: currentUser.id,
+        subscription: sub.toJSON()
+      })
+    });
+    const saveData = await saveRes.json().catch(() => ({}));
+    if (!saveRes.ok || saveData.success === false) {
+      console.warn('[Push Subscribe Save Fail]', saveRes.status, saveData);
+      updatePushStatusUI(`訂閱儲存失敗：${saveData.error || saveRes.status}`, 'err');
+      return false;
+    }
+
+    updatePushStatusUI('已開啟背景推播（新即時單及新預約單均會通知）', 'ok');
+    return true;
+  } catch (e) {
+    console.warn('[Push Subscribe Fail]', e);
+    updatePushStatusUI(`推播設定失敗：${(e && e.message) || '請重試'}`, 'err');
+    return false;
+  } finally {
+    isSyncingPush = false;
+  }
+}
+
+async function manualEnablePushSubscription() {
+  unlockOrderAlertAudio();
+  const ok = await syncPushSubscriptionForCurrentUser(true);
+  if (ok) {
+    playNewOrderChime(true, 'instant');
+  }
+}
+
+async function testLocalNotification() {
+  unlockOrderAlertAudio();
+  playNewOrderChime(true, 'instant');
+  triggerNewOrderAlert();
+  if (!('Notification' in window) || !('serviceWorker' in navigator)) return;
+  if (Notification.permission !== 'granted') {
+    await syncPushSubscriptionForCurrentUser(true);
+  }
+  if (Notification.permission === 'granted') {
+    try {
+      const reg = swRegistration || (await navigator.serviceWorker.ready);
+      await reg.showNotification('🔔 測試訂單通知', {
+        body: '背景提示訊息設定正常（鎖機時會使用系統預設提示聲）',
+        icon: '/icon192.jpeg',
+        badge: '/icon.jpeg',
+        tag: 'taxi-test-notification',
+        renotify: true,
+        requireInteraction: true,
+        silent: false,
+        vibrate: [200, 100, 200],
+        data: { url: '/driver.html?tab=open' }
+      });
+    } catch (e) {
+      console.warn('[Test Notification Fail]', e);
+      updatePushStatusUI(`測試通知失敗：${(e && e.message) || '請檢查通知設定'}`, 'err');
+    }
+  }
 }
 
 function isDriverAdminUnlockedInSession() {
@@ -1946,8 +2056,9 @@ function onRingtoneSelectChange() {
     localStorage.setItem(RINGTONE_CHOICE_KEY, choice);
   } catch (e) {}
 
+  audioFilesUnlocked = false;
   unlockOrderAlertAudio();
-  playNewOrderChime(true);
+  playNewOrderChime(true, 'instant');
 }
 
 function updateSoundButtonState() {
@@ -1984,15 +2095,43 @@ function unlockOrderAlertAudio() {
       if (AudioContextClass) audioCtx = new AudioContextClass();
     }
     if (audioCtx && audioCtx.state === 'suspended') {
-      audioCtx.resume();
+      audioCtx.resume().catch(() => {});
     }
-    if ('Notification' in window && Notification.permission === 'default') {
-      Notification.requestPermission().catch(() => {});
+    if (!audioFilesUnlocked) {
+      const selectEl = document.getElementById('ringtone-select');
+      const choice = selectEl ? selectEl.value : 'classic_1';
+      const targetSrc = CLASSIC_RINGTONE_FILES[choice];
+      if (targetSrc) {
+        let el = preloadedRingtoneMap[choice];
+        if (!el) {
+          el = new Audio(targetSrc);
+          el.preload = 'auto';
+          preloadedRingtoneMap[choice] = el;
+        }
+        el.muted = true;
+        const p = el.play();
+        if (p && typeof p.then === 'function') {
+          p.then(() => {
+            el.pause();
+            el.currentTime = 0;
+            el.muted = false;
+            audioFilesUnlocked = true;
+          }).catch(() => {
+            el.muted = false;
+          });
+        }
+      } else {
+        audioFilesUnlocked = true;
+      }
+    }
+    if (currentUser && 'Notification' in window && Notification.permission === 'default') {
+      syncPushSubscriptionForCurrentUser(true);
     }
   } catch (e) {}
 }
 
-document.addEventListener('pointerdown', unlockOrderAlertAudio, { once: true });
+document.addEventListener('pointerdown', unlockOrderAlertAudio, { passive: true });
+document.addEventListener('touchstart', unlockOrderAlertAudio, { passive: true });
 
 function playSynthNotes(notes, waveType = 'triangle') {
   const AudioContextClass = window.AudioContext || window.webkitAudioContext;
@@ -2018,7 +2157,7 @@ function playSynthNotes(notes, waveType = 'triangle') {
   });
 }
 
-function playNewOrderChime(forcePreview = false) {
+function playNewOrderChime(forcePreview = false, alertType = 'instant') {
   if (!soundEnabled && !forcePreview) return;
   const selectEl = document.getElementById('ringtone-select');
   const choice = selectEl ? selectEl.value : 'classic_1';
@@ -2029,7 +2168,14 @@ function playNewOrderChime(forcePreview = false) {
         activeRingtoneAudio.pause();
         activeRingtoneAudio.currentTime = 0;
       }
-      const audio = new Audio(CLASSIC_RINGTONE_FILES[choice]);
+      let audio = preloadedRingtoneMap[choice];
+      if (!audio) {
+        audio = new Audio(CLASSIC_RINGTONE_FILES[choice]);
+        audio.preload = 'auto';
+        preloadedRingtoneMap[choice] = audio;
+      }
+      audio.muted = false;
+      audio.currentTime = 0;
       activeRingtoneAudio = audio;
       const p = audio.play();
       if (p && typeof p.catch === 'function') {
@@ -2047,7 +2193,10 @@ function playNewOrderChime(forcePreview = false) {
   if (choice === 'system_voice' && 'speechSynthesis' in window) {
     try {
       window.speechSynthesis.cancel();
-      const utter = new SpeechSynthesisUtterance('有新即時訂單，請盡快接單');
+      const voiceText = alertType === 'both'
+        ? '有新即時及預約訂單，請盡快查看'
+        : (alertType === 'booking' ? '有新預約訂單，請盡快查看' : '有新即時訂單，請盡快接單');
+      const utter = new SpeechSynthesisUtterance(voiceText);
       utter.lang = 'zh-HK';
       utter.rate = 1.05;
       window.speechSynthesis.speak(utter);
@@ -2115,13 +2264,17 @@ function triggerNewOrderAlert() {
 }
 
 function handleNewOrderAlerts(allOrders) {
-  const openList = (Array.isArray(allOrders) ? allOrders : []).filter(o => o.status === 'open');
+  const openList = (Array.isArray(allOrders) ? allOrders : []).filter(o => {
+    if (!o || isOrderCancelled(o)) return false;
+    const st = String(o.status || '').trim().toLowerCase();
+    return st === 'open' || st === 'pending';
+  });
   const currentIds = new Set(openList.map(o => String(o.bookingId || o.booking_id || '')).filter(Boolean));
 
   if (isFirstOrderLoad) {
     knownOrderIds = currentIds;
     isFirstOrderLoad = false;
-    return;
+    return 0;
   }
 
   const newlyArrived = openList.filter(o => {
@@ -2130,11 +2283,32 @@ function handleNewOrderAlerts(allOrders) {
   });
 
   knownOrderIds = currentIds;
+  return newlyArrived.length;
+}
 
-  if (newlyArrived.length > 0) {
-    playNewOrderChime(false);
-    triggerNewOrderAlert();
+function handleNewBookingAlerts(allBookings) {
+  const admin = isCurrentUserAdmin();
+  const alertList = (Array.isArray(allBookings) ? allBookings : []).filter(bk => {
+    if (!bk) return false;
+    const st = String(bk.dispatchStatus || bk.status || '').trim().toLowerCase();
+    if (st === 'completed' || st === 'cancelled' || st === 'canceled') return false;
+    return admin ? !isBookingInProgress(bk) : isBookingRelevantToCurrentDriver(bk);
+  });
+  const currentIds = new Set(alertList.map(getBookingIdentityKey).filter(Boolean));
+
+  if (isFirstBookingLoad) {
+    knownBookingIds = currentIds;
+    isFirstBookingLoad = false;
+    return 0;
   }
+
+  const newlyArrived = alertList.filter(bk => {
+    const key = getBookingIdentityKey(bk);
+    return key && !knownBookingIds.has(key);
+  });
+
+  knownBookingIds = currentIds;
+  return newlyArrived.length;
 }
 
 function applyThemeState(isLight) {
@@ -2259,6 +2433,8 @@ async function loginByCode(code, pin4) {
     if (pwInput) pwInput.value = '';
     isFirstOrderLoad = true;
     knownOrderIds = new Set();
+    isFirstBookingLoad = true;
+    knownBookingIds = new Set();
     enterDashboard();
   } catch (e) {
     setLoginError('連線後端失敗，請檢查 Netlify Function 部署狀態');
@@ -2304,6 +2480,8 @@ function logout() {
   if (pwInput) pwInput.value = '';
   isFirstOrderLoad = true;
   knownOrderIds = new Set();
+  isFirstBookingLoad = true;
+  knownBookingIds = new Set();
   clearAllBadgeElements();
   try {
     localStorage.removeItem('taxi_pwa_user');
@@ -2341,9 +2519,16 @@ function enterDashboard() {
   document.getElementById('current-user-name').innerText = currentUser.name;
   document.getElementById('current-user-plate').innerText = currentUser.plate ? `(${currentUser.plate})` : '';
 
+  if (!initialTabApplied) {
+    initialTabApplied = true;
+    const urlTab = new URLSearchParams(location.search).get('tab');
+    if (urlTab === 'bookings' || urlTab === 'open' || urlTab === 'claimed' || urlTab === 'completed') {
+      currentTab = urlTab;
+    }
+  }
   switchTab(currentTab);
   updateAdminStatusBadges();
-  syncPushSubscriptionForCurrentUser();
+  syncPushSubscriptionForCurrentUser(false);
   refreshOrders();
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = setInterval(refreshOrders, 3000);
@@ -2401,17 +2586,27 @@ async function refreshOrders() {
     const data = await res.json();
     if (res.ok && data.success) {
       syncAvailableDriversFromData(data);
+      let newInstantCount = 0;
+      let newBookingCount = 0;
       if (Array.isArray(data.orders)) {
         orders = data.orders;
-        handleNewOrderAlerts(orders);
+        newInstantCount = handleNewOrderAlerts(orders);
       }
       if (Array.isArray(data.bookings)) {
         const mergedBookings = data.bookings.map(mergeBookingWithLocalMeta);
         bookings = processBookingsCustomerModifications(mergedBookings);
         bookingsError = String(data.bookingsError || '');
+        newBookingCount = handleNewBookingAlerts(bookings);
       } else {
         bookings = [];
         bookingsError = String(data.bookingsError || '');
+      }
+      if (newInstantCount > 0 || newBookingCount > 0) {
+        const alertType = (newInstantCount > 0 && newBookingCount > 0)
+          ? 'both'
+          : (newBookingCount > 0 ? 'booking' : 'instant');
+        playNewOrderChime(false, alertType);
+        triggerNewOrderAlert();
       }
       renderOrders();
     }

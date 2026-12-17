@@ -1,7 +1,7 @@
 // ✅ HTML：網絡優先（確保反閃黑及最新頁面邏輯）
 // ✅ CSS / JS：網絡優先（確保主畫面 App 即時同步最新代碼，離線時 fallback cache）
-// ✅ 圖片 / 字體：緩存優先
-const CACHE_NAME = 'taxi-service-20261209-v1';
+// ✅ 圖片 / 字體 / 鈴聲：緩存優先
+const CACHE_NAME = 'taxi-service-20261217-v1';
 const urlsToCache = [
   '/',
   '/index.html',
@@ -59,7 +59,7 @@ function isCSSorJS(url) {
 }
 
 function isStaticAsset(url) {
-  return /\.(jpe?g|png|gif|webp|svg|ico|woff2?|ttf|otf)(\?.*)?$/i.test(url.pathname);
+  return /\.(jpe?g|png|gif|webp|svg|ico|woff2?|ttf|otf|mp3)(\?.*)?$/i.test(url.pathname);
 }
 
 // ⭐ 用 reload 模式繞過瀏覽器 HTTP 緩存
@@ -120,7 +120,7 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // ── 3) 圖片 / 字體：緩存優先 ──
+  // ── 3) 圖片 / 字體 / 鈴聲：緩存優先 ──
   if (isStaticAsset(url)) {
     event.respondWith(
       caches.match(event.request).then(cached => {
@@ -153,15 +153,17 @@ self.addEventListener('fetch', event => {
 });
 
 // =========================================================
-// 背景推播通知：接收 Web Push 並彈出系統通知
+// 背景推播通知：接收 Web Push 並彈出系統通知（支援即時單及預約單）
 // =========================================================
 self.addEventListener('push', event => {
   event.waitUntil((async () => {
     let payload = {
-      title: '🚨 新即時的士訂單',
-      body: '有新即時訂單待接，請盡快查看',
-      url: '/driver.html',
-      tag: 'new-instant-order'
+      title: '🚨 新的士訂單',
+      body: '有新訂單待接，請盡快查看',
+      url: '/driver.html?tab=open',
+      tag: 'new-taxi-order',
+      orderType: 'instant',
+      tab: 'open'
     };
 
     if (event.data) {
@@ -178,41 +180,71 @@ self.addEventListener('push', event => {
       }
     }
 
-    const title = String(payload.title || '🚨 新即時的士訂單');
+    const title = String(payload.title || '🚨 新的士訂單');
     const options = {
-      body: String(payload.body || '有新即時訂單待接，請盡快查看'),
+      body: String(payload.body || '有新訂單待接，請盡快查看'),
       icon: payload.icon || '/icon192.jpeg',
       badge: payload.badge || '/icon.jpeg',
-      tag: payload.tag || 'new-instant-order',
+      tag: payload.tag || 'new-taxi-order',
       renotify: true,
+      requireInteraction: payload.requireInteraction !== false,
+      silent: false,
+      vibrate: Array.isArray(payload.vibrate) ? payload.vibrate : [200, 100, 200, 100, 300],
       data: {
-        url: payload.url || '/driver.html'
+        url: payload.url || '/driver.html',
+        tab: payload.tab || (payload.orderType === 'booking' ? 'bookings' : 'open'),
+        orderType: payload.orderType || 'instant',
+        bookingId: payload.bookingId || ''
       }
     };
 
     await self.registration.showNotification(title, options);
+
+    // 若接單頁面已開啟於前景，即時通知佢 refreshOrders()（唔會重複響聲）
+    const clientList = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of clientList) {
+      try {
+        if (new URL(client.url).pathname === '/driver.html') {
+          client.postMessage({
+            type: 'PUSH_RECEIVED',
+            orderType: options.data.orderType,
+            bookingId: options.data.bookingId,
+            tab: options.data.tab
+          });
+        }
+      } catch (_) {}
+    }
   })());
 });
 
 // =========================================================
-// 點擊系統通知：開啟或聚焦接單頁面
+// 點擊系統通知：開啟或聚焦接單頁面並切換至對應分頁（唔強制重載）
 // =========================================================
 self.addEventListener('notificationclick', event => {
   event.notification.close();
-  const targetUrl = (event.notification.data && event.notification.data.url) || '/driver.html';
+  const data = event.notification.data || {};
+  const targetUrl = data.url || '/driver.html';
+  let targetTab = data.tab || '';
+  if (!targetTab) {
+    try {
+      targetTab = new URL(targetUrl, self.location.origin).searchParams.get('tab') || '';
+    } catch (_) {}
+  }
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async clientList => {
       for (const client of clientList) {
-        if (client.url.includes('/driver.html')) {
-          if ('focus' in client) {
-            await client.focus();
+        try {
+          if (new URL(client.url).pathname === '/driver.html') {
+            if ('focus' in client) {
+              await client.focus();
+            }
+            if (targetTab) {
+              client.postMessage({ type: 'OPEN_TAB', tab: targetTab });
+            }
+            return client;
           }
-          if ('navigate' in client && !client.url.endsWith(targetUrl)) {
-            return client.navigate(targetUrl);
-          }
-          return client;
-        }
+        } catch (_) {}
       }
       if (self.clients.openWindow) {
         return self.clients.openWindow(targetUrl);
