@@ -164,6 +164,82 @@ async function syncInstantOrderToSupabase(data, bookingId, discordMessageId, tel
   return Array.isArray(inserted) ? inserted[0] : inserted;
 }
 
+async function upsertBookingCalendarSync(data, bookingId, calendarEventId, discordMessageId, telegramMessageId, startIso = null) {
+  if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY || !calendarEventId || !bookingId) {
+    return null;
+  }
+  try {
+    const cleanUrl = SUPABASE_URL.replace(/\/+$/, '');
+    const passengerLabel =
+      [data.contactSurname, data.contactTitle].filter(Boolean).join('') ||
+      [data.surname, data.title].filter(Boolean).join('') ||
+      '客人';
+
+    const stopoversArr = Array.isArray(data.stopoverTexts)
+      ? data.stopoverTexts.map(s => stripTunnelSuffix(String(s).replace(/中途站\d+:\s*/, '')))
+      : (typeof data.stopover === 'string' && data.stopover.trim()
+          ? data.stopover.split(' / ').map(s => stripTunnelSuffix(s.trim())).filter(Boolean)
+          : []);
+
+    let computedStartIso = startIso;
+    if (!computedStartIso && data.date && data.time) {
+      const parsedDt = new Date(data.date + 'T' + data.time + ':00+08:00');
+      if (!Number.isNaN(parsedDt.getTime())) computedStartIso = parsedDt.toISOString();
+    }
+
+    const isStaffBooking = data.isInternalBooking === true || data.isStaffOrder === true;
+    const resolvedFareMode = resolveInstantFareMode(data);
+
+    const row = {
+      calendar_event_id: String(calendarEventId).trim(),
+      booking_id: String(bookingId).trim().replace(/^#/, ''),
+      status: 'active',
+      date: String(data.date || '').trim(),
+      time: String(data.time || '').trim(),
+      start_iso: computedStartIso || null,
+      pickup: stripTunnelSuffix(String(data.pickup || '').trim()),
+      dropoff: stripTunnelSuffix(String(data.dropoff || '').trim()),
+      stopovers: stopoversArr,
+      car_type: String(data.carType || data.selectedCarName || '的士').trim(),
+      fare_mode: resolvedFareMode,
+      estimated_fare: Number(data.totalFare) || 0,
+      tunnel_note: String(data.tunnelNote || '無').trim(),
+      passengers: String(data.passengers || '1 人').trim(),
+      luggages: String(data.luggages || '0 件').trim(),
+      remarks: String(data.remarks || '').trim(),
+      customer_name: passengerLabel,
+      customer_phone: String(data.phone || '').trim(),
+      customer_message: dedupeRouteTunnelSuffixes(String(data.customerMessage || '').trim()),
+      is_staff_order: isStaffBooking,
+      staff_name: isStaffBooking ? String(data.staffName || '管理員').trim() : null,
+      discord_message_id: discordMessageId ? String(discordMessageId).trim() : null,
+      telegram_message_id: telegramMessageId ? String(telegramMessageId).trim() : null,
+      updated_at: new Date().toISOString()
+    };
+
+    const res = await fetch(`${cleanUrl}/rest/v1/booking_calendar_sync?on_conflict=calendar_event_id`, {
+      method: 'POST',
+      headers: {
+        apikey: SUPABASE_SERVICE_ROLE_KEY,
+        Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=merge-duplicates,return=representation'
+      },
+      body: JSON.stringify([row])
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      console.warn(`[BookingSync] 備份寫入失敗 (${res.status}):`, errText);
+      return null;
+    }
+    console.log('✅ 已同步預約單備份至 booking_calendar_sync，bookingId:', bookingId);
+    return true;
+  } catch (e) {
+    console.warn('[BookingSync] 備份寫入出錯（不阻斷落單）：', e.message || e);
+    return null;
+  }
+}
+
 async function patchInstantOrderInSupabase(data, bookingId, discordMessageId, telegramMessageId) {
   if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY || !bookingId) return;
   const cleanUrl = SUPABASE_URL.replace(/\/+$/, '');
@@ -700,13 +776,23 @@ exports.handler = async (event) => {
       if (existing) {
         const oldDiscordId = existing.discordMessageId || (bookingData.oldDiscordMessageId ? String(bookingData.oldDiscordMessageId) : null);
         const oldTelegramId = existing.telegramMessageId || (bookingData.oldTelegramMessageId ? String(bookingData.oldTelegramMessageId) : null);
-        await updateGoogleCalendar(existing, bookingData);
+        const updatedCalEvent = await updateGoogleCalendar(existing, bookingData);
+        let latestDiscordId = oldDiscordId;
+        let latestTelegramId = oldTelegramId;
         if (!SKIP_EXTERNAL_NOTIFY) {
-          await updateDiscordNotification({ ...existing, discordMessageId: oldDiscordId }, bookingData, changedFields, channelType);
-          await updateTelegramNotification({ ...existing, telegramMessageId: oldTelegramId }, bookingData, changedFields, channelType);
+          latestDiscordId = (await updateDiscordNotification({ ...existing, discordMessageId: oldDiscordId }, bookingData, changedFields, channelType)) || oldDiscordId;
+          latestTelegramId = (await updateTelegramNotification({ ...existing, telegramMessageId: oldTelegramId }, bookingData, changedFields, channelType)) || oldTelegramId;
         } else {
           console.log('[Test Mode] 已跳過更新 Discord 及 Telegram 通知');
         }
+        await upsertBookingCalendarSync(
+          bookingData,
+          incomingBookingId,
+          existing.eventId,
+          latestDiscordId,
+          latestTelegramId,
+          updatedCalEvent && updatedCalEvent.start ? updatedCalEvent.start.dateTime : null
+        );
         console.log('訂單已更新：', incomingBookingId);
         return ok({ success: true, bookingId: incomingBookingId, updated: true });
       }
@@ -795,6 +881,14 @@ exports.handler = async (event) => {
         calendarEvent.id,
         discordMessageId || null,
         (tgResult && tgResult.messageId) || null
+      );
+      await upsertBookingCalendarSync(
+        bookingData,
+        newBookingId,
+        calendarEvent.id,
+        discordMessageId || null,
+        (tgResult && tgResult.messageId) || null,
+        calendarEvent.start ? calendarEvent.start.dateTime : null
       );
     }
 
@@ -1001,7 +1095,7 @@ async function updateTelegramNotification(existing, data, changedFields, channel
 
   if (!result.success) {
     console.error('Telegram 新訊息發送失敗，保留舊訊息唔刪');
-    return;
+    return oldMessageId || null;
   }
 
   if (oldMessageId && String(oldMessageId) !== String(result.messageId)) {
@@ -1009,6 +1103,7 @@ async function updateTelegramNotification(existing, data, changedFields, channel
   }
 
   await patchCalendarMessageIds(existing.eventId, null, result.messageId);
+  return result.messageId ? String(result.messageId) : (oldMessageId || null);
 }
 
 async function findExistingBooking(bookingId) {
@@ -1511,10 +1606,11 @@ async function updateDiscordNotification(existing, data, changedFields, channelT
 
   if (!newMessageId) {
     console.error('Discord 新訊息發送失敗，保留舊訊息唔刪');
-    return;
+    return oldMessageId || null;
   }
   if (oldMessageId && String(oldMessageId) !== String(newMessageId)) {
     await deleteDiscordMessage(oldMessageId, channelType);
   }
   await patchCalendarMessageIds(existing.eventId, newMessageId, null);
+  return String(newMessageId);
 }
