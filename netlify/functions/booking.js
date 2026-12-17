@@ -1246,7 +1246,9 @@ async function updateGoogleCalendar(existing, data) {
     'dispatchStatus', 'claimedByAdmin', 'followedByName', 'followedAt',
     'assignedDriverId', 'assignedDriverLoginCode', 'assignedDriverName',
     'assignedDriverPhone', 'assignedDriverPlate', 'assignedAt',
-    'contactedAt', 'contactedByName'
+    'contactedAt', 'contactedByName',
+    'shippedAt', 'shippedByName', 'shippedByPhone',
+    'reminder30Sent'
   ];
   preserveKeys.forEach((k) => {
     if (prevPriv[k] !== undefined && prevPriv[k] !== null && String(prevPriv[k]).trim() !== '') {
@@ -1254,10 +1256,12 @@ async function updateGoogleCalendar(existing, data) {
     }
   });
   const prevDesc = String(existing.existingDescription || '');
-  const preservedTagMatch = prevDesc.match(/[\[［](?:已接手跟進|已指派司機|已指派)[^\]］]*[\]］]/);
-  if (preservedTagMatch && resource.description.indexOf(preservedTagMatch[0]) < 0) {
-    resource.description = resource.description + '\n' + preservedTagMatch[0];
-  }
+  const preservedTags = prevDesc.match(/[\[［](?:已接手跟進|已指派司機|已指派|已出貨)[^\]］]*[\]］]/g) || [];
+  preservedTags.forEach((tag) => {
+    if (resource.description.indexOf(tag) < 0) {
+      resource.description = resource.description + '\n' + tag;
+    }
+  });
   const isStaffEditCal = Boolean(data.isStaffOrder || data.isInternalBooking);
   const calEditorName = isStaffEditCal
     ? String(data.staffName || '管理員').trim()
