@@ -300,6 +300,12 @@ function mergeBookingWithLocalMeta(bk) {
       if (!merged.assignedDriverLoginCode && localPatch.assignedDriverLoginCode) merged.assignedDriverLoginCode = localPatch.assignedDriverLoginCode;
       if (!merged.assignedDriverPlate && localPatch.assignedDriverPlate) merged.assignedDriverPlate = localPatch.assignedDriverPlate;
       if (!merged.assignedDriverPhone && localPatch.assignedDriverPhone) merged.assignedDriverPhone = localPatch.assignedDriverPhone;
+  if (merged.claimedByAdmin === undefined && localPatch.claimedByAdmin !== undefined) merged.claimedByAdmin = localPatch.claimedByAdmin;
+  if (!merged.followedByName && localPatch.followedByName) merged.followedByName = localPatch.followedByName;
+  if (!merged.followedAt && localPatch.followedAt) merged.followedAt = localPatch.followedAt;
+      if (merged.claimedByAdmin === undefined && localPatch.claimedByAdmin !== undefined) merged.claimedByAdmin = localPatch.claimedByAdmin;
+      if (!merged.followedByName && localPatch.followedByName) merged.followedByName = localPatch.followedByName;
+      if (!merged.followedAt && localPatch.followedAt) merged.followedAt = localPatch.followedAt;
       if (!merged.assignedAtIso && localPatch.assignedAtIso) merged.assignedAtIso = localPatch.assignedAtIso;
       if (!merged.contactedByName && localPatch.contactedByName) merged.contactedByName = localPatch.contactedByName;
       if (!merged.contactedAt && localPatch.contactedAt) merged.contactedAt = localPatch.contactedAt;
@@ -3221,14 +3227,55 @@ function buildBookingCardHtml(bk) {
        </div>`
     : '';
 
-  const driverTrackSection = buildDriverTrackSectionHtml(
-    bk,
-    'booking',
-    assignedName,
-    assignedPlate,
-    assignedPhone,
-    `${contactedLine}${shippedLine}`
+  const isAdminClaimedBooking = Boolean(
+    bk.claimedByAdmin === true ||
+    bk.claimedByAdmin === 'true' ||
+    (
+      isClaimed &&
+      bk.claimedByAdmin !== false &&
+      bk.claimedByAdmin !== 'false' &&
+      assignedName &&
+      availableDrivers.some(d =>
+        String(d.role || '').toLowerCase() === 'admin' &&
+        (String(d.id || '') === String(bk.assignedDriverId || '') || String(d.name || '') === assignedName)
+      )
+    )
   );
+
+  let bookingAuditHtml = '';
+  let driverTrackSection = '';
+
+  if (isAdminClaimedBooking) {
+    const followActor = String(bk.followedByName || assignedName || '管理員').trim();
+    const followTime = formatAnyTimestamp(bk.followedAt || bk.followedAtIso || bk.claimedAt || bk.assignedAtIso || '');
+    const auditRows = [];
+    auditRows.push({ label: '已接手跟進', actor: followActor, time: followTime });
+    if (contactedByName || contactedAt) {
+      auditRows.push({ label: '已聯絡', actor: contactedByName || followActor, time: contactedAt });
+    }
+    if (shippedByName || shippedAt) {
+      auditRows.push({ label: '已出貨', actor: shippedByName || followActor, time: shippedAt });
+    }
+    if (isAdmin) {
+      bookingAuditHtml = `<div class="status-audit-box">
+        ${auditRows.map(e => `
+          <div class="status-audit-line">
+            <span><strong>${escapeDriverHtml(e.label)}</strong>${e.actor ? ` · <span class="status-audit-actor">${escapeDriverHtml(e.actor)}</span>` : ''}</span>
+            ${e.time ? `<span class="status-audit-time">${escapeDriverHtml(e.time)}</span>` : ''}
+          </div>
+        `).join('')}
+      </div>`;
+    }
+  } else {
+    driverTrackSection = buildDriverTrackSectionHtml(
+      bk,
+      'booking',
+      assignedName,
+      assignedPlate,
+      assignedPhone,
+      `${contactedLine}${shippedLine}`
+    );
+  }
 
   const scheduledTimeStr = normalize24HourTimeStr(
     [bk.date, bk.time].filter(Boolean).join(' ') || bk.startDisplay || '-'
@@ -3306,6 +3353,7 @@ function buildBookingCardHtml(bk) {
       </div>
 
       ${modifiedBoxHtml}
+      ${bookingAuditHtml}
       ${driverTrackSection}
 
       <div class="booking-time-box">
@@ -3696,6 +3744,9 @@ async function claimBookingOrder(bookingId, eventId) {
   const actorPhone = getCurrentActorPhone();
   const patch = {
     dispatchStatus: 'assigned',
+    claimedByAdmin: isCurrentUserAdmin(),
+    followedByName: currentUser.name || '',
+    followedAt: formatNowHkShort(),
     assignedDriverId: currentUser.id,
     assignedDriverLoginCode: targetCode,
     assignedDriverName: currentUser.name,
@@ -3776,6 +3827,7 @@ async function adminUpdateBooking(bookingId, eventId, subAction, targetDriverLog
   if (subAction === 'assign' || subAction === 'reassign') {
     const patch = {
       dispatchStatus: 'assigned',
+      claimedByAdmin: false,
       assignedDriverId: targetDriver?.id || '',
       assignedDriverLoginCode: targetDriver?.loginCode || targetDriverLoginCode,
       assignedDriverName: targetDriver?.name || targetDriverLoginCode,
