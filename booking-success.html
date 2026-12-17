@@ -563,6 +563,8 @@
 
 let currentLang = localStorage.getItem('taxiLang') || 'zh';
 let isInstantOrder = (new URLSearchParams(window.location.search)).get('instant') === '1';
+let isUpdatedOrderPage = (new URLSearchParams(window.location.search)).get('updated') === '1';
+let isConvertedOrderPage = (new URLSearchParams(window.location.search)).get('converted') === '1';
 let customerMessage = '';
 let changedFields = null;
 let currentOrderStatus = 'pending';
@@ -616,7 +618,9 @@ const translations = {
         btn_call_order_cs: "致電本單客服",
         btn_call_driver: "致電司機",
         status_followed_by: "🚖 狀態：已有同事接手跟進",
-        booking_followed_notice: "稍後我們會透過 <strong class=\"changed-value\">WhatsApp</strong> 或 <strong class=\"changed-value\">電話</strong>\n回覆確認，謝謝！\n閣下可隨時於主頁右下角使用放大鏡功能輸入 <strong class=\"changed-value\">預約編號</strong> 修改訂單，如需協助，請聯絡客服",
+        status_updated_success: "🆗 狀態：訂單已修改成功",
+        booking_followed_notice: "稍後我們會透過\n<strong class=\"changed-value\">WhatsApp</strong> 或 <strong class=\"changed-value\">電話</strong>\n回覆確認，謝謝！\n閣下可隨時於主頁右下角使用放大鏡功能輸入 <strong class=\"changed-value\">預約編號</strong> 修改訂單，如需協助，請聯絡客服",
+        booking_updated_notice: "系統已經成功更新你的訂單資料，謝謝！\n閣下可隨時於主頁右下角使用放大鏡功能輸入 <strong class=\"changed-value\">預約編號</strong> 修改訂單，如需協助，請聯絡客服",
         default_colleague_name: "跟進同事",
         status_completed_header: "✅ 狀態：已完成",
         status_cancelled_header: "❌ 狀態：已取消",
@@ -664,7 +668,9 @@ const translations = {
         btn_call_order_cs: "Call Order Support",
         btn_call_driver: "Call Driver",
         status_followed_by: "🚖 Status: A colleague has taken over follow-up",
-        booking_followed_notice: "We will confirm via <strong class=\"changed-value\">WhatsApp</strong> or <strong class=\"changed-value\">phone</strong> shortly. Thank you!\nYou can edit your order anytime using the magnifying glass at the bottom-right of the home page with your <strong class=\"changed-value\">Booking ID</strong>. For assistance, please contact customer service.",
+        status_updated_success: "🆗 Status: Order Updated Successfully",
+        booking_followed_notice: "We will confirm via\n<strong class=\"changed-value\">WhatsApp</strong> or <strong class=\"changed-value\">phone</strong>\nshortly. Thank you!\nYou can edit your order anytime using the magnifying glass at the bottom-right of the home page with your <strong class=\"changed-value\">Booking ID</strong>. For assistance, please contact customer service.",
+        booking_updated_notice: "The system has successfully updated your order details. Thank you!\nYou can edit your order anytime using the magnifying glass at the bottom-right of the home page with your <strong class=\"changed-value\">Booking ID</strong>. For assistance, please contact customer service.",
         default_colleague_name: "Assigned Colleague",
         status_completed_header: "✅ Status: Completed",
         status_cancelled_header: "❌ Status: Cancelled",
@@ -1150,7 +1156,7 @@ function getStatusHeaderText(normStatus) {
     const t = translations[currentLang] || translations.zh;
     if (normStatus === 'cancelled') return t.status_cancelled_header;
     if (normStatus === 'completed') return t.status_completed_header;
-    if (normStatus === 'followed') return t.status_followed_by;
+    if (normStatus === 'followed') return (isUpdatedOrderPage && !isConvertedOrderPage) ? t.status_updated_success : t.status_followed_by;
     if (normStatus === 'matched') return t.status_matched_header;
     if (normStatus === 'matching') return t.status_matching_header;
     return t.status_pending_header;
@@ -1284,9 +1290,14 @@ function syncStatusSections(normStatus) {
 
     if (noticeEl) {
         if (isFollowed) {
-            noticeEl.innerHTML = t.booking_followed_notice;
+            const useUpdatedNotice = isUpdatedOrderPage && !isConvertedOrderPage;
+            noticeEl.innerHTML = useUpdatedNotice ? t.booking_updated_notice : t.booking_followed_notice;
             noticeEl.classList.remove('hidden');
             noticeEl.classList.add('has-gap');
+            const updatedBannerEl = document.getElementById('updated-banner');
+            if (updatedBannerEl && useUpdatedNotice) {
+                updatedBannerEl.classList.add('hidden');
+            }
         } else {
             const noticeText = getStatusDetailNotice(normStatus);
             noticeEl.textContent = noticeText;
