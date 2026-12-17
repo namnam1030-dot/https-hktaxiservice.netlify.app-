@@ -415,7 +415,7 @@ function formatCalendarBookingEvent(ev) {
   const desc = String(ev.description || '');
   const descAssignMatch = isReleasedPending
     ? null
-    : desc.match(/\[(?:已指派司機|已指派)：\s*([^\]·\n]+)(?:·\s*([^\]]+))?\]/);
+    : desc.match(/[\[［](?:已指派司機|已指派|已接手跟進)[：:\s·•]*([^\]］·•\n]+)(?:[·•]\s*([^\]］]+))?[\]］]/);
 
   const assignedDriverName = isReleasedPending
     ? ''
@@ -813,12 +813,16 @@ async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {} })
       };
 
   let nextDescription = targetEvent.description || '';
+  const assignTagRegex = /\n?[\[［](?:已指派司機|已指派|已接手跟進)[^\]］]*[\]］]/g;
   if (patch.dispatchStatus === 'assigned' && patch.assignedDriverName) {
-    const noteLine = `[已指派：${patch.assignedDriverName}${patch.assignedDriverPlate ? ' · ' + patch.assignedDriverPlate : ''}]`;
-    nextDescription = nextDescription.replace(/\n?\[(?:已指派司機|已指派)：[^\]]*\]/g, '') + `\n${noteLine}`;
+    const isAdminFollow = patch.claimedByAdmin === 'true' || patch.claimedByAdmin === true;
+    const noteLine = isAdminFollow
+      ? `[已接手跟進 • ${patch.followedByName || patch.assignedDriverName}]`
+      : `[已指派：${patch.assignedDriverName}${patch.assignedDriverPlate ? ' · ' + patch.assignedDriverPlate : ''}]`;
+    nextDescription = nextDescription.replace(assignTagRegex, '') + `\n${noteLine}`;
   } else if (isRelease) {
     nextDescription = nextDescription
-      .replace(/\n?\[(?:已指派司機|已指派)：[^\]]*\]/g, '')
+      .replace(assignTagRegex, '')
       .replace(/\n?\[(?:已聯絡|預約已完成)[^\]]*\]/g, '')
       .trim();
   } else if (patch.dispatchStatus === 'contacted' || patch.dispatchStatus === 'completed') {
