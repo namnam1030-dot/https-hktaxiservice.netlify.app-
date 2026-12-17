@@ -1490,9 +1490,9 @@ async function refreshBookingAssignmentFromDispatch(bookingId) {
     assignedDriverName = String(nextDriver || '').trim();
     assignedDriverPhone = String(nextPhone || '').trim();
 
-    const nextCancelledBy = b.cancelledBy || b.cancelled_by || b.cancelReason || b.cancel_reason || '';
-    if (nextCancelledBy !== undefined && nextCancelledBy !== null) {
-        cancelledByReason = String(nextCancelledBy).trim();
+    const nextCancelledBy = String(b.cancelledBy || b.cancelled_by || b.cancelReason || b.cancel_reason || '').trim();
+    if (nextCancelledBy) {
+        cancelledByReason = nextCancelledBy;
     }
 
     const isShippedBk = ds === 'shipped' || isExplicitlyShippedByAdmin(b, {});
@@ -1691,6 +1691,10 @@ async function cancelBookingOrderOnServer(bookingId, phone) {
     const cleanId = String(bookingId || '').trim().replace(/^#/, '');
     const cleanPhone = String(phone || '').trim();
     const endpoints = [
+        {
+            url: '/.netlify/functions/dispatch',
+            payload: { action: 'customer_cancel_booking', bookingId: cleanId, phone: cleanPhone }
+        },
         {
             url: '/.netlify/functions/passenger-order',
             payload: { action: 'cancel', bookingId: cleanId, phone: cleanPhone }
