@@ -300,10 +300,7 @@ function mergeBookingWithLocalMeta(bk) {
       if (!merged.assignedDriverLoginCode && localPatch.assignedDriverLoginCode) merged.assignedDriverLoginCode = localPatch.assignedDriverLoginCode;
       if (!merged.assignedDriverPlate && localPatch.assignedDriverPlate) merged.assignedDriverPlate = localPatch.assignedDriverPlate;
       if (!merged.assignedDriverPhone && localPatch.assignedDriverPhone) merged.assignedDriverPhone = localPatch.assignedDriverPhone;
-  if (merged.claimedByAdmin === undefined && localPatch.claimedByAdmin !== undefined) merged.claimedByAdmin = localPatch.claimedByAdmin;
-  if (!merged.followedByName && localPatch.followedByName) merged.followedByName = localPatch.followedByName;
-  if (!merged.followedAt && localPatch.followedAt) merged.followedAt = localPatch.followedAt;
-      if (merged.claimedByAdmin === undefined && localPatch.claimedByAdmin !== undefined) merged.claimedByAdmin = localPatch.claimedByAdmin;
+      if (localPatch.claimedByAdmin !== undefined) merged.claimedByAdmin = localPatch.claimedByAdmin;
       if (!merged.followedByName && localPatch.followedByName) merged.followedByName = localPatch.followedByName;
       if (!merged.followedAt && localPatch.followedAt) merged.followedAt = localPatch.followedAt;
       if (!merged.assignedAtIso && localPatch.assignedAtIso) merged.assignedAtIso = localPatch.assignedAtIso;
