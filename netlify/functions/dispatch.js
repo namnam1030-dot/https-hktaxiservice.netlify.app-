@@ -568,6 +568,7 @@ function formatCalendarBookingEvent(ev) {
     contactedAt: contactedAtDisplay,
     contactedAtIso,
     contactedByName,
+    reminder30Sent: priv.reminder30Sent === 'true',
     description: ev.description || '',
     htmlLink: ev.htmlLink || ''
   };
@@ -809,7 +810,8 @@ async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {} })
         ...(patch.followedByName !== undefined ? { followedByName: String(patch.followedByName) } : {}),
         ...(patch.followedAt !== undefined ? { followedAt: String(patch.followedAt) } : {}),
         ...(patch.cancelledAt !== undefined ? { cancelledAt: String(patch.cancelledAt) } : {}),
-        ...(patch.cancelledBy !== undefined ? { cancelledBy: String(patch.cancelledBy) } : {})
+        ...(patch.cancelledBy !== undefined ? { cancelledBy: String(patch.cancelledBy) } : {}),
+        ...(patch.reminder30Sent !== undefined ? { reminder30Sent: String(patch.reminder30Sent) } : {})
       };
 
   let nextDescription = targetEvent.description || '';
@@ -823,13 +825,13 @@ async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {} })
   } else if (isRelease) {
     nextDescription = nextDescription
       .replace(assignTagRegex, '')
-      .replace(/\n?\[(?:已聯絡|預約已完成)[^\]]*\]/g, '')
+      .replace(/\n?\[(?:已聯絡|已完成|預約已完成)[^\]]*\]/g, '')
       .trim();
   } else if (patch.dispatchStatus === 'contacted' || patch.dispatchStatus === 'completed') {
     const timeLabel = formatTimeHK(patch.contactedAt || nowIso) || '';
     const actorLabel = patch.contactedByName || existingPriv.contactedByName || '同事';
-    const contactLine = `[已聯絡：${actorLabel}${timeLabel ? ' · ' + timeLabel : ''}]`;
-    nextDescription = nextDescription.replace(/\n?\[(?:已聯絡|預約已完成)[^\]]*\]/g, '') + `\n${contactLine}`;
+    const contactLine = `[已完成：${actorLabel}${timeLabel ? ' · ' + timeLabel : ''}]`;
+    nextDescription = nextDescription.replace(/\n?\[(?:已聯絡|已完成|預約已完成)[^\]]*\]/g, '') + `\n${contactLine}`;
   }
 
   const patchRes = await calendar.events.patch({
@@ -1646,6 +1648,7 @@ exports.handler = async function (event) {
     const isBooking = orderType === 'booking';
     const isReleased = Boolean(options.isReleased || order.isReleased);
     const isConvertedFromInstant = Boolean(options.isConvertedFromInstant || order.isConvertedFromInstant);
+    const isReminder30 = Boolean(options.isReminder30 || order.isReminder30);
 
     const activeProfiles = await sbRequest(
       'profiles?select=id,role,is_active,is_approved&limit=200'
@@ -1653,7 +1656,12 @@ exports.handler = async function (event) {
 
     const eligibleUserIds = new Set(
       (Array.isArray(activeProfiles) ? activeProfiles : [])
-        .filter((p) => p.is_active !== false && (p.role === 'admin' || p.is_approved !== false))
+        .filter((p) => {
+          if (!p || p.is_active === false) return false;
+          const isAdmin = String(p.role || '').toLowerCase() === 'admin';
+          if (isBooking) return isAdmin;
+          return isAdmin || p.is_approved !== false;
+        })
         .map((p) => String(p.id))
     );
 
@@ -1686,7 +1694,8 @@ exports.handler = async function (event) {
 
     let titleText = `🚨 新即時單 #${bookingId}`;
     if (isBooking) {
-      if (isReleased) titleText = `🔄 放出預約單 #${bookingId}`;
+      if (isReminder30) titleText = `⏰ 預約單30分鐘內出發 #${bookingId}`;
+      else if (isReleased) titleText = `🔄 放出預約單 #${bookingId}`;
       else if (isConvertedFromInstant) titleText = `🔄 即時轉預約 #${bookingId}`;
       else titleText = `📅 新預約單 #${bookingId}`;
     } else if (isReleased) {
@@ -1699,7 +1708,7 @@ exports.handler = async function (event) {
       body: bodyText,
       icon: '/icon192.jpeg',
       badge: '/icon.jpeg',
-      tag: `${isBooking ? 'booking' : 'instant'}-${bookingId}`,
+      tag: `${isReminder30 ? 'reminder30' : (isBooking ? 'booking' : 'instant')}-${bookingId}`,
       renotify: true,
       requireInteraction: true,
       silent: false,
@@ -2345,6 +2354,32 @@ exports.handler = async function (event) {
         } catch {
           lastSeenMap = {};
         }
+      }
+
+      // 檢查 30 分鐘內即將出發且未發送提醒嘅預約單，自動發送 Web Push 提醒
+      const nowForRem = Date.now();
+      const dueSoonBookings = (Array.isArray(allCalendarBookings) ? allCalendarBookings : []).filter((bk) => {
+        if (!bk || bk.reminder30Sent || isBookingCompletedOrContacted(bk) || isBookingCancelled(bk)) return false;
+        const startMs = bk.startIso ? Date.parse(bk.startIso) : NaN;
+        if (!Number.isFinite(startMs)) return false;
+        const diffMs = startMs - nowForRem;
+        return diffMs > 0 && diffMs <= 30 * 60 * 1000;
+      });
+      if (dueSoonBookings.length > 0) {
+        await Promise.allSettled(
+          dueSoonBookings.map(async (bk) => {
+            await updateCalendarBookingDispatch({
+              eventId: bk.id,
+              bookingId: bk.bookingId,
+              patch: { reminder30Sent: 'true' }
+            }).catch(() => {});
+            bk.reminder30Sent = true;
+            await broadcastNewOrderPush(bk, {
+              orderType: 'booking',
+              isReminder30: true
+            }).catch(() => {});
+          })
+        );
       }
 
       const filteredProfileBookings = filterBookingsForProfile(allCalendarBookings, profile);
@@ -3513,8 +3548,22 @@ exports.handler = async function (event) {
             contactedByName: ''
           };
         } else if (subAction === 'contacted' || subAction === 'complete') {
+          if (subAction === 'complete') {
+            const checkEv = await findCalendarBookingEvent({ eventId: body.eventId, bookingId }).catch(() => null);
+            if (checkEv) {
+              const checkPriv = (checkEv.extendedProperties && checkEv.extendedProperties.private) || {};
+              const startMs = parseBookingStartMs(checkEv, checkPriv);
+              if (startMs !== null && startMs > Date.now()) {
+                return {
+                  statusCode: 409,
+                  headers,
+                  body: JSON.stringify({ success: false, error: '未到預約時間，禁止提前按完成' })
+                };
+              }
+            }
+          }
           patch = {
-            dispatchStatus: 'contacted',
+            dispatchStatus: subAction === 'complete' ? 'completed' : 'contacted',
             contactedAt: new Date().toISOString(),
             contactedByName: actorName
           };
