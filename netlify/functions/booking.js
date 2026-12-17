@@ -76,7 +76,7 @@ function getCalendarClient() {
 
 function parseDiscordWebhook(url) {
   if (!url) return null;
-  const m = url.match(/\/webhooks\/(\d+)\/([^\/?]+)/);
+  const m = String(url).trim().match(/\/webhooks\/(\d+)\/([^\/?#]+)/);
   return m ? { id: m[1], token: m[2] } : null;
 }
 
@@ -332,7 +332,7 @@ async function notifyNewInstantOrderDispatch(event, bookingData, bookingId, inse
   return notifyDispatchNewOrder(event, bookingData, bookingId, insertedRow, { orderType: 'instant' });
 }
 
-async function cancelConvertedInstantOrder(instantBookingId, newBookingId) {
+async function cancelConvertedInstantOrder(instantBookingId, newBookingId, fallbackMsgIds = {}) {
   if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY || !instantBookingId) {
     console.warn('[ConvertInstant] 缺少 Supabase 設定或 instantBookingId，已跳過');
     return;
@@ -360,44 +360,55 @@ async function cancelConvertedInstantOrder(instantBookingId, newBookingId) {
       telegram_message_id: existingRow.telegram_message_id
     } : '搵唔到紀錄');
 
-    const patchRes = await fetch(
-      `${cleanUrl}/rest/v1/instant_orders?booking_id=eq.${encodeURIComponent(cleanId)}`,
-      {
-        method: 'PATCH',
-        headers: {
-          apikey: SUPABASE_SERVICE_ROLE_KEY,
-          Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
-          'Content-Type': 'application/json',
-          Prefer: 'return=representation'
-        },
-        body: JSON.stringify({
-          status: 'cancelled',
-          cancelled_by: '即時單轉預約單',
-          cancelled_at: new Date().toISOString(),
-          remarks: existingRow && existingRow.remarks
-            ? `${existingRow.remarks}（已轉為預約單 #${newBookingId}）`
-            : `已轉為預約單 #${newBookingId}`
-        })
-      }
-    );
+    const prevStatus = String(existingRow?.status || '').trim().toLowerCase();
+    if (prevStatus !== 'cancelled' && prevStatus !== 'canceled' && prevStatus !== 'cancelled_by_customer') {
+      const patchRes = await fetch(
+        `${cleanUrl}/rest/v1/instant_orders?booking_id=eq.${encodeURIComponent(cleanId)}`,
+        {
+          method: 'PATCH',
+          headers: {
+            apikey: SUPABASE_SERVICE_ROLE_KEY,
+            Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+            'Content-Type': 'application/json',
+            Prefer: 'return=representation'
+          },
+          body: JSON.stringify({
+            status: 'cancelled',
+            cancelled_by: '即時單轉預約單',
+            cancelled_at: new Date().toISOString(),
+            remarks: existingRow && existingRow.remarks
+              ? `${existingRow.remarks}（已轉為預約單 #${newBookingId}）`
+              : `已轉為預約單 #${newBookingId}`
+          })
+        }
+      );
 
-    if (patchRes.ok) {
-      console.log(`✅ 已將即時單 #${cleanId} 標記為 cancelled（轉為預約單 #${newBookingId}）`);
-    } else {
-      const errText = await patchRes.text().catch(() => '');
-      console.warn(`[ConvertInstant] 更新即時單狀態失敗 (${patchRes.status}):`, errText);
+      if (patchRes.ok) {
+        console.log(`✅ 已將即時單 #${cleanId} 標記為 cancelled（轉為預約單 #${newBookingId}）`);
+      } else {
+        const errText = await patchRes.text().catch(() => '');
+        console.warn(`[ConvertInstant] 更新即時單狀態失敗 (${patchRes.status}):`, errText);
+      }
     }
 
-    if (existingRow && !SKIP_EXTERNAL_NOTIFY) {
-      if (existingRow.discord_message_id) {
-        await deleteDiscordMessage(existingRow.discord_message_id, 'instant');
+    if (!SKIP_EXTERNAL_NOTIFY) {
+      const dcMsgId = existingRow?.discord_message_id || fallbackMsgIds.discordMessageId || null;
+      const tgMsgId = existingRow?.telegram_message_id || fallbackMsgIds.telegramMessageId || null;
+      const tasks = [];
+
+      if (dcMsgId) {
+        tasks.push(deleteDiscordMessage(dcMsgId, 'instant'));
       } else {
         console.warn(`[ConvertInstant] 即時單 #${cleanId} 冇 discord_message_id，無法刪 Discord 訊息`);
       }
-      if (existingRow.telegram_message_id) {
-        await deleteTelegramMessage(existingRow.telegram_message_id, 'instant');
+      if (tgMsgId) {
+        tasks.push(deleteTelegramMessage(tgMsgId, 'instant'));
       } else {
         console.warn(`[ConvertInstant] 即時單 #${cleanId} 冇 telegram_message_id，無法刪 Telegram 訊息`);
+      }
+
+      if (tasks.length > 0) {
+        await Promise.allSettled(tasks);
       }
     }
   } catch (e) {
@@ -787,6 +798,13 @@ exports.handler = async (event) => {
       );
     }
 
+    const isOrderTypeConvert = Boolean(
+      changedFields &&
+      changedFields.orderType &&
+      /即時/.test(String(changedFields.orderType.old || '')) &&
+      /預約/.test(String(changedFields.orderType.new || ''))
+    );
+
     let instantIdToCancel = convertedFromInstantId;
 
     if (!instantIdToCancel && newBookingId && SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY) {
@@ -794,7 +812,7 @@ exports.handler = async (event) => {
         const cleanUrl = SUPABASE_URL.replace(/\/+$/, '');
         const cleanLookupId = String(newBookingId).trim().replace(/^#/, '');
         const checkRes = await fetch(
-          `${cleanUrl}/rest/v1/instant_orders?booking_id=eq.${encodeURIComponent(cleanLookupId)}&select=booking_id,status&limit=1`,
+          `${cleanUrl}/rest/v1/instant_orders?booking_id=eq.${encodeURIComponent(cleanLookupId)}&select=booking_id,status,shipped_at,matched_at&limit=1`,
           {
             headers: {
               apikey: SUPABASE_SERVICE_ROLE_KEY,
@@ -803,9 +821,18 @@ exports.handler = async (event) => {
           }
         );
         const checkRows = checkRes.ok ? await checkRes.json().catch(() => []) : [];
-        if (Array.isArray(checkRows) && checkRows[0] && checkRows[0].status === 'open') {
-          instantIdToCancel = String(checkRows[0].booking_id).trim();
-          console.log(`[ConvertInstant Auto] 偵測到未取消嘅即時單 #${instantIdToCancel}，將自動轉單清理`);
+        const matchedInstant = Array.isArray(checkRows) ? checkRows[0] : null;
+        if (matchedInstant) {
+          const st = String(matchedInstant.status || '').trim().toLowerCase();
+          const isUnshippedActive =
+            st === 'open' ||
+            st === 'pending' ||
+            st === 'matching' ||
+            (st === 'claimed' && !matchedInstant.shipped_at && !matchedInstant.matched_at);
+          if (isUnshippedActive || isOrderTypeConvert) {
+            instantIdToCancel = String(matchedInstant.booking_id).trim();
+            console.log(`[ConvertInstant Auto] 偵測到即時單 #${instantIdToCancel}（status=${st}），將自動轉單清理`);
+          }
         }
       } catch (autoErr) {
         console.warn('[ConvertInstant Auto] 檢查舊即時單出錯：', autoErr.message || autoErr);
@@ -813,17 +840,25 @@ exports.handler = async (event) => {
     }
 
     if (instantIdToCancel) {
-      await cancelConvertedInstantOrder(instantIdToCancel, newBookingId);
+      await cancelConvertedInstantOrder(instantIdToCancel, newBookingId, {
+        discordMessageId: bookingData.oldDiscordMessageId || null,
+        telegramMessageId: bookingData.oldTelegramMessageId || null
+      });
     }
 
-    if (!isEdit) {
+    if (!isEdit || Boolean(instantIdToCancel)) {
       await notifyDispatchNewOrder(event, bookingData, newBookingId, null, {
         orderType: 'booking',
         isConvertedFromInstant: Boolean(instantIdToCancel)
       });
     }
 
-    return ok({ success: true, bookingId: newBookingId, updated: isEdit || !!instantIdToCancel });
+    return ok({
+      success: true,
+      bookingId: newBookingId,
+      updated: isEdit || !!instantIdToCancel,
+      instantOrderCancelled: Boolean(instantIdToCancel)
+    });
 
   } catch (error) {
     console.error('處理訂單時出錯：', error);
