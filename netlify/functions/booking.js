@@ -267,7 +267,7 @@ async function patchInstantOrderInSupabase(data, bookingId, discordMessageId, te
   }
 }
 
-async function notifyNewInstantOrderDispatch(event, bookingData, bookingId, insertedRow) {
+async function notifyDispatchNewOrder(event, bookingData, bookingId, insertedRow, options = {}) {
   try {
     const proto =
       (event && event.headers && (event.headers['x-forwarded-proto'] || event.headers['X-Forwarded-Proto'])) ||
@@ -280,10 +280,12 @@ async function notifyNewInstantOrderDispatch(event, bookingData, bookingId, inse
       return;
     }
 
+    const orderType = options.orderType === 'booking' ? 'booking' : 'instant';
+    const isConvertedFromInstant = Boolean(options.isConvertedFromInstant);
     const dispatchUrl = `${proto}://${host}/.netlify/functions/dispatch`;
-    const orderPayload = insertedRow || {
+    const basePayload = insertedRow || {
       booking_id: String(bookingId),
-      status: 'open',
+      status: orderType === 'booking' ? 'pending' : 'open',
       pickup: stripTunnelSuffix(String(bookingData.pickup || '').trim()),
       dropoff: stripTunnelSuffix(String(bookingData.dropoff || '').trim()),
       car_type: String(bookingData.carType || bookingData.selectedCarName || '的士').trim(),
@@ -293,12 +295,22 @@ async function notifyNewInstantOrderDispatch(event, bookingData, bookingId, inse
       remarks: String(bookingData.remarks || '').trim(),
       customer_message: dedupeRouteTunnelSuffixes(String(bookingData.customerMessage || '').trim())
     };
+    const orderPayload = {
+      ...basePayload,
+      orderType,
+      isBookingOrder: orderType === 'booking',
+      date: orderType === 'booking' ? String(bookingData.date || '').trim() : '',
+      time: orderType === 'booking' ? String(bookingData.time || '').trim() : '',
+      isConvertedFromInstant
+    };
 
     const res = await fetch(dispatchUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         action: 'notify_new_order',
+        orderType,
+        isConvertedFromInstant,
         bookingId: String(bookingId),
         order: orderPayload
       })
@@ -306,13 +318,18 @@ async function notifyNewInstantOrderDispatch(event, bookingData, bookingId, inse
 
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
-      console.warn(`[Dispatch Notify] 呼叫 dispatch 失敗 (${res.status}):`, errText);
+      console.warn(`[Dispatch Notify] 呼叫 dispatch 失敗 (${orderType}, ${res.status}):`, errText);
     } else {
-      console.log('✅ 已觸發 dispatch notify_new_order，bookingId:', bookingId);
+      const resJson = await res.json().catch(() => ({}));
+      console.log(`✅ 已觸發 dispatch notify_new_order (${orderType})，bookingId:`, bookingId, resJson.push || '');
     }
   } catch (e) {
     console.warn('[Dispatch Notify] 觸發推播時出錯（不阻斷落單）：', e.message || e);
   }
+}
+
+async function notifyNewInstantOrderDispatch(event, bookingData, bookingId, insertedRow) {
+  return notifyDispatchNewOrder(event, bookingData, bookingId, insertedRow, { orderType: 'instant' });
 }
 
 async function cancelConvertedInstantOrder(instantBookingId, newBookingId) {
@@ -797,6 +814,13 @@ exports.handler = async (event) => {
 
     if (instantIdToCancel) {
       await cancelConvertedInstantOrder(instantIdToCancel, newBookingId);
+    }
+
+    if (!isEdit) {
+      await notifyDispatchNewOrder(event, bookingData, newBookingId, null, {
+        orderType: 'booking',
+        isConvertedFromInstant: Boolean(instantIdToCancel)
+      });
     }
 
     return ok({ success: true, bookingId: newBookingId, updated: isEdit || !!instantIdToCancel });
