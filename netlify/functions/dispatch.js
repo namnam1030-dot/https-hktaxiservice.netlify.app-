@@ -856,8 +856,13 @@ function parseDiscordWebhook(url) {
   return m ? { id: m[1], token: m[2] } : null;
 }
 
-async function cleanupExternalMessagesOnCancel(meta = {}) {
+async function cleanupExternalMessagesOnCancel(meta = {}, channelType = '') {
   if (process.env.SKIP_EXTERNAL_NOTIFY === 'true' || !meta) return;
+
+  const resolvedChannel = String(
+    channelType || meta.orderType || meta.order_type || (meta.isBookingOrder ? 'booking' : '')
+  ).trim().toLowerCase();
+  const isBooking = resolvedChannel === 'booking';
 
   const tgToken = process.env.TELEGRAM_BOT_TOKEN;
   const tgChatId =
@@ -865,7 +870,7 @@ async function cleanupExternalMessagesOnCancel(meta = {}) {
     meta.tg_chat_id ||
     meta.telegramChatId ||
     meta.tgChatId ||
-    process.env.TELEGRAM_CHAT_ID_INSTANT;
+    (isBooking ? process.env.TELEGRAM_CHAT_ID_BOOKING : process.env.TELEGRAM_CHAT_ID_INSTANT);
   const tgMsgId =
     meta.telegram_message_id ||
     meta.tg_message_id ||
@@ -886,7 +891,9 @@ async function cleanupExternalMessagesOnCancel(meta = {}) {
     meta.discordMessageId ||
     meta.dcMessageId ||
     '';
-  const dcWebhook = process.env.DISCORD_WEBHOOK_INSTANT || '';
+  const dcWebhook = String(
+    (isBooking ? process.env.DISCORD_WEBHOOK_BOOKING : process.env.DISCORD_WEBHOOK_INSTANT) || ''
+  ).trim();
 
   const tasks = [];
 
@@ -901,9 +908,18 @@ async function cleanupExternalMessagesOnCancel(meta = {}) {
             chat_id: String(tgChatId),
             message_id: parsedId
           })
-        }).catch(() => {})
+        })
+          .then(async (res) => {
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || data.ok === false) {
+              console.warn('[TG CANCEL DELETE FAIL]', { resolvedChannel, parsedId, desc: data.description || res.status });
+            }
+          })
+          .catch((e) => console.warn('[TG CANCEL DELETE ERR]', e?.message || e))
       );
     }
+  } else if (tgMsgId) {
+    console.warn('[TG CANCEL DELETE SKIP] 缺少 TELEGRAM_BOT_TOKEN 或 chatId', { resolvedChannel, isBooking });
   }
 
   if (dcMsgId) {
@@ -913,7 +929,13 @@ async function cleanupExternalMessagesOnCancel(meta = {}) {
         fetch(`https://discord.com/api/v10/channels/${encodeURIComponent(String(dcChannelId).trim())}/messages/${encodeURIComponent(cleanDcMsgId)}`, {
           method: 'DELETE',
           headers: { Authorization: `Bot ${dcBotToken}` }
-        }).catch(() => {})
+        })
+          .then(async (res) => {
+            if (!res.ok && res.status !== 404) {
+              console.warn('[DC BOT CANCEL DELETE FAIL]', { resolvedChannel, cleanDcMsgId, status: res.status });
+            }
+          })
+          .catch((e) => console.warn('[DC BOT CANCEL DELETE ERR]', e?.message || e))
       );
     } else {
       const wh = parseDiscordWebhook(dcWebhook);
@@ -921,8 +943,17 @@ async function cleanupExternalMessagesOnCancel(meta = {}) {
         tasks.push(
           fetch(`https://discord.com/api/webhooks/${wh.id}/${wh.token}/messages/${encodeURIComponent(cleanDcMsgId)}`, {
             method: 'DELETE'
-          }).catch(() => {})
+          })
+            .then(async (res) => {
+              if (!res.ok && res.status !== 404) {
+                const txt = await res.text().catch(() => '');
+                console.warn('[DC WH CANCEL DELETE FAIL]', { resolvedChannel, cleanDcMsgId, status: res.status, txt });
+              }
+            })
+            .catch((e) => console.warn('[DC WH CANCEL DELETE ERR]', e?.message || e))
         );
+      } else {
+        console.warn('[DC CANCEL DELETE SKIP] 無法解析 webhook', { resolvedChannel, isBooking });
       }
     }
   }
@@ -2162,7 +2193,7 @@ exports.handler = async function (event) {
               };
               updatedRows[i] = mergedRow;
               await Promise.allSettled([
-                cleanupExternalMessagesOnCancel(mergedRow),
+                cleanupExternalMessagesOnCancel(mergedRow, 'instant'),
                 deleteCalendarEventSafe({
                   eventId: mergedRow.calendar_event_id || mergedRow.google_event_id,
                   bookingId: bookingIdStr
@@ -2421,7 +2452,7 @@ exports.handler = async function (event) {
         const formattedBk = formatCalendarBookingEvent(targetEv);
         await archiveCancelledBookingToSupabase(formattedBk, '客人自行取消', nowIso);
         await Promise.allSettled([
-          cleanupExternalMessagesOnCancel(priv),
+          cleanupExternalMessagesOnCancel(priv, 'booking'),
           deleteCalendarEventSafe({ eventId: targetEv.id, bookingId: cleanBookingId })
         ]);
         return {
@@ -3328,7 +3359,7 @@ exports.handler = async function (event) {
 
         const targetMeta = existingRow || body;
         await Promise.allSettled([
-          cleanupExternalMessagesOnCancel(targetMeta),
+          cleanupExternalMessagesOnCancel(targetMeta, 'instant'),
           deleteCalendarEventSafe({
             eventId: existingRow?.calendar_event_id || existingRow?.google_event_id || body.eventId,
             bookingId: cleanBookingId
@@ -3403,8 +3434,12 @@ exports.handler = async function (event) {
         if (targetEv) {
           await archiveCancelledBookingToSupabase(formatCalendarBookingEvent(targetEv), cancelActorName, new Date().toISOString());
         }
+        const cancelMeta = { ...body };
+        Object.entries(priv).forEach(([k, v]) => {
+          if (v !== undefined && v !== null && String(v).trim() !== '') cancelMeta[k] = v;
+        });
         await Promise.allSettled([
-          cleanupExternalMessagesOnCancel({ ...priv, ...body }),
+          cleanupExternalMessagesOnCancel(cancelMeta, 'booking'),
           deleteCalendarEventSafe({ eventId: targetEv?.id || cleanEventId, bookingId: cleanBookingId })
         ]);
 
@@ -3490,8 +3525,12 @@ exports.handler = async function (event) {
           if (targetEv) {
             await archiveCancelledBookingToSupabase(formatCalendarBookingEvent(targetEv), actorName, nowIso);
           }
+          const cancelMeta = { ...body };
+          Object.entries(priv).forEach(([k, v]) => {
+            if (v !== undefined && v !== null && String(v).trim() !== '') cancelMeta[k] = v;
+          });
           await Promise.allSettled([
-            cleanupExternalMessagesOnCancel({ ...priv, ...body }),
+            cleanupExternalMessagesOnCancel(cancelMeta, 'booking'),
             deleteCalendarEventSafe({ eventId: targetEv?.id || body.eventId, bookingId })
           ]);
           return {
@@ -3907,7 +3946,7 @@ exports.handler = async function (event) {
 
         const targetMeta = existingRow || body;
         await Promise.allSettled([
-          cleanupExternalMessagesOnCancel(targetMeta),
+          cleanupExternalMessagesOnCancel(targetMeta, 'instant'),
           deleteCalendarEventSafe({
             eventId: existingRow?.calendar_event_id || existingRow?.google_event_id || body.eventId,
             bookingId: cleanBookingId
