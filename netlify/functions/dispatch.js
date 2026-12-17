@@ -1570,7 +1570,7 @@ exports.handler = async function (event) {
     const p256dh = String(sub.keys?.p256dh || '').trim();
     const auth = String(sub.keys?.auth || '').trim();
 
-    if (!userId || !endpoint || !p256dh || !auth) {
+    if (!userId || !isUuid(userId) || !endpoint || !p256dh || !auth) {
       return {
         statusCode: 400,
         headers,
@@ -1601,12 +1601,20 @@ exports.handler = async function (event) {
     };
   }
 
-  async function broadcastNewOrderPush(order) {
+  async function broadcastNewOrderPush(order, options = {}) {
     if (!process.env.VAPID_PUBLIC_KEY || !process.env.VAPID_PRIVATE_KEY || !order) {
       return { sentCount: 0, failedCount: 0, skipped: 'missing_config' };
     }
 
     const bookingId = order.bookingId || order.booking_id || '新訂單';
+    const orderType = String(
+      options.orderType ||
+      order.orderType ||
+      (order.isBookingOrder ? 'booking' : 'instant')
+    ).trim().toLowerCase();
+    const isBooking = orderType === 'booking';
+    const isReleased = Boolean(options.isReleased || order.isReleased);
+    const isConvertedFromInstant = Boolean(options.isConvertedFromInstant || order.isConvertedFromInstant);
 
     const activeProfiles = await sbRequest(
       'profiles?select=id,role,is_active,is_approved&limit=200'
@@ -1638,14 +1646,37 @@ exports.handler = async function (event) {
     const dropoff = order.dropoff || '未填終點';
     const fareVal = order.estimatedFare ?? order.estimated_fare;
     const fareText = fareVal ? ` · 預計 $${fareVal}` : '';
+    const schedTime = isBooking
+      ? ([order.date, order.time].filter(Boolean).join(' ') || String(order.startDisplay || '').trim())
+      : '';
+    const bodyText = isBooking
+      ? `${schedTime ? `${schedTime}｜` : ''}${pickup} → ${dropoff}${fareText}`
+      : `${pickup} → ${dropoff}${fareText}`;
 
+    let titleText = `🚨 新即時單 #${bookingId}`;
+    if (isBooking) {
+      if (isReleased) titleText = `🔄 放出預約單 #${bookingId}`;
+      else if (isConvertedFromInstant) titleText = `🔄 即時轉預約 #${bookingId}`;
+      else titleText = `📅 新預約單 #${bookingId}`;
+    } else if (isReleased) {
+      titleText = `🔄 放出即時單 #${bookingId}`;
+    }
+
+    const targetTab = isBooking ? 'bookings' : 'open';
     const payload = JSON.stringify({
-      title: `🚨 新即時單 #${bookingId}`,
-      body: `${pickup} → ${dropoff}${fareText}`,
+      title: titleText,
+      body: bodyText,
       icon: '/icon192.jpeg',
       badge: '/icon.jpeg',
-      tag: `order-${bookingId}`,
-      url: '/driver.html'
+      tag: `${isBooking ? 'booking' : 'instant'}-${bookingId}`,
+      renotify: true,
+      requireInteraction: true,
+      silent: false,
+      vibrate: [200, 100, 200, 100, 300],
+      orderType: isBooking ? 'booking' : 'instant',
+      bookingId: String(bookingId),
+      tab: targetTab,
+      url: `/driver.html?tab=${targetTab}`
     });
 
     const expiredEndpoints = [];
@@ -1664,11 +1695,19 @@ exports.handler = async function (event) {
               }
             },
             payload,
-            { TTL: 180 }
+            {
+              TTL: isBooking ? 3600 : 1800,
+              headers: { Urgency: 'high' }
+            }
           );
           sentCount += 1;
         } catch (err) {
           failedCount += 1;
+          console.warn('[WEB PUSH SEND FAIL]', {
+            userId: row.user_id,
+            statusCode: err && err.statusCode,
+            message: err && err.message
+          });
           if (err && (err.statusCode === 404 || err.statusCode === 410)) {
             expiredEndpoints.push(row.endpoint);
           }
@@ -1687,7 +1726,12 @@ exports.handler = async function (event) {
       );
     }
 
-    return { sentCount, failedCount, expiredCount: expiredEndpoints.length };
+    return {
+      orderType: isBooking ? 'booking' : 'instant',
+      sentCount,
+      failedCount,
+      expiredCount: expiredEndpoints.length
+    };
   }
 
   function mapProfileToDriver(row) {
@@ -2408,13 +2452,25 @@ exports.handler = async function (event) {
         )
           .trim()
           .replace(/^#/, '');
+        const reqOrderType = String(
+          body.orderType ||
+          body.order?.orderType ||
+          (body.order?.isBookingOrder ? 'booking' : '')
+        ).trim().toLowerCase();
 
         let orderObj = body.order || null;
         if (!orderObj && cleanBookingId) {
-          const foundRows = await sbRequest(
-            `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&limit=1`
-          ).catch(() => []);
-          orderObj = Array.isArray(foundRows) && foundRows[0] ? foundRows[0] : null;
+          if (reqOrderType === 'booking') {
+            orderObj = await getSingleCalendarBooking({ bookingId: cleanBookingId }).catch(() => null);
+          } else {
+            const foundRows = await sbRequest(
+              `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&limit=1`
+            ).catch(() => []);
+            orderObj = Array.isArray(foundRows) && foundRows[0] ? foundRows[0] : null;
+            if (!orderObj) {
+              orderObj = await getSingleCalendarBooking({ bookingId: cleanBookingId }).catch(() => null);
+            }
+          }
         }
 
         if (!orderObj) {
@@ -2425,7 +2481,13 @@ exports.handler = async function (event) {
           };
         }
 
-        const pushStats = await broadcastNewOrderPush(orderObj);
+        const resolvedType = reqOrderType || (orderObj.isBookingOrder ? 'booking' : 'instant');
+        const pushStats = await broadcastNewOrderPush(orderObj, {
+          orderType: resolvedType,
+          isReleased: Boolean(body.isReleased),
+          isConvertedFromInstant: Boolean(body.isConvertedFromInstant)
+        });
+        console.log('[PUSH NOTIFY]', { bookingId: cleanBookingId, resolvedType, pushStats });
         return {
           statusCode: 200,
           headers,
@@ -3454,6 +3516,13 @@ exports.handler = async function (event) {
           bookingId,
           patch
         });
+
+        if (subAction === 'release' && updatedBooking) {
+          await broadcastNewOrderPush(updatedBooking, {
+            orderType: 'booking',
+            isReleased: true
+          }).catch(() => {});
+        }
 
         return {
           statusCode: 200,
