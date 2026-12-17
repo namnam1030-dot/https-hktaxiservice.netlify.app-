@@ -2420,9 +2420,16 @@ function playNewOrderChime(forcePreview = false, alertType = 'instant') {
   if (choice === 'system_voice' && 'speechSynthesis' in window) {
     try {
       window.speechSynthesis.cancel();
-      const voiceText = alertType === 'both'
-        ? '有新即時及預約訂單，請盡快查看'
-        : (alertType === 'booking' ? '有新預約訂單，請盡快查看' : '有新即時訂單，請盡快接單');
+      const voiceMap = {
+        instant: '有新即時訂單，請盡快接單',
+        booking: '有新預約訂單，請盡快查看',
+        both: '有新即時及預約訂單，請盡快查看',
+        reminder30: '有預約單將於三十分鐘內出發，請盡快跟進',
+        instant_reminder30: '有新即時訂單，同埋有預約單將於三十分鐘內出發，請盡快查看',
+        booking_reminder30: '有新預約訂單，同埋有預約單將於三十分鐘內出發，請盡快查看',
+        all: '有新即時及預約訂單，同埋有預約單將於三十分鐘內出發，請盡快查看'
+      };
+      const voiceText = voiceMap[alertType] || voiceMap.instant;
       const utter = new SpeechSynthesisUtterance(voiceText);
       utter.lang = 'zh-HK';
       utter.rate = 1.05;
@@ -2514,6 +2521,7 @@ function handleNewOrderAlerts(allOrders) {
 }
 
 function checkUpcomingBookingReminders30(allBookings) {
+  if (!isCurrentUserAdmin()) return 0;
   const list = Array.isArray(allBookings) ? allBookings : [];
   if (!list.length) return 0;
   const nowMs = Date.now();
@@ -2890,9 +2898,20 @@ async function refreshOrders() {
       }
       const upcomingRemCount = checkUpcomingBookingReminders30(bookings);
       if (newInstantCount > 0 || newBookingCount > 0 || upcomingRemCount > 0) {
-        const alertType = (newInstantCount > 0 && (newBookingCount > 0 || upcomingRemCount > 0))
-          ? 'both'
-          : ((newBookingCount > 0 || upcomingRemCount > 0) ? 'booking' : 'instant');
+        let alertType = 'instant';
+        if (newInstantCount > 0 && newBookingCount > 0 && upcomingRemCount > 0) {
+          alertType = 'all';
+        } else if (newInstantCount > 0 && upcomingRemCount > 0) {
+          alertType = 'instant_reminder30';
+        } else if (newBookingCount > 0 && upcomingRemCount > 0) {
+          alertType = 'booking_reminder30';
+        } else if (upcomingRemCount > 0) {
+          alertType = 'reminder30';
+        } else if (newInstantCount > 0 && newBookingCount > 0) {
+          alertType = 'both';
+        } else if (newBookingCount > 0) {
+          alertType = 'booking';
+        }
         playNewOrderChime(false, alertType);
         triggerNewOrderAlert();
       }
