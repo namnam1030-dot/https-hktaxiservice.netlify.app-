@@ -1322,6 +1322,9 @@ function computeChangedFields(carDisplayText) {
         };
         if (old.dropoff) old.dropoff = stripTunnelSuffix(old.dropoff);
         old.payments = oldPaymentStr;
+        if (!old.orderType) {
+            old.orderType = (editingBookingId && !editingInstantOrderId) ? 'booking' : (cur.orderType || 'instant');
+        }
 
         var labels = {
             orderType: '訂單類型',

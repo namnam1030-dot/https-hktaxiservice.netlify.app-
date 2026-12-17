@@ -624,7 +624,7 @@ const translations = {
         default_colleague_name: "跟進同事",
         status_completed_header: "✅ 狀態：已完成",
         status_cancelled_header: "❌ 狀態：已取消",
-        status_cancelled_unassigned_desc: "暫時未有同事跟進，\n如有需要請直接致電：",
+        status_cancelled_unassigned_desc: "暫時未有同事接手跟進，\n如有需要請直接致電",
         status_matching_timeout_desc: "附近暫時未有的士，\n請稍後再試，謝謝！",
         driver_contact_notice: "此訂單現由同事 {name} 跟進並安排司機；如需更改或取消訂單，請直接聯絡該同事：",
         driver_completed_notice: "多謝支持！期待再次為你服務！",
@@ -1085,6 +1085,10 @@ function isCustomerSelfCancelled(reason) {
     return /客人自行取消|passenger|customer/i.test(String(reason || '').trim());
 }
 
+function isOpenUnassignedTimeoutCancel(reason) {
+    return /5分鐘|未接單|無人接單|unassigned/i.test(String(reason || '').trim());
+}
+
 function isMatchingUnshippedTimeoutCancel(reason) {
     return /8分鐘|未出貨|配對超時|timeout/i.test(String(reason || '').trim());
 }
@@ -1167,6 +1171,9 @@ function getStatusDetailNotice(normStatus) {
     if (normStatus === 'cancelled') {
         if (isCustomerSelfCancelled(cancelledByReason)) {
             return '';
+        }
+        if (isOpenUnassignedTimeoutCancel(cancelledByReason)) {
+            return t.status_cancelled_unassigned_desc;
         }
         if (isMatchingTimeoutOrAdminCancel(cancelledByReason)) {
             return t.status_matching_timeout_desc;
@@ -1274,7 +1281,7 @@ function syncStatusSections(normStatus) {
     const isMatched = normStatus === 'matched';
     const isFollowed = normStatus === 'followed';
     const isDriverDirect = isMatched && isClaimedByDriverAccount;
-    const showUnassignedCancelCall = false;
+    const showUnassignedCancelCall = isCancelled && isOpenUnassignedTimeoutCancel(cancelledByReason);
     const showDriverActions = hasAssignedColleagueInfo(normStatus) && !isCompleted;
     const showBookmarkBtn = isCompleted || isMatched || isFollowed;
 
