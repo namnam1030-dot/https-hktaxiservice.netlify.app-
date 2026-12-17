@@ -469,6 +469,10 @@ function formatCalendarBookingEvent(ev) {
         atDisplay: item?.at ? formatTimeHK(item.at) : ''
       }));
     })(),
+    claimedByAdmin: !isReleasedPending && priv.claimedByAdmin === 'true',
+    followedByName: isReleasedPending ? '' : String(priv.followedByName || '').trim(),
+    followedAt: (!isReleasedPending && priv.followedAt) ? formatTimeHK(priv.followedAt) : '',
+    followedAtIso: isReleasedPending ? '' : String(priv.followedAt || '').trim(),
     assignedDriverId,
     assignedDriverLoginCode,
     assignedDriverName,
@@ -701,6 +705,9 @@ async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {} })
         assignedAt: null,
         contactedAt: null,
         contactedByName: null,
+        claimedByAdmin: null,
+        followedByName: null,
+        followedAt: null,
         releasedAt: nowIso
       }
     : {
@@ -715,7 +722,10 @@ async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {} })
           ? { assignedAt: String(patch.assignedAt || nowIso) }
           : {}),
         ...(patch.contactedAt !== undefined ? { contactedAt: String(patch.contactedAt) } : {}),
-        ...(patch.contactedByName !== undefined ? { contactedByName: String(patch.contactedByName) } : {})
+        ...(patch.contactedByName !== undefined ? { contactedByName: String(patch.contactedByName) } : {}),
+        ...(patch.claimedByAdmin !== undefined ? { claimedByAdmin: String(patch.claimedByAdmin) } : {}),
+        ...(patch.followedByName !== undefined ? { followedByName: String(patch.followedByName) } : {}),
+        ...(patch.followedAt !== undefined ? { followedAt: String(patch.followedAt) } : {})
       };
 
   let nextDescription = targetEvent.description || '';
@@ -3108,8 +3118,12 @@ exports.handler = async function (event) {
 
         if (subAction === 'claim' || subAction === 'self_claim') {
           const me = adminAuth.adminUser;
+          const nowFollowIso = new Date().toISOString();
           patch = {
             dispatchStatus: 'assigned',
+            claimedByAdmin: 'true',
+            followedByName: me.display_name || actorName,
+            followedAt: nowFollowIso,
             assignedDriverId: me.id || '',
             assignedDriverLoginCode: me.login_code || '',
             assignedDriverName: me.display_name || actorName,
@@ -3137,6 +3151,7 @@ exports.handler = async function (event) {
           }
           patch = {
             dispatchStatus: 'assigned',
+            claimedByAdmin: 'false',
             assignedDriverId: dUser.id || '',
             assignedDriverLoginCode: dUser.login_code || '',
             assignedDriverName: dUser.display_name,
