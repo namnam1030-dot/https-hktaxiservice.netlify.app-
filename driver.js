@@ -3424,7 +3424,7 @@ function buildCustomerInfoBoxHtml(order, canViewCustomerInfo) {
 
 function normalizeCanonicalFieldKey(label) {
   const s = String(label || '')
-    .replace(/^[\u2600-\u27BF\u1F300-\u1FAFF\uFE0F\s]+/g, '')
+    .replace(/^[^\u4e00-\u9fffA-Za-z0-9]+/u, '')
     .trim()
     .toLowerCase();
 
@@ -3453,7 +3453,7 @@ function shouldItemBeFullRow(item) {
 
 function getExtraItemFlexWeight(item) {
   const plainLabel = String(item?.label || '')
-    .replace(/^[\u2600-\u27BF\u1F300-\u1FAFF\uFE0F\s]+/g, '')
+    .replace(/^[^\u4e00-\u9fffA-Za-z0-9]+/u, '')
     .trim();
   const valStr = String(item?.value || '').trim();
   let units = 4;
@@ -3499,7 +3499,7 @@ function extractExtraCustomerFields(order) {
       if (kvMatch) {
         const rawKey = kvMatch[1].trim();
         const rawVal = kvMatch[2].trim();
-        const plainKey = rawKey.replace(/^[\u2600-\u27BF\u1F300-\u1FAFF\uFE0F\s]+/g, '').trim();
+        const plainKey = rawKey.replace(/^[^\u4e00-\u9fffA-Za-z0-9]+/u, '').trim();
         const canonicalKey = normalizeCanonicalFieldKey(rawKey);
         if (isBookingCard && (canonicalKey === 'date' || canonicalKey === 'time')) {
           continue;
@@ -3739,6 +3739,217 @@ function buildDriverTrackSectionHtml(record, kind, driverName, driverPlate, driv
   `;
 }
 
+/* ===== 複製訂單資料（供管理員一鍵貼上 WhatsApp） ===== */
+function stripManualCalendarTagsForCopy(text) {
+  return String(text || '')
+    .replace(/\n?[\[［](?:已指派司機|已指派|已接手跟進|已出貨|已聯絡|已完成|預約已完成)[^\]］]*[\]］]/g, '')
+    .replace(/\[網站預約\]/g, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function formatCopyOrderText(record) {
+  if (!record || typeof record !== 'object') return '';
+
+  const isManual = Boolean(
+    record.isManualCalendarBooking ||
+    String(record.dropoff || '').trim() === '日曆手動單'
+  );
+
+  if (isManual) {
+    const title = String(record.summary || record.pickup || '').trim();
+    const desc = stripManualCalendarTagsForCopy(record.manualDescription || record.customerMessage || '');
+    const schedFromRemMatch = String(record.remarks || '').match(/^\[預約單\s+([^\]]+)\]/);
+    const schedStr = normalize24HourTimeStr(
+      [record.date, record.time].filter(Boolean).join(' ') ||
+      String(record.startDisplay || '').trim() ||
+      (schedFromRemMatch && schedFromRemMatch[1] ? schedFromRemMatch[1].trim() : '')
+    );
+    const parts = [];
+    if (title) parts.push(title);
+    if (schedStr && !title.includes(schedStr) && !desc.includes(schedStr)) {
+      parts.push(`📅 ${schedStr}`);
+    }
+    if (desc) parts.push(desc);
+    return parts.join('\n').trim();
+  }
+
+  const rawCustomerMsg = String(record.customerMessage || record.customer_message || '').trim();
+  if (rawCustomerMsg && rawCustomerMsg.includes('📍') && rawCustomerMsg.includes('🏁')) {
+    return normalize24HourTimeStr(
+      rawCustomerMsg
+        .replace(/\n*🔴+$/g, '')
+        .replace(/\n*🔸+$/g, '')
+        .replace(/\n*\[網站預約\].*$/gm, '')
+        .trim()
+    );
+  }
+
+  const lines = [];
+  const pickup = String(record.pickup || record.summary || '').trim();
+  const rawDropoff = String(record.dropoff || '').trim();
+  const tunnel = extractTunnel(record);
+  const dropoffLine = (rawDropoff && tunnel && !/[\(（][^\)）]*[\)）]\s*$/.test(rawDropoff))
+    ? `${rawDropoff} （${tunnel}）`
+    : rawDropoff;
+
+  if (pickup) lines.push(`📍 起點：${pickup}`);
+
+  const stops = extractStops(record);
+  stops.forEach((st, idx) => {
+    const stopLabel = stops.length > 1 ? `中途站${idx + 1}` : '中途站';
+    lines.push(`🛑 ${stopLabel}：${st}`);
+  });
+
+  if (dropoffLine) lines.push(`🏁 終點：${dropoffLine}`);
+
+  const isBooking = Boolean(
+    record.isBookingOrder ||
+    record.orderType === 'booking' ||
+    /^\[預約單\b/.test(String(record.remarks || '').trim())
+  );
+
+  let dateStr = String(record.date || record.bookingDate || record.booking_date || '').trim();
+  let timeStr = normalize24HourTimeStr(String(record.time || record.pickupTime || record.pickup_time || '').trim());
+  if ((!dateStr || !timeStr) && isBooking) {
+    const schedMatch = String(record.remarks || '').match(/^\[預約單\s+(\d{4}-\d{2}-\d{2})\s+(\d{1,2}:\d{2})\]/);
+    if (schedMatch) {
+      if (!dateStr) dateStr = schedMatch[1];
+      if (!timeStr) timeStr = normalize24HourTimeStr(schedMatch[2]);
+    }
+  }
+  const flightVal = String(record.flightNo ?? record.flight_no ?? '').trim();
+
+  if (isBooking && dateStr) lines.push(`📅 日期：${dateStr}`);
+  if (isBooking && timeStr) lines.push(`${flightVal ? '⏰ 降落時間' : '⏰ 時間'}：${timeStr}`);
+  if (flightVal) lines.push(`✈️ 航班編號：${flightVal}`);
+
+  const paxVal = String(record.passengers ?? record.passengerCount ?? '').trim();
+  if (!isMeaninglessValue(paxVal)) lines.push(`👥 人數：${paxVal}`);
+
+  const lugVal = String(record.luggages ?? record.luggageCount ?? '').trim();
+  if (!isMeaninglessValue(lugVal)) lines.push(`🧳 行李件數：${lugVal}`);
+
+  const hasPet = record.hasPet === true || record.has_pet === true || String(record.hasPet || '').trim() === '✅';
+  if (hasPet) lines.push('🐶 寵物：✅');
+
+  const hasWheelchair = record.hasWheelchair === true || record.has_wheelchair === true || String(record.hasWheelchair || '').trim() === '✅';
+  if (hasWheelchair) lines.push('♿️ 輪椅放置尾箱：✅');
+
+  const contactName = extractCustomerDisplayName(record);
+  if (contactName) lines.push(`👤 聯絡人：${contactName}`);
+
+  const phoneRaw = cleanHkPhoneDigits(record.customerPhone ?? record.phone) || String(record.customerPhone ?? record.phone ?? '').trim();
+  if (phoneRaw) lines.push(`📞 電話：${phoneRaw}`);
+
+  const carType = String(record.carType || record.car_type || '').trim();
+  if (carType) lines.push(`🚘 預約車款：${carType}`);
+
+  const paymentsVal = String(record.payments ?? record.paymentMethod ?? record.payment_method ?? '').trim();
+  if (paymentsVal) lines.push(`💳 付款方式：${paymentsVal}`);
+
+  const rawFareMode = String(record.fareMode || record.fare_mode || extractFareMode(record) || '').trim();
+  const fareRaw = record.estimatedFare ?? record.estimated_fare;
+  const fareNum = Number(String(fareRaw ?? '').replace(/[^\d.]/g, ''));
+
+  if (/最低消費|最低/i.test(rawFareMode)) {
+    lines.push(fareNum > 0 ? `💰 收費模式：最低消費 HK$${fareNum}` : '💎 收費模式：最低消費');
+  } else {
+    let modeDisplay = rawFareMode || '💯 正價按錶收費';
+    if (/^(?:正價|正價按錶收費)$/i.test(modeDisplay)) modeDisplay = '💯 正價按錶收費';
+    else if (/^(?:85折|八五折)$/i.test(modeDisplay)) modeDisplay = '八五折優惠';
+    else if (/^(?:9折|九折)$/i.test(modeDisplay)) modeDisplay = '九折優惠';
+    lines.push(`💎 收費模式：${modeDisplay}`);
+    if (Number.isFinite(fareNum) && fareNum > 0) {
+      lines.push(`💰 預計車費總額：HK$${fareNum}`);
+    }
+  }
+
+  const remarks = extractRemarks(record);
+  if (remarks) lines.push(`📝 備注：${remarks}`);
+
+  const isWechat = record.isWechatCustomer === true || record.is_wechat_customer === true;
+  if (isWechat) lines.push('💚 備注：微訊客戶');
+
+  return lines.join('\n').trim();
+}
+
+function findRecordForCopy(kind, primaryKey, fallbackId = '') {
+  const key = String(primaryKey || '').trim().toLowerCase();
+  const fb = String(fallbackId || '').trim().toLowerCase();
+  if (kind === 'booking') {
+    const foundBk = (Array.isArray(bookings) ? bookings : []).find(b => {
+      const bId = String(b?.id || '').trim().toLowerCase();
+      const bCode = String(b?.bookingId || '').trim().toLowerCase();
+      return (key && (bId === key || bCode === key)) || (fb && (bId === fb || bCode === fb));
+    });
+    if (foundBk) return foundBk;
+  }
+  const foundOrd = (Array.isArray(orders) ? orders : []).find(o => {
+    const oId = String(o?.id || '').trim().toLowerCase();
+    const oCode = String(o?.bookingId || o?.booking_id || '').trim().toLowerCase();
+    return (key && (oCode === key || oId === key)) || (fb && (oCode === fb || oId === fb));
+  });
+  return foundOrd || null;
+}
+
+async function writeTextToClipboardSafe(text) {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (e) {}
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return Boolean(ok);
+  } catch (e) {
+    return false;
+  }
+}
+
+async function copyOrderDetails(kind, primaryKey, fallbackId = '', btnEl = null) {
+  const record = findRecordForCopy(kind, primaryKey, fallbackId);
+  if (!record) {
+    alert('搵唔到該筆訂單資料');
+    return;
+  }
+  const textToCopy = formatCopyOrderText(record);
+  if (!textToCopy) {
+    alert('此訂單未有可複製嘅內容');
+    return;
+  }
+  const copied = await writeTextToClipboardSafe(textToCopy);
+  if (!copied) {
+    alert('複製失敗，請重試');
+    return;
+  }
+  if (btnEl) {
+    const origHtml = btnEl.dataset.origHtml || btnEl.innerHTML;
+    btnEl.dataset.origHtml = origHtml;
+    btnEl.innerHTML = '<i class="fa-solid fa-check"></i> 已複製';
+    btnEl.disabled = true;
+    setTimeout(() => {
+      if (btnEl) {
+        btnEl.innerHTML = btnEl.dataset.origHtml || '<i class="fa-regular fa-copy"></i> 複製';
+        btnEl.disabled = false;
+      }
+    }, 1600);
+  }
+}
+window.copyOrderDetails = copyOrderDetails;
+
 function buildBookingCardHtml(bk) {
   if (!bk) return '';
   const isAdmin = isCurrentUserAdmin();
@@ -3780,10 +3991,17 @@ function buildBookingCardHtml(bk) {
   const { idHtml: bkIdHtml, subHtml: bkSubHtml } = buildOrderHeaderMetaHtml(bk, bookingCode || '預約');
 
   const headerActionsHtml = [];
-  if (!isCompleted && isAdmin) {
+  if (isAdmin) {
+    if (!isCompleted) {
+      headerActionsHtml.push(
+        `<button type="button" class="btn-header-mini btn-header-manage" onclick="openManageModal('${escapeDriverHtml(bookingKey || bookingCode)}', 'booking', '${escapeDriverHtml(bookingCode)}', '${escapeDriverHtml(eventId)}')" title="管理">
+           <i class="fa-solid fa-wrench"></i> 管理
+         </button>`
+      );
+    }
     headerActionsHtml.push(
-      `<button type="button" class="btn-header-mini btn-header-manage" onclick="openManageModal('${escapeDriverHtml(bookingKey || bookingCode)}', 'booking', '${escapeDriverHtml(bookingCode)}', '${escapeDriverHtml(eventId)}')" title="管理">
-         <i class="fa-solid fa-wrench"></i> 管理
+      `<button type="button" class="btn-secondary btn-header-mini" onclick="copyOrderDetails('booking', '${escapeDriverHtml(eventId || bookingCode)}', '${escapeDriverHtml(bookingCode)}', this)" title="複製訂單資料">
+         <i class="fa-regular fa-copy"></i> 複製
        </button>`
     );
   } else if (!isCompleted && isClaimed && isAssignedToMe) {
@@ -3975,12 +4193,10 @@ function buildBookingCardHtml(bk) {
       ${(bk.isManualCalendarBooking && !bk.pickup && !bk.dropoff)
         ? `<div class="route-box">
              <div class="route-row" style="font-weight:800; align-items:flex-start;">
-               <span class="dot-start">日</span>
                <span style="white-space:pre-wrap; word-break:break-word;">${escapeDriverHtml(bk.summary || '（無標題日曆預約）')}</span>
              </div>
              ${bk.manualDescription
                ? `<div class="route-row" style="align-items:flex-start; opacity:0.9;">
-                    <span class="dot-stop">詳</span>
                     <span style="white-space:pre-wrap; word-break:break-word;">${escapeDriverHtml(bk.manualDescription)}</span>
                   </div>`
                : ''}
@@ -4193,25 +4409,23 @@ function buildOrderCardHtml(order, isAdmin) {
   const { idHtml: ordIdHtml, subHtml: ordSubHtml } = buildOrderHeaderMetaHtml(order);
 
   const headerActionsHtml = [];
-  if (!isCancelled && order.status === 'open' && isAdmin) {
-    headerActionsHtml.push(
-      `<button type="button" class="btn-header-mini btn-header-manage" onclick="openManageModal('${escapeDriverHtml(order.bookingId)}', 'instant', '${escapeDriverHtml(order.bookingId)}', '')" title="管理">
-         <i class="fa-solid fa-wrench"></i> 管理
-       </button>`
-    );
-  }
-  if (!isCancelled && isActiveInProg) {
-    if (isAdmin) {
+  if (isAdmin) {
+    if (!isCancelled && (order.status === 'open' || isActiveInProg)) {
       headerActionsHtml.push(
         `<button type="button" class="btn-header-mini btn-header-manage" onclick="openManageModal('${escapeDriverHtml(order.bookingId)}', 'instant', '${escapeDriverHtml(order.bookingId)}', '')" title="管理">
            <i class="fa-solid fa-wrench"></i> 管理
          </button>`
       );
-    } else if (isMine) {
-      headerActionsHtml.push(
-        `<button type="button" class="btn-secondary btn-header-mini" onclick="completeOrder('${escapeDriverHtml(order.bookingId)}')" title="完成">完成</button>`
-      );
     }
+    headerActionsHtml.push(
+      `<button type="button" class="btn-secondary btn-header-mini" onclick="copyOrderDetails('order', '${escapeDriverHtml(order.bookingId || order.id)}', '${escapeDriverHtml(order.id || '')}', this)" title="複製訂單資料">
+         <i class="fa-regular fa-copy"></i> 複製
+       </button>`
+    );
+  } else if (!isCancelled && isActiveInProg && isMine) {
+    headerActionsHtml.push(
+      `<button type="button" class="btn-secondary btn-header-mini" onclick="completeOrder('${escapeDriverHtml(order.bookingId)}')" title="完成">完成</button>`
+    );
   }
 
   const auditEntries = isAdmin ? getOrderAuditEntries(order) : [];
@@ -4373,12 +4587,10 @@ function buildOrderCardHtml(order, isAdmin) {
       ${isManualCalOrder
         ? `<div class="route-box">
              <div class="route-row" style="font-weight:800; align-items:flex-start;">
-               <span class="dot-start">日</span>
                <span style="white-space:pre-wrap; word-break:break-word;">${escapeDriverHtml(manualTitleText)}</span>
              </div>
              ${manualDescText
                ? `<div class="route-row" style="align-items:flex-start; opacity:0.9;">
-                    <span class="dot-stop">詳</span>
                     <span style="white-space:pre-wrap; word-break:break-word;">${escapeDriverHtml(manualDescText)}</span>
                   </div>`
                : ''}
