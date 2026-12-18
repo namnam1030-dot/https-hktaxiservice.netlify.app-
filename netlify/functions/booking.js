@@ -559,19 +559,27 @@ function formatPhoneLinksForPlatform(body, platform = 'discord') {
     return '📞 <tel:' + intlPhone + '>';
   }
 
+  let matchedMarkdownPhone = false;
   result = result.replace(/📞\s*\*\*\[([^\]]+)\]\(tel:([^)]+)\)\*\*/g, function(_, label, tel) {
+    matchedMarkdownPhone = true;
     return renderPhoneToken(label, tel);
   });
 
   result = result.replace(/📞\s*\[([^\]]+)\]\(tel:([^)]+)\)/g, function(_, label, tel) {
+    matchedMarkdownPhone = true;
     return renderPhoneToken(label, tel);
   });
 
-  result = result.replace(/📞\s*(\+?\d[\d\s\-]{6,})/g, function(match, phone, offset) {
-    const after = result.slice(offset + match.length);
-    if (after.startsWith('](') || after.startsWith('**](')) return match;
-    return renderPhoneToken(phone, phone);
-  });
+  if (!matchedMarkdownPhone) {
+    result = result.replace(/📞\s*(\+?\d(?:[\d \-]{5,}\d))/g, function(match, phone, offset) {
+      const after = result.slice(offset + match.length);
+      if (after.startsWith('](') || after.startsWith('**](')) return match;
+      return renderPhoneToken(phone, phone);
+    });
+  }
+
+  // 確保電話號碼同後面嘅分隔線「|」之間保留空格，避免 Telegram 識別不到電話號碼
+  result = result.replace(/(📞\s*\+?\d{8,15})\|/g, '$1 |');
 
   if (platform === 'discord') {
     result = result.replace(/\[([^\]]+)\]\(<(https?:\/\/[^>]+)>\)/g, '[$1]($2)');
@@ -1029,17 +1037,31 @@ async function sendTelegramNotification(message, channelType = 'booking') {
   let allSuccess = true;
   let firstMessageId = null;
 
+  const inlineButtons = [];
+  const waHrefMatch = htmlMessage.match(/href="(https:\/\/wa\.me\/[^"]+)"/i);
+  if (waHrefMatch && waHrefMatch[1]) {
+    inlineButtons.push({ text: '💬 WhatsApp 客人', url: waHrefMatch[1] });
+  }
+  const editHrefMatch = htmlMessage.match(/href="(https:\/\/[^"]*booking\.html\?edit=[^"]+)"/i);
+  if (editHrefMatch && editHrefMatch[1]) {
+    inlineButtons.push({ text: '📋 查看/修改訂單', url: editHrefMatch[1] });
+  }
+
   for (let i = 0; i < chunks.length; i++) {
     try {
+      const tgPayload = {
+        chat_id: chatId,
+        text: chunks[i],
+        parse_mode: 'HTML',
+        disable_web_page_preview: true
+      };
+      if (i === chunks.length - 1 && inlineButtons.length > 0) {
+        tgPayload.reply_markup = { inline_keyboard: [inlineButtons] };
+      }
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: chatId,
-          text: chunks[i],
-          parse_mode: 'HTML',
-          disable_web_page_preview: true
-        })
+        body: JSON.stringify(tgPayload)
       });
       const data = await res.json();
       if (data.ok) {
