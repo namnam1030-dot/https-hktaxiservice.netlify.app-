@@ -386,6 +386,8 @@ function buildBookingSnapshotPayload(bk) {
     carType: String(bk?.carType || '').trim(),
     fareMode: String(bk?.fareMode || '').trim(),
     estimatedFare: String(bk?.estimatedFare ?? '').trim(),
+    summary: bk?.isManualCalendarBooking ? String(bk?.summary || '').trim() : '',
+    manualDescription: bk?.isManualCalendarBooking ? String(bk?.manualDescription || '').trim() : '',
     remarks: String(bk?.remarks || '').trim(),
     isWechatCustomer: bk?.isWechatCustomer === true || String(bk?.isWechatCustomer) === 'true' ? '是' : '否'
   };
@@ -411,6 +413,8 @@ function diffBookingSnapshots(oldSnap, newSnap) {
     ['carType', '車型'],
     ['fareMode', '收費模式'],
     ['estimatedFare', '預計車費'],
+    ['summary', '日曆標題'],
+    ['manualDescription', '日曆詳情'],
     ['remarks', '備註'],
     ['isWechatCustomer', '微信客戶']
   ];
@@ -574,6 +578,28 @@ function getBookingPlacedTimeMs(bk) {
 }
 
 function compareBookingsNewestPlaced(a, b) {
+  return getBookingPlacedTimeMs(b) - getBookingPlacedTimeMs(a);
+}
+
+function compareBookingsPriority(a, b) {
+  const aInProg = isBookingInProgress(a) ? 1 : 0;
+  const bInProg = isBookingInProgress(b) ? 1 : 0;
+  if (aInProg !== bInProg) return aInProg - bInProg;
+
+  const aStart = getBookingScheduledStartMs(a);
+  const bStart = getBookingScheduledStartMs(b);
+  const aStartVal = aStart !== null ? aStart : Number.MAX_SAFE_INTEGER;
+  const bStartVal = bStart !== null ? bStart : Number.MAX_SAFE_INTEGER;
+
+  if (aInProg === 0) {
+    // 未接單排最頂：最新落單/建立優先，避免睇漏新單；建立時間相近（如固定重複單）則最快出發排前面
+    const placedDiff = getBookingPlacedTimeMs(b) - getBookingPlacedTimeMs(a);
+    if (Math.abs(placedDiff) > 60 * 1000) return placedDiff;
+    return aStartVal - bStartVal;
+  }
+
+  // 已接手／已派單／已出貨：按最快出發時間由近到遠排序
+  if (aStartVal !== bStartVal) return aStartVal - bStartVal;
   return getBookingPlacedTimeMs(b) - getBookingPlacedTimeMs(a);
 }
 
@@ -2425,9 +2451,10 @@ function playNewOrderChime(forcePreview = false, alertType = 'instant') {
         booking: '有新預約訂單，請盡快查看',
         both: '有新即時及預約訂單，請盡快查看',
         reminder30: '有預約單將於三十分鐘內出發，請盡快跟進',
-        instant_reminder30: '有新即時訂單，同埋有預約單將於三十分鐘內出發，請盡快查看',
-        booking_reminder30: '有新預約訂單，同埋有預約單將於三十分鐘內出發，請盡快查看',
-        all: '有新即時及預約訂單，同埋有預約單將於三十分鐘內出發，請盡快查看'
+        reminder30_repeat: '有未出貨預約單即將出發，請盡快出貨',
+        instant_reminder30: '有新即時訂單，同埋有未出貨預約單將於三十分鐘內出發，請盡快查看',
+        booking_reminder30: '有新預約訂單，同埋有未出貨預約單將於三十分鐘內出發，請盡快查看',
+        all: '有新即時及預約訂單，同埋有未出貨預約單將於三十分鐘內出發，請盡快查看'
       };
       const voiceText = voiceMap[alertType] || voiceMap.instant;
       const utter = new SpeechSynthesisUtterance(voiceText);
@@ -2520,39 +2547,65 @@ function handleNewOrderAlerts(allOrders) {
   return newlyArrived.length;
 }
 
+const BOOKING_REMINDER30_REPEAT_MS = 5 * 60 * 1000;
+
 function checkUpcomingBookingReminders30(allBookings) {
-  if (!isCurrentUserAdmin()) return 0;
+  if (!isCurrentUserAdmin()) return { count: 0, hasRepeat: false };
   const list = Array.isArray(allBookings) ? allBookings : [];
-  if (!list.length) return 0;
+  if (!list.length) return { count: 0, hasRepeat: false };
   const nowMs = Date.now();
   const remMap = readStorageJsonMap(BOOKING_REMINDER30_STORAGE_KEY);
   let triggered = 0;
+  let hasRepeat = false;
   let dirty = false;
 
   for (const bk of list) {
     if (!bk) continue;
-    const st = String(bk.dispatchStatus || bk.status || '').trim().toLowerCase();
-    if (st === 'completed' || st === 'cancelled' || st === 'canceled') continue;
     const key = getBookingIdentityKey(bk);
-    if (!key || remMap[key]) continue;
+    if (!key) continue;
+
+    const st = String(bk.dispatchStatus || bk.status || '').trim().toLowerCase();
+    const isShipped = st === 'shipped' || bk.shipped === true || Boolean(bk.shippedAt || bk.shipped_at || bk.shippedByName || bk.shipped_by);
+    if (isShipped || st === 'completed' || st === 'contacted' || st === 'cancelled' || st === 'canceled') {
+      if (Object.prototype.hasOwnProperty.call(remMap, key)) {
+        delete remMap[key];
+        dirty = true;
+      }
+      continue;
+    }
+
     const startMs = getBookingScheduledStartMs(bk);
     if (startMs === null) continue;
     const diffMs = startMs - nowMs;
-    if (diffMs > 0 && diffMs <= 30 * 60 * 1000) {
-      remMap[key] = nowMs;
+    if (!(diffMs > 0 && diffMs <= 30 * 60 * 1000)) continue;
+
+    const prevEntry = remMap[key];
+    const lastMs = typeof prevEntry === 'number'
+      ? prevEntry
+      : Number(prevEntry?.lastMs || 0);
+    const prevCount = typeof prevEntry === 'number'
+      ? 1
+      : Number(prevEntry?.count || 0);
+
+    if (!lastMs || (nowMs - lastMs >= BOOKING_REMINDER30_REPEAT_MS)) {
+      const nextCount = prevCount + 1;
+      remMap[key] = { lastMs: nowMs, count: nextCount };
       dirty = true;
       triggered += 1;
+      if (prevCount >= 1) hasRepeat = true;
     }
   }
 
   Object.keys(remMap).forEach(k => {
-    if (nowMs - Number(remMap[k] || 0) > SEVEN_DAYS_MS) {
+    const entry = remMap[k];
+    const ts = typeof entry === 'number' ? entry : Number(entry?.lastMs || 0);
+    if (nowMs - ts > SEVEN_DAYS_MS) {
       delete remMap[k];
       dirty = true;
     }
   });
   if (dirty) writeStorageJsonMap(BOOKING_REMINDER30_STORAGE_KEY, remMap);
-  return triggered;
+  return { count: triggered, hasRepeat };
 }
 
 function handleNewBookingAlerts(allBookings) {
@@ -2896,7 +2949,8 @@ async function refreshOrders() {
         bookings = [];
         bookingsError = String(data.bookingsError || '');
       }
-      const upcomingRemCount = checkUpcomingBookingReminders30(bookings);
+      const upcomingRemInfo = checkUpcomingBookingReminders30(bookings);
+      const upcomingRemCount = upcomingRemInfo.count || 0;
       if (newInstantCount > 0 || newBookingCount > 0 || upcomingRemCount > 0) {
         let alertType = 'instant';
         if (newInstantCount > 0 && newBookingCount > 0 && upcomingRemCount > 0) {
@@ -2906,7 +2960,7 @@ async function refreshOrders() {
         } else if (newBookingCount > 0 && upcomingRemCount > 0) {
           alertType = 'booking_reminder30';
         } else if (upcomingRemCount > 0) {
-          alertType = 'reminder30';
+          alertType = upcomingRemInfo.hasRepeat ? 'reminder30_repeat' : 'reminder30';
         } else if (newInstantCount > 0 && newBookingCount > 0) {
           alertType = 'both';
         } else if (newBookingCount > 0) {
@@ -3017,7 +3071,11 @@ function buildOrderHeaderMetaHtml(record, fallbackCode = '') {
 
   let subParts = [];
   if (isAdmin) {
-    subParts.push(staffName ? `由 ${escapeDriverHtml(staffName)} 落單` : '網站自助落單');
+    if (record?.isManualCalendarBooking) {
+      subParts.push('📅 日曆手動單');
+    } else {
+      subParts.push(staffName ? `由 ${escapeDriverHtml(staffName)} 落單` : '網站自助落單');
+    }
     if (placedTimeStr) {
       subParts.push(escapeDriverHtml(placedTimeStr));
     }
@@ -3864,29 +3922,42 @@ function buildBookingCardHtml(bk) {
         <span class="booking-time-val">${escapeDriverHtml(scheduledTimeStr)}</span>
       </div>
 
-      <div class="route-box">
-        <div class="route-row"><span class="dot-start">起</span><span>${escapeDriverHtml(pickupText)}</span></div>
-        ${stopsHtml}
-        <div class="route-row"><span class="dot-end">終</span><span>${escapeDriverHtml(dropoffDisplay)}</span></div>
-      </div>
+      ${(bk.isManualCalendarBooking && !bk.pickup && !bk.dropoff)
+        ? `<div class="route-box">
+             <div class="route-row" style="font-weight:800; align-items:flex-start;">
+               <span class="dot-start">日</span>
+               <span style="white-space:pre-wrap; word-break:break-word;">${escapeDriverHtml(bk.summary || '（無標題日曆預約）')}</span>
+             </div>
+             ${bk.manualDescription
+               ? `<div class="route-row" style="align-items:flex-start; opacity:0.9;">
+                    <span class="dot-stop">詳</span>
+                    <span style="white-space:pre-wrap; word-break:break-word;">${escapeDriverHtml(bk.manualDescription)}</span>
+                  </div>`
+               : ''}
+           </div>`
+        : `<div class="route-box">
+             <div class="route-row"><span class="dot-start">起</span><span>${escapeDriverHtml(pickupText)}</span></div>
+             ${stopsHtml}
+             <div class="route-row"><span class="dot-end">終</span><span>${escapeDriverHtml(dropoffDisplay)}</span></div>
+           </div>
 
-      <div class="info-list">
-        <div class="info-row">
-          <span class="info-label">車型</span>
-          <span class="info-val">${escapeDriverHtml(bk.carType || '-')}</span>
-        </div>
-        <div class="info-row-split">
-          <div class="split-part">
-            <span class="info-label">收費模式：</span>
-            <span class="info-val">${escapeDriverHtml(fareMode)}</span>
-          </div>
-          <div class="split-part">
-            <span class="info-label">預計車費：</span>
-            <span class="fare-highlight">${escapeDriverHtml(fareDisplay)}</span>
-          </div>
-        </div>
-        ${remarksRowHtml}
-      </div>
+           <div class="info-list">
+             <div class="info-row">
+               <span class="info-label">車型</span>
+               <span class="info-val">${escapeDriverHtml(bk.carType || '-')}</span>
+             </div>
+             <div class="info-row-split">
+               <div class="split-part">
+                 <span class="info-label">收費模式：</span>
+                 <span class="info-val">${escapeDriverHtml(fareMode)}</span>
+               </div>
+               <div class="split-part">
+                 <span class="info-label">預計車費：</span>
+                 <span class="fare-highlight">${escapeDriverHtml(fareDisplay)}</span>
+               </div>
+             </div>
+             ${remarksRowHtml}
+           </div>`}
 
       ${extraDetailsSection}
       ${customerSection}
@@ -3916,7 +3987,7 @@ function renderOrders() {
         return st !== 'completed' && st !== 'cancelled';
       })
     : (Array.isArray(bookings) ? bookings : []).filter(b => isBookingRelevantToCurrentDriver(b))
-  ).sort(compareBookingsNewestPlaced);
+  ).sort(compareBookingsPriority);
 
   const completedRecentOrders = orders
     .filter(o => o.status === 'completed' && !isOrderCancelled(o) && isWithinDays(o, 3))
