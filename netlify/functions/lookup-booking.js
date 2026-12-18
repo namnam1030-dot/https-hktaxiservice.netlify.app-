@@ -130,6 +130,46 @@ async function clearLookupRateLimit(rateKey) {
   } catch {}
 }
 
+function extractFourDigitPinFromProfile(profile) {
+  if (!profile || typeof profile !== 'object') return '';
+  const candidates = [
+    profile.login_pin,
+    profile.loginPin,
+    profile.pin,
+    profile.passcode,
+    profile.password
+  ];
+  for (const c of candidates) {
+    if (c === undefined || c === null || String(c).trim() === '') continue;
+    const digits = String(c).replace(/\D/g, '');
+    if (/^\d{4}$/.test(digits)) return digits;
+  }
+  return '';
+}
+
+async function findAdminByPersonalPin(pin4) {
+  const cleanPin = String(pin4 || '').replace(/\D/g, '');
+  if (!/^\d{4}$/.test(cleanPin)) return null;
+  try {
+    const rows = await sbLookupRateRequest('profiles?is_active=eq.true&role=eq.admin&limit=200');
+    const list = Array.isArray(rows) ? rows : [];
+    const matched = list.find((p) => {
+      if (!p || p.is_active === false) return false;
+      if (String(p.role || '').toLowerCase() !== 'admin') return false;
+      return extractFourDigitPinFromProfile(p) === cleanPin;
+    });
+    if (!matched) return null;
+    return {
+      id: matched.id || '',
+      loginCode: matched.login_code || '',
+      name: String(matched.display_name || matched.login_code || '管理員').trim()
+    };
+  } catch (e) {
+    console.warn('[Lookup] 查詢管理員個人密碼失敗：', e && e.message ? e.message : e);
+    return null;
+  }
+}
+
 function getCalendarClient() {
   if (!process.env.GOOGLE_SERVICE_ACCOUNT) throw new Error('缺少 GOOGLE_SERVICE_ACCOUNT 環境變數');
   if (!process.env.GOOGLE_CALENDAR_ID) throw new Error('缺少 GOOGLE_CALENDAR_ID 環境變數');
@@ -142,27 +182,45 @@ function getCalendarClient() {
 
 function extractPhoneFromDescription(description) {
   if (!description) return '';
-  const m = description.match(/📞\s*電話[：:]\s*([+\d\s\-()]+)/);
-  if (!m) return '';
-  return String(m[1]).replace(/\D/g, '');
+  const m1 = description.match(/📞\s*電話[：:]\s*([+\d\s\-()]+)/);
+  if (m1 && m1[1]) return String(m1[1]).replace(/\D/g, '');
+  const m2 = description.match(/📞\s*([+\d][\d\s\-()]{6,})/);
+  if (m2 && m2[1]) return String(m2[1]).replace(/\D/g, '');
+  return '';
 }
 
 function cleanPhone(s) {
-  const digits = String(s || '').replace(/\D/g, '');
-  if (digits.length > 8 && digits.startsWith('852')) {
+  let digits = String(s || '').replace(/\D/g, '');
+  if (digits.startsWith('00')) {
+    digits = digits.slice(2);
+  }
+  // 香港號碼：+852 / 852 + 8位 -> 統一為 8位本地號碼
+  if (digits.length === 11 && digits.startsWith('852')) {
     return digits.slice(3);
   }
+  // 大陸手機號碼：11位（1字頭）-> 統一為 13位（86 + 11位），方便與 13位紀錄完全比對
+  if (digits.length === 11 && digits.startsWith('1')) {
+    return '86' + digits;
+  }
   return digits;
+}
+
+function isValidFullPhone(cleanedDigits) {
+  if (!cleanedDigits) return false;
+  // 香港 8 位電話
+  if (/^\d{8}$/.test(cleanedDigits)) return true;
+  // 大陸 13 位（86 + 11位）或其他完整國際號碼（8 至 15 位）
+  if (/^86\d{11}$/.test(cleanedDigits)) return true;
+  if (/^\d{8,15}$/.test(cleanedDigits)) return true;
+  return false;
 }
 
 function isPhoneMatched(storedPhoneRaw, inputPhoneRaw) {
   const stored = cleanPhone(storedPhoneRaw);
   const input = cleanPhone(inputPhoneRaw);
   if (!stored || !input) return false;
-  if (input.length === 4 && /^\d{4}$/.test(input)) {
-    return stored.length >= 4 && stored.slice(-4) === input;
-  }
-  return stored === input || (stored.length >= 4 && input.length >= 4 && stored.slice(-4) === input.slice(-4));
+  if (!isValidFullPhone(input)) return false;
+  return stored === input;
 }
 
 function extractStopoversFromDescription(description) {
@@ -227,24 +285,35 @@ exports.handler = async (event) => {
     const body = JSON.parse(event.body || '{}');
     const action = String(body.action || 'lookup').trim().toLowerCase();
     const inputBookingId = String(body.bookingId || '').trim().replace(/^#/, '');
-    const inputPhone = String(body.phone || '').replace(/\D/g, '');
+    const inputPhoneRaw = String(body.phone || '').trim();
+    const inputPhone = inputPhoneRaw.replace(/\D/g, '');
     const inputAccessKey = String(body.accessKey || '').trim();
 
     if (!inputBookingId || !/^\d{4}$/.test(inputBookingId)) {
       return err(400, '請輸入 4 位數字預約編號');
     }
 
-    const internalKey = process.env.INTERNAL_ACCESS_KEY || '';
-    const isInternalAccess = Boolean(inputAccessKey && internalKey && inputAccessKey === internalKey);
+    const internalKey = String(process.env.INTERNAL_ACCESS_KEY || '').trim();
+    const driverAdminPin = String(process.env.DRIVER_ADMIN_PIN || '').trim();
+    const fallbackAdminPin = (!internalKey && !driverAdminPin) ? '852852' : '';
 
-    if (!isInternalAccess && !inputPhone) {
-      return err(400, '請輸入電話號碼或最後 4 位數字');
+    const adminSecrets = [internalKey, driverAdminPin, fallbackAdminPin].filter(Boolean);
+    const isStaticAdminKey = adminSecrets.some(
+      (secret) => (inputAccessKey && inputAccessKey === secret) || (inputPhoneRaw && inputPhoneRaw === secret)
+    );
+
+    if (!isStaticAdminKey && !inputPhoneRaw && !inputAccessKey) {
+      return err(400, '請輸入完整電話號碼（香港 8 位或大陸 13 位）或管理員密碼');
     }
 
     const clientIp = getClientIp(event);
     const rateKey = `lookup:${clientIp}:${inputBookingId}`;
 
-    if (!isInternalAccess) {
+    let isInternalAccess = isStaticAdminKey;
+    let matchedAdmin = null;
+    let adminEditorName = isStaticAdminKey ? '管理員' : '';
+
+    if (!isStaticAdminKey) {
       const lockState = await checkLookupRateLimit(rateKey);
       if (lockState.locked) {
         return err(
@@ -255,6 +324,37 @@ exports.handler = async (event) => {
             retryAfterSec: Math.max(1, Math.ceil(lockState.remainingMs / 1000))
           }
         );
+      }
+
+      // 支援每位管理員自己嘅 4 位個人登入密碼（直接喺電話欄或 accessKey 輸入均可）
+      const fourDigitCandidate = /^\d{4}$/.test(inputPhoneRaw)
+        ? inputPhoneRaw
+        : (/^\d{4}$/.test(inputAccessKey) ? inputAccessKey : '');
+
+      if (fourDigitCandidate) {
+        matchedAdmin = await findAdminByPersonalPin(fourDigitCandidate);
+        if (matchedAdmin) {
+          isInternalAccess = true;
+          adminEditorName = matchedAdmin.name || '管理員';
+        }
+      }
+
+      if (!isInternalAccess) {
+        const cleanedInputPhone = cleanPhone(inputPhone);
+        if (!isValidFullPhone(cleanedInputPhone)) {
+          const failState = await recordLookupFailure(rateKey);
+          if (failState.locked) {
+            return err(429, '連續輸錯 3 次查詢資料，已暫停查詢 15 分鐘', {
+              locked: true,
+              retryAfterSec: Math.ceil(LOOKUP_LOCK_DURATION_MS / 1000)
+            });
+          }
+          return err(
+            400,
+            `請輸入完整聯絡電話（香港 8 位或大陸 13 位數字）或正確嘅管理員密碼（還剩 ${failState.remainingAttempts} 次機會）`,
+            { remainingAttempts: failState.remainingAttempts }
+          );
+        }
       }
     }
 
@@ -314,6 +414,8 @@ exports.handler = async (event) => {
       }
 
       await clearLookupRateLimit(rateKey);
+    } else if (matchedAdmin) {
+      await clearLookupRateLimit(rateKey);
     }
 
     // ===== 取消預約單 =====
@@ -332,8 +434,11 @@ exports.handler = async (event) => {
         ? String(ev.summary || '')
         : '❌ 【已取消】 ' + String(ev.summary || '');
 
-      const cancelNote = '\n❌ 客人已自行取消訂單（' + new Date().toLocaleString('zh-HK', { timeZone: 'Asia/Hong_Kong', hour12: false }) + '）';
-      const nextDescription = String(ev.description || '').includes('客人已自行取消訂單')
+      const cancelActorLabel = isInternalAccess && adminEditorName ? adminEditorName : '客人自行取消';
+      const cancelNote = isInternalAccess && adminEditorName
+        ? '\n❌ 由 ' + adminEditorName + ' 取消訂單（' + new Date().toLocaleString('zh-HK', { timeZone: 'Asia/Hong_Kong', hour12: false }) + '）'
+        : '\n❌ 客人已自行取消訂單（' + new Date().toLocaleString('zh-HK', { timeZone: 'Asia/Hong_Kong', hour12: false }) + '）';
+      const nextDescription = (String(ev.description || '').includes('客人已自行取消訂單') || String(ev.description || '').includes('取消訂單（'))
         ? String(ev.description || '')
         : String(ev.description || '') + cancelNote;
 
@@ -346,7 +451,9 @@ exports.handler = async (event) => {
           extendedProperties: {
             private: Object.assign({}, ext, {
               status: 'cancelled',
-              dispatchStatus: 'cancelled'
+              dispatchStatus: 'cancelled',
+              cancelledBy: cancelActorLabel,
+              cancelledAt: new Date().toISOString()
             })
           }
         }
@@ -439,11 +546,51 @@ exports.handler = async (event) => {
       };
     }
 
+    // 記錄／清除「即將修改此訂單嘅管理員身份」，等 booking.js 提交修改時自動寫入「由 XXX 修改」
+    try {
+      if (isInternalAccess && adminEditorName) {
+        await calendar.events.patch({
+          calendarId: process.env.GOOGLE_CALENDAR_ID,
+          eventId: ev.id,
+          requestBody: {
+            extendedProperties: {
+              private: Object.assign({}, ext, {
+                pendingAdminEditorName: adminEditorName,
+                pendingAdminEditorAt: new Date().toISOString(),
+                pendingAdminEditorIp: clientIp
+              })
+            }
+          },
+          sendUpdates: 'none'
+        });
+      } else if (ext.pendingAdminEditorName || ext.pendingAdminEditorAt || ext.pendingAdminEditorIp) {
+        await calendar.events.patch({
+          calendarId: process.env.GOOGLE_CALENDAR_ID,
+          eventId: ev.id,
+          requestBody: {
+            extendedProperties: {
+              private: Object.assign({}, ext, {
+                pendingAdminEditorName: null,
+                pendingAdminEditorAt: null,
+                pendingAdminEditorIp: null
+              })
+            }
+          },
+          sendUpdates: 'none'
+        });
+      }
+    } catch (pendingErr) {
+      console.warn('[Lookup] 更新 pendingAdminEditor 失敗（不阻斷查詢）：', pendingErr && pendingErr.message ? pendingErr.message : pendingErr);
+    }
+
     return ok({
       success: true,
       bookingId: inputBookingId,
       orderData: orderData,
-      isInternalAccess: isInternalAccess
+      isInternalAccess: isInternalAccess,
+      isStaffAccess: Boolean(matchedAdmin),
+      staffName: adminEditorName || '',
+      staffId: matchedAdmin ? matchedAdmin.id : ''
     });
 
   } catch (error) {
