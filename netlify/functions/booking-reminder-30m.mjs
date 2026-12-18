@@ -198,6 +198,36 @@ async function sbRequest(path, options = {}) {
   return data;
 }
 
+const COMPACT_CODE_TO_KIND = { f: 'follow', c: 'claim', a: 'assign', r: 'reassign', x: 'release', s: 'shipped', d: 'complete', k: 'cancel' };
+
+function decodeCalendarDispatchLogs(rawStr) {
+  let parsed = [];
+  try { parsed = JSON.parse(rawStr || '[]'); } catch { return []; }
+  if (!Array.isArray(parsed)) return [];
+  return parsed.map((item) => {
+    if (!item) return null;
+    if (Array.isArray(item)) {
+      const kind = COMPACT_CODE_TO_KIND[String(item[0] || '')] || 'reassign';
+      const by = String(item[1] || '').trim();
+      const target = String(item[2] || '').trim();
+      const sec = Number(item[3] || 0);
+      const at = Number.isFinite(sec) && sec > 0 ? new Date(sec * 1000).toISOString() : null;
+      const timeLabel = at ? formatShortHK(at) : '';
+      let text = by;
+      if (kind === 'follow') text = `已接手跟進 · ${by || '管理員'}`;
+      else if (kind === 'claim') text = `已接單 · ${by || '司機'}`;
+      else if (kind === 'assign') text = target ? `已指派 · ${by} → ${target}` : `已指派 · ${by}`;
+      else if (kind === 'reassign') text = target ? `已改派 · ${by} → ${target}` : `已改派 · ${by}`;
+      else if (kind === 'release') text = target ? `已放出 · ${by}（${target}）` : `已放出 · ${by}`;
+      else if (kind === 'shipped') text = `已出貨 · ${by || '管理員'}`;
+      else if (kind === 'complete') text = `已完成 · ${by || '同事'}`;
+      else if (kind === 'cancel') text = `已取消 · ${by || '同事'}`;
+      return { kind, by: by || null, from: kind === 'release' ? (target || null) : null, to: (kind === 'assign' || kind === 'reassign') ? (target || null) : null, at, timeLabel, text };
+    }
+    return (typeof item === 'object' && item.text) ? item : null;
+  }).filter(Boolean);
+}
+
 function isUuidStr(val) {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(val || '').trim());
 }
@@ -376,13 +406,13 @@ async function syncManuallyDeletedCalendarBookings(calendar, calendarItems, nowM
         staff_name: priv.isStaffOrder === 'true' ? String(priv.staffName || '管理員').trim() : null,
         discord_message_id: String(priv.discordMessageId || '').trim() || null,
         telegram_message_id: String(priv.telegramMessageId || '').trim() || null,
-        dispatch_logs: (() => { try { const p = JSON.parse(priv.dispatchLogs || '[]'); return Array.isArray(p) ? p : []; } catch { return []; } })(),
-        claimed_by_profile_id: String(priv.assignedDriverId || '').trim() || null,
-        claimed_by_name: String(priv.assignedDriverName || priv.followedByName || '').trim() || null,
-        claimed_by_phone: String(priv.assignedDriverPhone || '').trim() || null,
-        claimed_by_plate: String(priv.assignedDriverPlate || '').trim() || null,
-        claimed_at: String(priv.assignedAt || priv.followedAt || '').trim() || null,
-        assigned_by_admin: priv.claimedByAdmin === 'true',
+        dispatch_logs: decodeCalendarDispatchLogs(priv.dispatchLogs),
+        claimed_by_profile_id: priv.claimedByAdmin === 'true' ? null : (String(priv.assignedDriverId || '').trim() || null),
+        claimed_by_name: priv.claimedByAdmin === 'true' ? null : (String(priv.assignedDriverName || '').trim() || null),
+        claimed_by_phone: priv.claimedByAdmin === 'true' ? null : (String(priv.assignedDriverPhone || '').trim() || null),
+        claimed_by_plate: priv.claimedByAdmin === 'true' ? null : (String(priv.assignedDriverPlate || '').trim() || null),
+        claimed_at: priv.claimedByAdmin === 'true' ? null : (String(priv.assignedAt || '').trim() || null),
+        assigned_by_admin: Boolean(priv.assignedDriverName && priv.claimedByAdmin !== 'true'),
         shipped_by: String(priv.shippedByName || '').trim() || null,
         shipped_at: String(priv.shippedAt || '').trim() || null,
         updated_at: nowIso
@@ -428,15 +458,16 @@ async function syncManuallyDeletedCalendarBookings(calendar, calendarItems, nowM
         const nextTg = String(priv.telegramMessageId || '').trim();
         const curDc = String(syncRow.discord_message_id || '').trim();
         const curTg = String(syncRow.telegram_message_id || '').trim();
-        let nextLogs = [];
-        try { const parsed = JSON.parse(priv.dispatchLogs || '[]'); if (Array.isArray(parsed)) nextLogs = parsed; } catch {}
-        const curLogsLen = Array.isArray(syncRow.dispatch_logs) ? syncRow.dispatch_logs.length : 0;
-        const nextClaimed = String(priv.assignedDriverName || priv.followedByName || '').trim();
+        const calLogs = decodeCalendarDispatchLogs(priv.dispatchLogs);
+        const curLogs = Array.isArray(syncRow.dispatch_logs) ? syncRow.dispatch_logs : [];
+        const nextLogs = calLogs.length >= curLogs.length ? calLogs : curLogs;
+        const isOnlyAdminFollow = priv.claimedByAdmin === 'true';
+        const nextClaimed = isOnlyAdminFollow ? '' : String(priv.assignedDriverName || '').trim();
         const nextShipped = String(priv.shippedByName || '').trim();
         if (
           (nextDc && nextDc !== curDc) ||
           (nextTg && nextTg !== curTg) ||
-          nextLogs.length !== curLogsLen ||
+          nextLogs.length !== curLogs.length ||
           nextClaimed !== String(syncRow.claimed_by_name || '').trim() ||
           nextShipped !== String(syncRow.shipped_by || '').trim()
         ) {
@@ -446,12 +477,12 @@ async function syncManuallyDeletedCalendarBookings(calendar, calendarItems, nowM
               discord_message_id: nextDc || curDc || null,
               telegram_message_id: nextTg || curTg || null,
               dispatch_logs: nextLogs,
-              claimed_by_profile_id: String(priv.assignedDriverId || '').trim() || null,
+              claimed_by_profile_id: isOnlyAdminFollow ? null : (String(priv.assignedDriverId || '').trim() || null),
               claimed_by_name: nextClaimed || null,
-              claimed_by_phone: String(priv.assignedDriverPhone || '').trim() || null,
-              claimed_by_plate: String(priv.assignedDriverPlate || '').trim() || null,
-              claimed_at: String(priv.assignedAt || priv.followedAt || '').trim() || null,
-              assigned_by_admin: priv.claimedByAdmin === 'true',
+              claimed_by_phone: isOnlyAdminFollow ? null : (String(priv.assignedDriverPhone || '').trim() || null),
+              claimed_by_plate: isOnlyAdminFollow ? null : (String(priv.assignedDriverPlate || '').trim() || null),
+              claimed_at: isOnlyAdminFollow ? null : (String(priv.assignedAt || '').trim() || null),
+              assigned_by_admin: Boolean(nextClaimed && !isOnlyAdminFollow),
               shipped_by: nextShipped || null,
               shipped_at: String(priv.shippedAt || '').trim() || null,
               updated_at: nowIso
