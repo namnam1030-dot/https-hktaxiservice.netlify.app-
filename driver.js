@@ -8,10 +8,38 @@ const AUDIT_LOG_STORAGE_KEY = 'taxi_dispatch_audit_logs_v1';
 const BOOKING_META_STORAGE_KEY = 'taxi_dispatch_booking_meta_v1';
 const BOOKING_SNAPSHOT_STORAGE_KEY = 'taxi_dispatch_booking_snapshots_v1';
 const BOOKING_MODIFIED_STORAGE_KEY = 'taxi_dispatch_booking_modified_v1';
+const ORDER_SNAPSHOT_STORAGE_KEY = 'taxi_dispatch_order_snapshots_v1';
+const ORDER_MODIFIED_STORAGE_KEY = 'taxi_dispatch_order_modified_v1';
 const BOOKING_REMINDER30_STORAGE_KEY = 'taxi_dispatch_booking_rem30_v1';
 const INSTANT_SHIPPED_STORAGE_KEY = 'taxi_dispatch_instant_shipped_v1';
 const CLEAN_BADGE_STATE_PREFIX = 'taxi_clean_badge_v2_';
 const RINGTONE_CHOICE_KEY = 'taxi_driver_ringtone_choice';
+const ADMIN_CATEGORY_SOUNDS_KEY = 'taxi_admin_category_sounds_v1';
+const VALID_RINGTONE_CHOICES = [
+  'classic_1', 'classic_2', 'classic_3',
+  'system_chime', 'system_urgent', 'system_bell',
+  'system_taxi', 'system_melody', 'system_phone', 'system_voice',
+  'none'
+];
+const DEFAULT_RINGTONE_OPTIONS = [
+  { value: 'classic_1', label: '🎵 經典 MSN' },
+  { value: 'classic_2', label: '📳 經典 MSN 震動' },
+  { value: 'classic_3', label: '💬 經典 ICQ' },
+  { value: 'system_chime', label: '🔔 系統清脆提示音' },
+  { value: 'system_urgent', label: '🚨 緊急搶單提示音' },
+  { value: 'system_bell', label: '🛎️ 門鈴叮噹聲' },
+  { value: 'system_taxi', label: '🚕 的士咪錶提示聲' },
+  { value: 'system_melody', label: '🎶 輕快旋律' },
+  { value: 'system_phone', label: '📞 電話響鈴' },
+  { value: 'system_voice', label: '🗣️ 粵語語音播報' },
+  { value: 'none', label: '🔇 關閉此類提示聲' }
+];
+const ADMIN_SOUND_CATEGORIES = [
+  { key: 'instant', label: '⚡ 即時單', previewType: 'instant' },
+  { key: 'booking', label: '📅 預約單', previewType: 'booking' },
+  { key: 'unshipped', label: '⏰ 未出貨提醒', previewType: 'reminder30_repeat' },
+  { key: 'modified', label: '✏️ 修改單', previewType: 'modified' }
+];
 const SOUND_ENABLED_KEY = 'taxi_driver_sound_enabled';
 const FONT_SCALE_KEY = 'taxi_driver_font_scale';
 const VALID_FONT_SCALES = ['100%', '112%', '126%', '140%'];
@@ -80,7 +108,10 @@ let soundEnabled = true;
 let audioCtx = null;
 let activeRingtoneAudio = null;
 let preloadedRingtoneMap = {};
+let unlockedAudioKeys = new Set();
 let audioFilesUnlocked = false;
+let speechVoicesUnlocked = false;
+let activeAlertQueueTimers = [];
 let isSyncingPush = false;
 let initialTabApplied = false;
 
@@ -446,12 +477,46 @@ function writeStorageJsonMap(storageKey, map) {
   } catch (e) {}
 }
 
+function getUserScopedStorageKey(baseKey) {
+  const uid = String(currentUser?.id || currentUser?.loginCode || 'default').trim();
+  return `${baseKey}_${uid}`;
+}
+
+function readUserScopedStorageJsonMap(baseKey) {
+  const scopedKey = getUserScopedStorageKey(baseKey);
+  try {
+    const scopedRaw = localStorage.getItem(scopedKey);
+    if (scopedRaw !== null) {
+      const parsed = JSON.parse(scopedRaw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    }
+    const legacyRaw = localStorage.getItem(baseKey);
+    if (legacyRaw) {
+      const legacyParsed = JSON.parse(legacyRaw);
+      if (legacyParsed && typeof legacyParsed === 'object') {
+        localStorage.setItem(scopedKey, JSON.stringify(legacyParsed));
+        return legacyParsed;
+      }
+    }
+  } catch (e) {}
+  return {};
+}
+
+function writeUserScopedStorageJsonMap(baseKey, map) {
+  writeStorageJsonMap(getUserScopedStorageKey(baseKey), map);
+}
+
+let lastNewlyModifiedBookingsCount = 0;
+let lastNewlyModifiedOrdersCount = 0;
+
 function processBookingsCustomerModifications(rawBookings) {
   const list = Array.isArray(rawBookings) ? rawBookings : [];
-  const snapMap = readStorageJsonMap(BOOKING_SNAPSHOT_STORAGE_KEY);
-  const modMap = readStorageJsonMap(BOOKING_MODIFIED_STORAGE_KEY);
+  const snapMap = readUserScopedStorageJsonMap(BOOKING_SNAPSHOT_STORAGE_KEY);
+  const modMap = readUserScopedStorageJsonMap(BOOKING_MODIFIED_STORAGE_KEY);
   const hasExistingSnapshots = Object.keys(snapMap).length > 0;
   const activeKeys = new Set();
+  const isAdmin = isCurrentUserAdmin();
+  let newlyModifiedCount = 0;
 
   const enriched = list.map(bk => {
     const key = getBookingIdentityKey(bk);
@@ -461,16 +526,57 @@ function processBookingsCustomerModifications(rawBookings) {
     const oldSnap = key ? snapMap[key] : null;
     let modRecord = key ? modMap[key] : null;
 
-    if (key && hasExistingSnapshots && oldSnap && oldSnap.signature !== newSnap.signature) {
+    const st = String(bk?.dispatchStatus || '').trim().toLowerCase();
+    const isTrackableBooking = st !== 'completed' && st !== 'cancelled' && st !== 'canceled' &&
+      (isAdmin || isBookingRelevantToCurrentDriver(bk));
+
+    const serverEditAtIso = String(bk?.lastEditedAtIso || '').trim();
+    const serverEditBy = String(bk?.lastEditedBy || '').trim();
+    const serverEditTimeText = String(
+      bk?.lastEditedAt || (serverEditAtIso ? formatAnyTimestamp(serverEditAtIso) : '')
+    ).trim();
+
+    const hasSnapshotDiff = Boolean(isTrackableBooking && key && hasExistingSnapshots && oldSnap && oldSnap.signature !== newSnap.signature);
+    const hasUnackedServerEdit = Boolean(
+      isTrackableBooking &&
+      key &&
+      serverEditAtIso &&
+      String(modRecord?.ackedServerEditIso || '').trim() !== serverEditAtIso &&
+      String(modRecord?.serverEditAtIso || '').trim() !== serverEditAtIso
+    );
+
+    if (hasSnapshotDiff) {
       const changes = diffBookingSnapshots(oldSnap, newSnap);
       const nowIso = new Date().toISOString();
+      const useServerMeta = Boolean(
+        serverEditAtIso && String(modRecord?.ackedServerEditIso || '').trim() !== serverEditAtIso
+      );
       modRecord = {
-        modifiedAtIso: nowIso,
-        modifiedTimeText: formatNowHkShort(),
-        modifiedSummary: changes.length > 0 ? changes : ['客人已更新預約單內容'],
+        modifiedAtIso: useServerMeta ? serverEditAtIso : nowIso,
+        modifiedTimeText: useServerMeta ? (serverEditTimeText || formatNowHkShort()) : formatNowHkShort(),
+        modifiedBy: useServerMeta ? serverEditBy : '',
+        modifiedSummary: changes.length > 0 ? changes : ['預約單內容已更新'],
+        serverEditAtIso: serverEditAtIso || String(modRecord?.serverEditAtIso || '').trim(),
+        ackedServerEditIso: '',
         unread: true
       };
       modMap[key] = modRecord;
+      newlyModifiedCount += 1;
+    } else if (hasUnackedServerEdit) {
+      const fallbackLine = (serverEditBy && serverEditBy !== '自助修改')
+        ? `由 ${serverEditBy} 修改，請核對最新預約內容`
+        : '客人已自助修改預約內容，請核對最新資料';
+      modRecord = {
+        modifiedAtIso: serverEditAtIso,
+        modifiedTimeText: serverEditTimeText || formatNowHkShort(),
+        modifiedBy: serverEditBy,
+        modifiedSummary: [fallbackLine],
+        serverEditAtIso: serverEditAtIso,
+        ackedServerEditIso: '',
+        unread: true
+      };
+      modMap[key] = modRecord;
+      newlyModifiedCount += 1;
     }
 
     if (key) {
@@ -480,6 +586,7 @@ function processBookingsCustomerModifications(rawBookings) {
     return Object.assign({}, bk, {
       modifiedAtIso: modRecord?.modifiedAtIso || '',
       modifiedTimeText: modRecord?.modifiedTimeText || '',
+      modifiedBy: modRecord?.modifiedBy || '',
       modifiedSummary: Array.isArray(modRecord?.modifiedSummary) ? modRecord.modifiedSummary : [],
       modifiedUnread: Boolean(modRecord && modRecord.unread === true)
     });
@@ -494,19 +601,26 @@ function processBookingsCustomerModifications(rawBookings) {
     });
   }
 
-  writeStorageJsonMap(BOOKING_SNAPSHOT_STORAGE_KEY, snapMap);
-  writeStorageJsonMap(BOOKING_MODIFIED_STORAGE_KEY, modMap);
+  writeUserScopedStorageJsonMap(BOOKING_SNAPSHOT_STORAGE_KEY, snapMap);
+  writeUserScopedStorageJsonMap(BOOKING_MODIFIED_STORAGE_KEY, modMap);
+  lastNewlyModifiedBookingsCount = newlyModifiedCount;
   return enriched;
 }
 
 function acknowledgeBookingModified(bookingKey) {
   const key = String(bookingKey || '').trim();
   if (!key) return;
-  const modMap = readStorageJsonMap(BOOKING_MODIFIED_STORAGE_KEY);
-  if (modMap[key]) {
-    modMap[key].unread = false;
-    writeStorageJsonMap(BOOKING_MODIFIED_STORAGE_KEY, modMap);
-  }
+  const modMap = readUserScopedStorageJsonMap(BOOKING_MODIFIED_STORAGE_KEY);
+  const targetBk = (Array.isArray(bookings) ? bookings : []).find(bk => getBookingIdentityKey(bk) === key);
+  const prev = modMap[key] || {};
+  const resolvedServerIso = String(targetBk?.lastEditedAtIso || prev.serverEditAtIso || '').trim();
+  modMap[key] = Object.assign({}, prev, {
+    unread: false,
+    ackedAtIso: new Date().toISOString(),
+    serverEditAtIso: resolvedServerIso,
+    ackedServerEditIso: resolvedServerIso
+  });
+  writeUserScopedStorageJsonMap(BOOKING_MODIFIED_STORAGE_KEY, modMap);
   bookings = bookings.map(bk => {
     if (getBookingIdentityKey(bk) === key) {
       return Object.assign({}, bk, { modifiedUnread: false });
@@ -515,6 +629,193 @@ function acknowledgeBookingModified(bookingKey) {
   });
   renderOrders();
 }
+
+function buildOrderSnapshotPayload(ord) {
+  const payload = {
+    pickup: String(ord?.pickup || '').trim(),
+    stopovers: Array.isArray(ord?.stopovers) ? ord.stopovers.join('、') : String(ord?.stopovers || '').trim(),
+    dropoff: String(ord?.dropoff || '').trim(),
+    tunnelNote: String(ord?.tunnelNote || '').trim(),
+    passengers: String(ord?.passengers || '').trim(),
+    luggages: String(ord?.luggages || '').trim(),
+    carType: String(ord?.carType || '').trim(),
+    fareMode: String(ord?.fareMode || '').trim(),
+    estimatedFare: String(ord?.estimatedFare ?? ord?.estimated_fare ?? '').trim(),
+    customerName: String(ord?.customerName || '').trim(),
+    phone: cleanHkPhoneDigits(ord?.customerPhone || ord?.phone || ''),
+    remarks: String(ord?.remarks || '').trim()
+  };
+  const sigPayload = Object.assign({}, payload, {
+    phone: isCurrentUserAdmin() ? payload.phone : ''
+  });
+  return Object.assign({}, payload, { signature: JSON.stringify(sigPayload) });
+}
+
+function diffOrderSnapshots(oldSnap, newSnap) {
+  const fields = [
+    ['pickup', '起點'],
+    ['stopovers', '中途站'],
+    ['dropoff', '終點'],
+    ['tunnelNote', '行經隧道'],
+    ['passengers', '人數'],
+    ['luggages', '行李件數'],
+    ['customerName', '聯絡人'],
+    ['phone', '聯絡電話'],
+    ['carType', '車型'],
+    ['fareMode', '收費模式'],
+    ['estimatedFare', '預計車費'],
+    ['remarks', '備註']
+  ];
+  const changes = [];
+  for (const [key, label] of fields) {
+    const prevVal = String(oldSnap?.[key] ?? '').trim();
+    const nextVal = String(newSnap?.[key] ?? '').trim();
+    if (key === 'phone' && (!prevVal || !nextVal)) continue;
+    if (prevVal !== nextVal) {
+      changes.push(`${label}：${prevVal || '無'} → ${nextVal || '無'}`);
+    }
+  }
+  return changes;
+}
+
+function processInstantOrdersModifications(rawOrders) {
+  const list = Array.isArray(rawOrders) ? rawOrders : [];
+  const snapMap = readUserScopedStorageJsonMap(ORDER_SNAPSHOT_STORAGE_KEY);
+  const modMap = readUserScopedStorageJsonMap(ORDER_MODIFIED_STORAGE_KEY);
+  const hasExistingSnapshots = Object.keys(snapMap).length > 0;
+  const activeKeys = new Set();
+  const isAdmin = isCurrentUserAdmin();
+  let newlyModifiedCount = 0;
+
+  const enriched = list.map(ord => {
+    const key = getOrderUniqueKey(ord);
+    const isArchivedBooking = Boolean(ord?.isBookingOrder || ord?.orderType === 'booking');
+    const st = String(ord?.status || '').trim().toLowerCase();
+    const isTrackableOrder = Boolean(
+      key &&
+      !isArchivedBooking &&
+      !isOrderCancelled(ord) &&
+      st !== 'completed' &&
+      st !== 'done' &&
+      st !== 'finished' &&
+      (st === 'open' || isInstantOrderActiveInProgress(ord)) &&
+      (isAdmin || st === 'open' || isOrderAssignedToCurrentUser(ord))
+    );
+
+    if (!isTrackableOrder) {
+      return Object.assign({}, ord, {
+        modifiedAtIso: '',
+        modifiedTimeText: '',
+        modifiedBy: '',
+        modifiedSummary: [],
+        modifiedUnread: false
+      });
+    }
+
+    activeKeys.add(key);
+
+    const newSnap = buildOrderSnapshotPayload(ord);
+    const oldSnap = snapMap[key] || null;
+    let modRecord = modMap[key] || null;
+
+    const serverEditAtIso = String(ord?.lastEditedAtIso || '').trim();
+    const serverEditBy = String(ord?.lastEditedBy || '').trim();
+    const serverEditTimeText = String(
+      ord?.lastEditedAt || (serverEditAtIso ? formatAnyTimestamp(serverEditAtIso) : '')
+    ).trim();
+
+    const hasSnapshotDiff = Boolean(hasExistingSnapshots && oldSnap && oldSnap.signature !== newSnap.signature);
+    const hasUnackedServerEdit = Boolean(
+      serverEditAtIso &&
+      String(modRecord?.ackedServerEditIso || '').trim() !== serverEditAtIso &&
+      String(modRecord?.serverEditAtIso || '').trim() !== serverEditAtIso
+    );
+
+    if (hasSnapshotDiff) {
+      const changes = diffOrderSnapshots(oldSnap, newSnap);
+      if (changes.length > 0 || hasUnackedServerEdit) {
+        const nowIso = new Date().toISOString();
+        const useServerMeta = Boolean(
+          serverEditAtIso && String(modRecord?.ackedServerEditIso || '').trim() !== serverEditAtIso
+        );
+        modRecord = {
+          modifiedAtIso: useServerMeta ? serverEditAtIso : nowIso,
+          modifiedTimeText: useServerMeta ? (serverEditTimeText || formatNowHkShort()) : formatNowHkShort(),
+          modifiedBy: useServerMeta ? serverEditBy : '',
+          modifiedSummary: changes.length > 0 ? changes : ['即時單內容已更新'],
+          serverEditAtIso: serverEditAtIso || String(modRecord?.serverEditAtIso || '').trim(),
+          ackedServerEditIso: '',
+          unread: true
+        };
+        modMap[key] = modRecord;
+        newlyModifiedCount += 1;
+      }
+    } else if (hasUnackedServerEdit) {
+      const fallbackLine = (serverEditBy && serverEditBy !== '自助修改')
+        ? `由 ${serverEditBy} 修改，請核對最新訂單內容`
+        : '客人已自助修改訂單內容，請核對最新資料';
+      modRecord = {
+        modifiedAtIso: serverEditAtIso,
+        modifiedTimeText: serverEditTimeText || formatNowHkShort(),
+        modifiedBy: serverEditBy,
+        modifiedSummary: [fallbackLine],
+        serverEditAtIso: serverEditAtIso,
+        ackedServerEditIso: '',
+        unread: true
+      };
+      modMap[key] = modRecord;
+      newlyModifiedCount += 1;
+    }
+
+    snapMap[key] = newSnap;
+
+    return Object.assign({}, ord, {
+      modifiedAtIso: modRecord?.modifiedAtIso || '',
+      modifiedTimeText: modRecord?.modifiedTimeText || '',
+      modifiedBy: modRecord?.modifiedBy || '',
+      modifiedSummary: Array.isArray(modRecord?.modifiedSummary) ? modRecord.modifiedSummary : [],
+      modifiedUnread: Boolean(modRecord && modRecord.unread === true)
+    });
+  });
+
+  if (activeKeys.size > 0) {
+    Object.keys(snapMap).forEach(k => {
+      if (!activeKeys.has(k)) delete snapMap[k];
+    });
+    Object.keys(modMap).forEach(k => {
+      if (!activeKeys.has(k)) delete modMap[k];
+    });
+  }
+
+  writeUserScopedStorageJsonMap(ORDER_SNAPSHOT_STORAGE_KEY, snapMap);
+  writeUserScopedStorageJsonMap(ORDER_MODIFIED_STORAGE_KEY, modMap);
+  lastNewlyModifiedOrdersCount = newlyModifiedCount;
+  return enriched;
+}
+
+function acknowledgeInstantOrderModified(orderKey) {
+  const key = String(orderKey || '').trim();
+  if (!key) return;
+  const modMap = readUserScopedStorageJsonMap(ORDER_MODIFIED_STORAGE_KEY);
+  const targetOrd = (Array.isArray(orders) ? orders : []).find(o => getOrderUniqueKey(o) === key);
+  const prev = modMap[key] || {};
+  const resolvedServerIso = String(targetOrd?.lastEditedAtIso || prev.serverEditAtIso || '').trim();
+  modMap[key] = Object.assign({}, prev, {
+    unread: false,
+    ackedAtIso: new Date().toISOString(),
+    serverEditAtIso: resolvedServerIso,
+    ackedServerEditIso: resolvedServerIso
+  });
+  writeUserScopedStorageJsonMap(ORDER_MODIFIED_STORAGE_KEY, modMap);
+  orders = orders.map(o => {
+    if (getOrderUniqueKey(o) === key) {
+      return Object.assign({}, o, { modifiedUnread: false });
+    }
+    return o;
+  });
+  renderOrders();
+}
+window.acknowledgeInstantOrderModified = acknowledgeInstantOrderModified;
 
 function isBookingAssignedToCurrentUser(bk) {
   if (!bk || !currentUser) return false;
@@ -611,6 +912,24 @@ function compareBookingsSoonestStart(a, b) {
   const bStartVal = bStart !== null ? bStart : Number.MAX_SAFE_INTEGER;
   if (aStartVal !== bStartVal) return aStartVal - bStartVal;
   return getBookingPlacedTimeMs(b) - getBookingPlacedTimeMs(a);
+}
+
+function getBookingModifiedTimeMs(bk) {
+  const raw = bk?.modifiedAtIso || bk?.lastEditedAtIso || '';
+  if (!raw) return 0;
+  const ms = Date.parse(normalize24HourTimeStr(String(raw)));
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
+function compareUnreadModifiedFirst(a, b, fallbackComparator) {
+  const aUnread = a?.modifiedUnread ? 1 : 0;
+  const bUnread = b?.modifiedUnread ? 1 : 0;
+  if (aUnread !== bUnread) return bUnread - aUnread;
+  if (aUnread === 1) {
+    const modDiff = getBookingModifiedTimeMs(b) - getBookingModifiedTimeMs(a);
+    if (modDiff !== 0) return modDiff;
+  }
+  return fallbackComparator(a, b);
 }
 
 /* ===== 紅點標記 ===== */
@@ -747,6 +1066,58 @@ function markAdminBadgeSeen(bucketKey) {
   updateAdminStatusBadges();
 }
 
+function getUnreadModifiedBucketKeys(bucketKey) {
+  const isAdmin = isCurrentUserAdmin();
+
+  if (bucketKey === 'open') {
+    return (Array.isArray(orders) ? orders : [])
+      .filter(o => !isOrderCancelled(o) && String(o.status || '').toLowerCase() === 'open' && Boolean(o.modifiedUnread))
+      .map(getOrderUniqueKey)
+      .filter(Boolean);
+  }
+
+  if (bucketKey === 'bookings') {
+    const list = isAdmin
+      ? (Array.isArray(bookings) ? bookings : []).filter(bk => {
+          const st = String(bk?.dispatchStatus || '').toLowerCase();
+          return st !== 'completed' && st !== 'cancelled' && !isBookingInProgress(bk);
+        })
+      : (Array.isArray(bookings) ? bookings : []).filter(bk => isBookingRelevantToCurrentDriver(bk));
+    return list
+      .filter(bk => Boolean(bk.modifiedUnread))
+      .map(getBookingIdentityKey)
+      .filter(Boolean);
+  }
+
+  if (bucketKey === 'claimed') {
+    const modInstantKeys = (Array.isArray(orders) ? orders : [])
+      .filter(o => {
+        if (!isInstantOrderActiveInProgress(o) || !o.modifiedUnread) return false;
+        if (isAdmin) return true;
+        return isOrderAssignedToCurrentUser(o);
+      })
+      .map(getOrderUniqueKey)
+      .filter(Boolean);
+
+    if (!isAdmin) return modInstantKeys;
+
+    const modBookingKeys = (Array.isArray(bookings) ? bookings : [])
+      .filter(bk => {
+        const st = String(bk?.dispatchStatus || '').toLowerCase();
+        return st !== 'completed' && st !== 'cancelled' && isBookingInProgress(bk) && Boolean(bk.modifiedUnread);
+      })
+      .map(bk => {
+        const k = getBookingIdentityKey(bk);
+        return k ? `bk:${k}` : '';
+      })
+      .filter(Boolean);
+
+    return [...modInstantKeys, ...modBookingKeys];
+  }
+
+  return [];
+}
+
 function updateAdminStatusBadges() {
   clearAllBadgeElements();
   if (!currentUser) return;
@@ -756,6 +1127,7 @@ function updateAdminStatusBadges() {
 
   function computeNewCountForBucket(bucketKey) {
     const keys = getCurrentBucketKeys(bucketKey);
+    const unreadModKeys = getUnreadModifiedBucketKeys(bucketKey);
     const saved = state[bucketKey];
 
     if (!saved || !Array.isArray(saved.seenKeys)) {
@@ -764,12 +1136,13 @@ function updateAdminStatusBadges() {
         seenCount: keys.length
       };
       saveCleanBadgeState(state);
-      return 0;
+      return unreadModKeys.length;
     }
 
     const seenSet = new Set(saved.seenKeys.map(String));
     const newItems = keys.filter(k => !seenSet.has(String(k)));
-    return newItems.length;
+    if (unreadModKeys.length === 0) return newItems.length;
+    return new Set([...newItems.map(String), ...unreadModKeys.map(String)]).size;
   }
 
   setSingleBadge('badge-open', computeNewCountForBucket('open'));
@@ -2279,6 +2652,8 @@ async function selectDriverToAssign(targetDriverLoginCode) {
 
 /* ===== 設定與音效 ===== */
 function toggleSettingsDrawer() {
+  ensureAdminSoundSettingsUI();
+  syncAdminSoundSettingsVisibility();
   ensureChangePinUI();
   syncChangePinSettingsVisibility();
   const drawer = document.getElementById('settings-drawer');
@@ -2738,41 +3113,346 @@ function setDriverFontScale(scale) {
   updateFontScaleButtons(targetScale);
 }
 
+const DEFAULT_ALERT_SOUND_CHOICE = 'system_voice';
+
+function normalizeRingtoneChoice(raw, fallback = DEFAULT_ALERT_SOUND_CHOICE, allowNone = false) {
+  const val = String(raw || '').trim();
+  if (val === 'none' && allowNone) return 'none';
+  if (val && VALID_RINGTONE_CHOICES.includes(val) && (allowNone || val !== 'none')) {
+    return val;
+  }
+  if (val === 'urgent') return 'system_urgent';
+  if (val === 'bell') return 'system_bell';
+  if (val === 'voice') return 'system_voice';
+  return fallback;
+}
+
+function getDefaultSingleRingtoneChoice() {
+  try {
+    return normalizeRingtoneChoice(localStorage.getItem(RINGTONE_CHOICE_KEY), DEFAULT_ALERT_SOUND_CHOICE, false);
+  } catch (e) {
+    return DEFAULT_ALERT_SOUND_CHOICE;
+  }
+}
+
+function loadAdminCategorySoundSettings() {
+  const defaults = {
+    instant: DEFAULT_ALERT_SOUND_CHOICE,
+    booking: DEFAULT_ALERT_SOUND_CHOICE,
+    unshipped: DEFAULT_ALERT_SOUND_CHOICE,
+    modified: DEFAULT_ALERT_SOUND_CHOICE
+  };
+  const saved = readUserScopedStorageJsonMap(ADMIN_CATEGORY_SOUNDS_KEY);
+  return {
+    instant: normalizeRingtoneChoice(saved.instant, defaults.instant, true),
+    booking: normalizeRingtoneChoice(saved.booking, defaults.booking, true),
+    unshipped: normalizeRingtoneChoice(saved.unshipped, defaults.unshipped, true),
+    modified: normalizeRingtoneChoice(saved.modified, defaults.modified, true)
+  };
+}
+
+function saveAdminCategorySoundSettings(nextSettings) {
+  const current = loadAdminCategorySoundSettings();
+  const merged = {
+    instant: normalizeRingtoneChoice(nextSettings?.instant ?? current.instant, current.instant, true),
+    booking: normalizeRingtoneChoice(nextSettings?.booking ?? current.booking, current.booking, true),
+    unshipped: normalizeRingtoneChoice(nextSettings?.unshipped ?? current.unshipped, current.unshipped, true),
+    modified: normalizeRingtoneChoice(nextSettings?.modified ?? current.modified, current.modified, true)
+  };
+  writeUserScopedStorageJsonMap(ADMIN_CATEGORY_SOUNDS_KEY, merged);
+  return merged;
+}
+
+function getSoundChoiceForCategory(categoryKey) {
+  if (isCurrentUserAdmin()) {
+    const map = loadAdminCategorySoundSettings();
+    if (Object.prototype.hasOwnProperty.call(map, categoryKey)) {
+      return map[categoryKey];
+    }
+    return map.instant;
+  }
+  if (categoryKey === 'modified') return 'system_voice';
+  const selectEl = document.getElementById('ringtone-select');
+  return normalizeRingtoneChoice(selectEl ? selectEl.value : getDefaultSingleRingtoneChoice(), DEFAULT_ALERT_SOUND_CHOICE, false);
+}
+
+function getRingtoneOptionList() {
+  const legacySelect = document.getElementById('ringtone-select');
+  if (legacySelect && legacySelect.options && legacySelect.options.length > 0) {
+    const opts = [];
+    const seen = new Set();
+    Array.from(legacySelect.options).forEach(opt => {
+      const val = normalizeRingtoneChoice(opt.value, '', false);
+      if (!val || seen.has(val)) return;
+      seen.add(val);
+      opts.push({ value: val, label: String(opt.textContent || opt.label || val).trim() });
+    });
+    DEFAULT_RINGTONE_OPTIONS.forEach(def => {
+      if (!seen.has(def.value)) {
+        seen.add(def.value);
+        opts.push(def);
+      }
+    });
+    return opts;
+  }
+  return DEFAULT_RINGTONE_OPTIONS.slice();
+}
+
+function findLegacyRingtoneRowEl() {
+  const sel = document.getElementById('ringtone-select');
+  const drawer = document.getElementById('settings-drawer');
+  if (!sel || !drawer) return null;
+
+  let cur = sel.parentElement;
+  let candidate = null;
+  for (let depth = 0; depth < 3 && cur && cur !== drawer; depth += 1) {
+    const hasOtherControls = Boolean(
+      cur.querySelector('#enable-sound-btn, #theme-label, .font-size-btn, #push-status-text, #change-pin-settings-section, #admin-sound-settings-section')
+    );
+    if (!hasOtherControls) {
+      candidate = cur;
+    } else {
+      break;
+    }
+    cur = cur.parentElement;
+  }
+  return candidate;
+}
+
+function ensureAdminSoundSettingsStyles() {
+  if (document.getElementById('admin-sound-settings-styles')) return;
+  const style = document.createElement('style');
+  style.id = 'admin-sound-settings-styles';
+  style.textContent = `
+    #admin-sound-settings-section {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid rgba(148, 163, 184, 0.25);
+    }
+    .admin-sound-section-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .admin-sound-section-title {
+      font-size: 0.86rem;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      opacity: 0.92;
+    }
+    .admin-sound-reset-btn {
+      font-size: 0.74rem;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 6px;
+      border: 1px solid rgba(148, 163, 184, 0.4);
+      background: transparent;
+      color: inherit;
+      cursor: pointer;
+      opacity: 0.85;
+      white-space: nowrap;
+    }
+    .admin-sound-reset-btn:active {
+      opacity: 0.6;
+    }
+    .admin-sound-grid {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .admin-sound-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .admin-sound-label {
+      flex: 0 0 96px;
+      font-size: 0.84rem;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .admin-sound-select {
+      flex: 1 1 auto;
+      min-width: 0;
+      padding: 7px 10px;
+      border-radius: 8px;
+      border: 1px solid rgba(148, 163, 184, 0.4);
+      background: #111114;
+      color: #FFFFFF;
+      font-size: 0.84rem;
+      font-weight: 600;
+      outline: none;
+    }
+    html.light-theme .admin-sound-select,
+    html[data-theme="light"] .admin-sound-select {
+      background: #FFFFFF;
+      color: #111827;
+      border-color: #D1D5DB;
+    }
+    .admin-sound-preview-btn {
+      flex: 0 0 auto;
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      border: 1px solid rgba(148, 163, 184, 0.4);
+      background: rgba(250, 204, 21, 0.14);
+      color: #FACC15;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+      font-size: 0.82rem;
+    }
+    .admin-sound-preview-btn:active {
+      transform: scale(0.95);
+    }
+    html.light-theme .admin-sound-preview-btn,
+    html[data-theme="light"] .admin-sound-preview-btn {
+      background: #FEF9C3;
+      color: #854D0E;
+      border-color: #FACC15;
+    }
+  `;
+  document.head.appendChild(style);
+}
+
+function ensureAdminSoundSettingsUI() {
+  ensureAdminSoundSettingsStyles();
+  const drawer = document.getElementById('settings-drawer');
+  if (!drawer || document.getElementById('admin-sound-settings-section')) return;
+
+  const opts = getRingtoneOptionList();
+  const optionsHtml = opts
+    .map(opt => `<option value="${escapeDriverHtml(opt.value)}">${escapeDriverHtml(opt.label)}</option>`)
+    .join('');
+
+  const sec = document.createElement('div');
+  sec.id = 'admin-sound-settings-section';
+  sec.className = 'hidden';
+  sec.innerHTML = `
+    <div class="admin-sound-section-header">
+      <div class="admin-sound-section-title">
+        <i class="fa-solid fa-sliders"></i> 分類提示音效（管理員）
+      </div>
+      <button type="button" class="admin-sound-reset-btn" onclick="resetAdminCategorySoundsToVoice()">
+        全部重設語音
+      </button>
+    </div>
+    <div class="admin-sound-grid">
+      ${ADMIN_SOUND_CATEGORIES.map(cat => `
+        <div class="admin-sound-row">
+          <label class="admin-sound-label" for="admin-sound-select-${cat.key}">${escapeDriverHtml(cat.label)}</label>
+          <select id="admin-sound-select-${cat.key}" class="admin-sound-select" onchange="onAdminCategorySoundChange('${cat.key}')">
+            ${optionsHtml}
+          </select>
+          <button type="button" class="admin-sound-preview-btn" title="試聽${escapeDriverHtml(cat.label)}音效" aria-label="試聽${escapeDriverHtml(cat.label)}音效" onclick="previewAdminCategorySound('${cat.key}')">
+            <i class="fa-solid fa-play"></i>
+          </button>
+        </div>
+      `).join('')}
+    </div>
+  `;
+
+  const legacyRow = findLegacyRingtoneRowEl();
+  const changePinSec = document.getElementById('change-pin-settings-section');
+  if (legacyRow && legacyRow.parentNode) {
+    legacyRow.parentNode.insertBefore(sec, legacyRow.nextSibling);
+  } else if (changePinSec && changePinSec.parentNode === drawer) {
+    drawer.insertBefore(sec, changePinSec);
+  } else {
+    drawer.appendChild(sec);
+  }
+}
+
+function syncAdminSoundSettingsVisibility() {
+  ensureAdminSoundSettingsUI();
+  const sec = document.getElementById('admin-sound-settings-section');
+  const isAdmin = isCurrentUserAdmin();
+
+  if (sec) {
+    sec.classList.toggle('hidden', !isAdmin);
+  }
+
+  const legacyRow = findLegacyRingtoneRowEl();
+  const legacySelect = document.getElementById('ringtone-select');
+  if (legacyRow) {
+    legacyRow.classList.toggle('hidden', isAdmin);
+  } else if (legacySelect) {
+    legacySelect.classList.toggle('hidden', isAdmin);
+    const legacyLabel = document.querySelector('label[for="ringtone-select"]');
+    if (legacyLabel) legacyLabel.classList.toggle('hidden', isAdmin);
+  }
+
+  if (isAdmin) {
+    const saved = loadAdminCategorySoundSettings();
+    ADMIN_SOUND_CATEGORIES.forEach(cat => {
+      const el = document.getElementById(`admin-sound-select-${cat.key}`);
+      if (el) el.value = saved[cat.key];
+    });
+  }
+}
+
+function onAdminCategorySoundChange(categoryKey) {
+  const el = document.getElementById(`admin-sound-select-${categoryKey}`);
+  if (!el) return;
+  const choice = normalizeRingtoneChoice(el.value, DEFAULT_ALERT_SOUND_CHOICE, true);
+  saveAdminCategorySoundSettings({ [categoryKey]: choice });
+  if (CLASSIC_RINGTONE_FILES[choice]) {
+    unlockedAudioKeys.delete(choice);
+  }
+  unlockOrderAlertAudio();
+  previewAdminCategorySound(categoryKey);
+}
+
+function previewAdminCategorySound(categoryKey) {
+  const cat = ADMIN_SOUND_CATEGORIES.find(c => c.key === categoryKey) || ADMIN_SOUND_CATEGORIES[0];
+  const choice = getSoundChoiceForCategory(cat.key);
+  unlockOrderAlertAudio();
+  clearPendingAlertQueue();
+  playSingleAlertSound(choice, cat.previewType, { forcePreview: true, cancelExisting: true });
+}
+
+function resetAdminCategorySoundsToVoice() {
+  saveAdminCategorySoundSettings({
+    instant: DEFAULT_ALERT_SOUND_CHOICE,
+    booking: DEFAULT_ALERT_SOUND_CHOICE,
+    unshipped: DEFAULT_ALERT_SOUND_CHOICE,
+    modified: DEFAULT_ALERT_SOUND_CHOICE
+  });
+  syncAdminSoundSettingsVisibility();
+  unlockOrderAlertAudio();
+  clearPendingAlertQueue();
+  playSingleAlertSound(DEFAULT_ALERT_SOUND_CHOICE, 'instant', { forcePreview: true, cancelExisting: true });
+}
+
+window.onAdminCategorySoundChange = onAdminCategorySoundChange;
+window.previewAdminCategorySound = previewAdminCategorySound;
+window.resetAdminCategorySoundsToVoice = resetAdminCategorySoundsToVoice;
+
 function initRingtoneSettings() {
   const selectEl = document.getElementById('ringtone-select');
-  let savedChoice = 'classic_1';
-  try {
-    const raw = localStorage.getItem(RINGTONE_CHOICE_KEY);
-    const validChoices = [
-      'classic_1', 'classic_2', 'classic_3',
-      'system_chime', 'system_urgent', 'system_bell',
-      'system_taxi', 'system_melody', 'system_phone', 'system_voice'
-    ];
-    if (raw && validChoices.includes(raw)) {
-      savedChoice = raw;
-    } else if (raw === 'urgent') {
-      savedChoice = 'system_urgent';
-    } else if (raw === 'bell') {
-      savedChoice = 'system_bell';
-    } else if (raw === 'voice') {
-      savedChoice = 'system_voice';
-    }
-  } catch (e) {}
-
+  const savedChoice = getDefaultSingleRingtoneChoice();
   if (selectEl) {
     selectEl.value = savedChoice;
   }
+  syncAdminSoundSettingsVisibility();
 }
 
 function onRingtoneSelectChange() {
   const selectEl = document.getElementById('ringtone-select');
   if (!selectEl) return;
 
-  const choice = selectEl.value;
+  const choice = normalizeRingtoneChoice(selectEl.value, DEFAULT_ALERT_SOUND_CHOICE, false);
   try {
     localStorage.setItem(RINGTONE_CHOICE_KEY, choice);
   } catch (e) {}
 
+  unlockedAudioKeys.delete(choice);
   audioFilesUnlocked = false;
   unlockOrderAlertAudio();
   playNewOrderChime(true, 'instant');
@@ -2801,8 +3481,23 @@ function toggleOrderAlertSound() {
   updateSoundButtonState();
   if (soundEnabled) {
     unlockOrderAlertAudio();
-    playNewOrderChime(true);
+    playNewOrderChime(true, 'instant');
   }
+}
+
+function getActiveClassicChoicesToUnlock() {
+  const keys = new Set();
+  if (isCurrentUserAdmin()) {
+    const map = loadAdminCategorySoundSettings();
+    Object.values(map).forEach(choice => {
+      if (CLASSIC_RINGTONE_FILES[choice]) keys.add(choice);
+    });
+  } else {
+    const selectEl = document.getElementById('ringtone-select');
+    const choice = selectEl ? selectEl.value : getDefaultSingleRingtoneChoice();
+    if (CLASSIC_RINGTONE_FILES[choice]) keys.add(choice);
+  }
+  return Array.from(keys);
 }
 
 function unlockOrderAlertAudio() {
@@ -2814,32 +3509,45 @@ function unlockOrderAlertAudio() {
     if (audioCtx && audioCtx.state === 'suspended') {
       audioCtx.resume().catch(() => {});
     }
-    if (!audioFilesUnlocked) {
-      const selectEl = document.getElementById('ringtone-select');
-      const choice = selectEl ? selectEl.value : 'classic_1';
+    const classicKeys = getActiveClassicChoicesToUnlock();
+    classicKeys.forEach(choice => {
+      if (unlockedAudioKeys.has(choice)) return;
       const targetSrc = CLASSIC_RINGTONE_FILES[choice];
-      if (targetSrc) {
-        let el = preloadedRingtoneMap[choice];
-        if (!el) {
-          el = new Audio(targetSrc);
-          el.preload = 'auto';
-          preloadedRingtoneMap[choice] = el;
-        }
-        el.muted = true;
-        const p = el.play();
-        if (p && typeof p.then === 'function') {
-          p.then(() => {
-            el.pause();
-            el.currentTime = 0;
-            el.muted = false;
-            audioFilesUnlocked = true;
-          }).catch(() => {
-            el.muted = false;
-          });
-        }
-      } else {
-        audioFilesUnlocked = true;
+      if (!targetSrc) return;
+      let el = preloadedRingtoneMap[choice];
+      if (!el) {
+        el = new Audio(targetSrc);
+        el.preload = 'auto';
+        preloadedRingtoneMap[choice] = el;
       }
+      el.muted = true;
+      const p = el.play();
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          el.pause();
+          el.currentTime = 0;
+          el.muted = false;
+          unlockedAudioKeys.add(choice);
+          audioFilesUnlocked = true;
+        }).catch(() => {
+          el.muted = false;
+        });
+      }
+    });
+    if (classicKeys.length === 0) {
+      audioFilesUnlocked = true;
+    }
+    if (!speechVoicesUnlocked && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.getVoices();
+        if (!window.speechSynthesis.speaking) {
+          const silentUtter = new SpeechSynthesisUtterance('');
+          silentUtter.lang = 'zh-HK';
+          silentUtter.volume = 0;
+          window.speechSynthesis.speak(silentUtter);
+        }
+        speechVoicesUnlocked = true;
+      } catch (e) {}
     }
     if (currentUser && 'Notification' in window && Notification.permission === 'default') {
       syncPushSubscriptionForCurrentUser(true);
@@ -2874,22 +3582,77 @@ function playSynthNotes(notes, waveType = 'triangle') {
   });
 }
 
-function playNewOrderChime(forcePreview = false, alertType = 'instant') {
-  if (!soundEnabled && !forcePreview) return;
-  const selectEl = document.getElementById('ringtone-select');
-  const choice = selectEl ? selectEl.value : 'classic_1';
+function selectCantoneseSpeechVoice() {
+  if (!('speechSynthesis' in window) || typeof window.speechSynthesis.getVoices !== 'function') {
+    return null;
+  }
+  const voices = window.speechSynthesis.getVoices() || [];
+  if (!voices.length) return null;
+  return (
+    voices.find(v => /^zh[-_]hk$/i.test(String(v.lang || '').trim())) ||
+    voices.find(v => /^yue/i.test(String(v.lang || '').trim())) ||
+    voices.find(v => /cantonese|粵語|廣東話|hong\s*kong|sin[- ]?ji/i.test(String(v.name || ''))) ||
+    null
+  );
+}
 
-  if (CLASSIC_RINGTONE_FILES[choice]) {
+function speakCantoneseText(text, options = {}) {
+  if (!('speechSynthesis' in window) || !text) return false;
+  try {
+    if (options.cancelExisting !== false) {
+      window.speechSynthesis.cancel();
+    }
+    const utter = new SpeechSynthesisUtterance(String(text));
+    utter.lang = 'zh-HK';
+    utter.rate = typeof options.rate === 'number' ? options.rate : 1.02;
+    const hkVoice = selectCantoneseSpeechVoice();
+    if (hkVoice) utter.voice = hkVoice;
+    window.speechSynthesis.speak(utter);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function getCantoneseVoiceTextForAlert(alertType) {
+  const voiceMap = {
+    instant: '有新即時訂單，請盡快接單',
+    booking: '有新預約訂單，請盡快查看',
+    both: '有新即時及預約訂單，請盡快查看',
+    unshipped: '有未出貨預約單即將出發，請盡快出貨',
+    reminder30: '有預約單將於三十分鐘內出發，請盡快跟進',
+    reminder30_repeat: '有未出貨預約單即將出發，請盡快出貨',
+    instant_reminder30: '有新即時訂單，同埋有未出貨預約單將於三十分鐘內出發，請盡快查看',
+    booking_reminder30: '有新預約訂單，同埋有未出貨預約單將於三十分鐘內出發，請盡快查看',
+    all: '有新即時及預約訂單，同埋有未出貨預約單將於三十分鐘內出發，請盡快查看',
+    modified: '有訂單修改，請留意'
+  };
+  return voiceMap[alertType] || voiceMap.instant;
+}
+
+function clearPendingAlertQueue() {
+  activeAlertQueueTimers.forEach(t => clearTimeout(t));
+  activeAlertQueueTimers = [];
+}
+
+function playSingleAlertSound(choice, voiceType = 'instant', options = {}) {
+  const forcePreview = Boolean(options.forcePreview);
+  const cancelExisting = options.cancelExisting !== false;
+  if (!soundEnabled && !forcePreview) return { played: false, isVoice: false, delayMs: 0 };
+  const resolvedChoice = normalizeRingtoneChoice(choice, DEFAULT_ALERT_SOUND_CHOICE, true);
+  if (resolvedChoice === 'none') return { played: false, isVoice: false, delayMs: 0 };
+
+  if (CLASSIC_RINGTONE_FILES[resolvedChoice]) {
     try {
       if (activeRingtoneAudio) {
         activeRingtoneAudio.pause();
         activeRingtoneAudio.currentTime = 0;
       }
-      let audio = preloadedRingtoneMap[choice];
+      let audio = preloadedRingtoneMap[resolvedChoice];
       if (!audio) {
-        audio = new Audio(CLASSIC_RINGTONE_FILES[choice]);
+        audio = new Audio(CLASSIC_RINGTONE_FILES[resolvedChoice]);
         audio.preload = 'auto';
-        preloadedRingtoneMap[choice] = audio;
+        preloadedRingtoneMap[resolvedChoice] = audio;
       }
       audio.muted = false;
       audio.currentTime = 0;
@@ -2903,60 +3666,49 @@ function playNewOrderChime(forcePreview = false, alertType = 'instant') {
           ], 'triangle');
         });
       }
-      return;
+      return { played: true, isVoice: false, delayMs: 1200 };
     } catch (e) {}
   }
 
-  if (choice === 'system_voice' && 'speechSynthesis' in window) {
-    try {
-      window.speechSynthesis.cancel();
-      const voiceMap = {
-        instant: '有新即時訂單，請盡快接單',
-        booking: '有新預約訂單，請盡快查看',
-        both: '有新即時及預約訂單，請盡快查看',
-        reminder30: '有預約單將於三十分鐘內出發，請盡快跟進',
-        reminder30_repeat: '有未出貨預約單即將出發，請盡快出貨',
-        instant_reminder30: '有新即時訂單，同埋有未出貨預約單將於三十分鐘內出發，請盡快查看',
-        booking_reminder30: '有新預約訂單，同埋有未出貨預約單將於三十分鐘內出發，請盡快查看',
-        all: '有新即時及預約訂單，同埋有未出貨預約單將於三十分鐘內出發，請盡快查看'
-      };
-      const voiceText = voiceMap[alertType] || voiceMap.instant;
-      const utter = new SpeechSynthesisUtterance(voiceText);
-      utter.lang = 'zh-HK';
-      utter.rate = 1.05;
-      window.speechSynthesis.speak(utter);
-      return;
-    } catch (e) {}
+  if (resolvedChoice === 'system_voice') {
+    const voiceText = getCantoneseVoiceTextForAlert(voiceType);
+    if (speakCantoneseText(voiceText, { cancelExisting, rate: 1.02 })) {
+      return { played: true, isVoice: true, delayMs: 1800 };
+    }
   }
 
   try {
-    if (choice === 'system_urgent') {
+    if (resolvedChoice === 'system_urgent') {
       playSynthNotes([
         { freq: 1046.5, start: 0, dur: 0.1 },
         { freq: 1318.5, start: 0.12, dur: 0.1 },
         { freq: 1567.98, start: 0.24, dur: 0.16 },
         { freq: 1567.98, start: 0.44, dur: 0.18 }
       ], 'sawtooth');
-    } else if (choice === 'system_bell') {
+      return { played: true, isVoice: false, delayMs: 900 };
+    } else if (resolvedChoice === 'system_bell') {
       playSynthNotes([
         { freq: 1318.5, start: 0, dur: 0.28 },
         { freq: 987.77, start: 0.28, dur: 0.45 }
       ], 'sine');
-    } else if (choice === 'system_taxi') {
+      return { played: true, isVoice: false, delayMs: 950 };
+    } else if (resolvedChoice === 'system_taxi') {
       playSynthNotes([
         { freq: 1975.53, start: 0, dur: 0.08 },
         { freq: 2637.02, start: 0.09, dur: 0.12 },
         { freq: 1975.53, start: 0.25, dur: 0.08 },
         { freq: 2637.02, start: 0.34, dur: 0.16 }
       ], 'square');
-    } else if (choice === 'system_melody') {
+      return { played: true, isVoice: false, delayMs: 850 };
+    } else if (resolvedChoice === 'system_melody') {
       playSynthNotes([
         { freq: 523.25, start: 0, dur: 0.14 },
         { freq: 659.25, start: 0.15, dur: 0.14 },
         { freq: 783.99, start: 0.30, dur: 0.16 },
         { freq: 1046.5, start: 0.48, dur: 0.28 }
       ], 'sine');
-    } else if (choice === 'system_phone') {
+      return { played: true, isVoice: false, delayMs: 1000 };
+    } else if (resolvedChoice === 'system_phone') {
       playSynthNotes([
         { freq: 932.33, start: 0, dur: 0.09 },
         { freq: 1174.66, start: 0.09, dur: 0.09 },
@@ -2965,13 +3717,67 @@ function playNewOrderChime(forcePreview = false, alertType = 'instant') {
         { freq: 932.33, start: 0.50, dur: 0.09 },
         { freq: 1174.66, start: 0.59, dur: 0.09 }
       ], 'triangle');
+      return { played: true, isVoice: false, delayMs: 950 };
     } else {
       playSynthNotes([
         { freq: 880, start: 0, dur: 0.14 },
         { freq: 1174.66, start: 0.16, dur: 0.16 }
       ], 'triangle');
+      return { played: true, isVoice: false, delayMs: 750 };
     }
-  } catch (e) {}
+  } catch (e) {
+    return { played: false, isVoice: false, delayMs: 0 };
+  }
+}
+
+function playAlertEventsQueue(events, forcePreview = false) {
+  if (!soundEnabled && !forcePreview) return;
+  const playable = (Array.isArray(events) ? events : [])
+    .map(ev => ({
+      category: ev.category || 'instant',
+      voiceType: ev.voiceType || ev.category || 'instant',
+      choice: getSoundChoiceForCategory(ev.category || 'instant')
+    }))
+    .filter(ev => ev.choice && ev.choice !== 'none');
+
+  if (playable.length === 0) return;
+
+  clearPendingAlertQueue();
+  let offsetMs = 0;
+  let prevWasVoice = false;
+
+  playable.forEach((ev, idx) => {
+    const isVoice = ev.choice === 'system_voice';
+    // 連續兩條粵語播報可直接交俾瀏覽器 speechSynthesis 排隊講完唔截斷
+    if (idx > 0 && isVoice && prevWasVoice) {
+      const t = setTimeout(() => {
+        playSingleAlertSound(ev.choice, ev.voiceType, { forcePreview, cancelExisting: false });
+      }, offsetMs);
+      activeAlertQueueTimers.push(t);
+    } else {
+      const scheduledAt = offsetMs;
+      const t = setTimeout(() => {
+        playSingleAlertSound(ev.choice, ev.voiceType, { forcePreview, cancelExisting: idx === 0 });
+      }, scheduledAt);
+      activeAlertQueueTimers.push(t);
+      offsetMs += isVoice ? 2000 : 1200;
+    }
+    prevWasVoice = isVoice;
+  });
+}
+
+function playOrderModifiedVoiceAlert(options = {}) {
+  const choice = getSoundChoiceForCategory('modified');
+  playSingleAlertSound(choice, 'modified', options);
+}
+
+function playNewOrderChime(forcePreview = false, alertType = 'instant') {
+  let category = 'instant';
+  if (alertType === 'booking') category = 'booking';
+  else if (alertType === 'reminder30' || alertType === 'reminder30_repeat' || alertType === 'unshipped') category = 'unshipped';
+  else if (alertType === 'modified') category = 'modified';
+  const choice = getSoundChoiceForCategory(category);
+  playSingleAlertSound(choice, alertType, { forcePreview, cancelExisting: true });
 }
 
 function escapeDriverHtml(str) {
@@ -3262,6 +4068,7 @@ function logout() {
   closeManageModal();
   closeDriverAdminPinModal();
   closeChangePinModal();
+  syncAdminSoundSettingsVisibility();
   syncChangePinSettingsVisibility();
   setLoginError('');
   const pwInput = document.getElementById('login-password');
@@ -3330,6 +4137,7 @@ function enterDashboard() {
     bookingsTabBtn.classList.remove('hidden');
   }
   syncDriverAdminButtonVisibility();
+  syncAdminSoundSettingsVisibility();
   syncChangePinSettingsVisibility();
 
   renderCurrentUserGreeting();
@@ -3401,10 +4209,14 @@ async function refreshOrders() {
     const data = await res.json();
     if (res.ok && data.success) {
       syncAvailableDriversFromData(data);
+      const wasFirstOrders = isFirstOrderLoad;
+      const wasFirstBookings = isFirstBookingLoad;
       let newInstantCount = 0;
       let newBookingCount = 0;
+      lastNewlyModifiedOrdersCount = 0;
+      lastNewlyModifiedBookingsCount = 0;
       if (Array.isArray(data.orders)) {
-        orders = data.orders;
+        orders = processInstantOrdersModifications(data.orders);
         newInstantCount = handleNewOrderAlerts(orders);
       }
       if (Array.isArray(data.bookings)) {
@@ -3416,24 +4228,29 @@ async function refreshOrders() {
         bookings = [];
         bookingsError = String(data.bookingsError || '');
       }
+      const liveModifiedCount =
+        (!wasFirstOrders ? lastNewlyModifiedOrdersCount : 0) +
+        (!wasFirstBookings ? lastNewlyModifiedBookingsCount : 0);
       const upcomingRemInfo = checkUpcomingBookingReminders30(bookings);
       const upcomingRemCount = upcomingRemInfo.count || 0;
-      if (newInstantCount > 0 || newBookingCount > 0 || upcomingRemCount > 0) {
-        let alertType = 'instant';
-        if (newInstantCount > 0 && newBookingCount > 0 && upcomingRemCount > 0) {
-          alertType = 'all';
-        } else if (newInstantCount > 0 && upcomingRemCount > 0) {
-          alertType = 'instant_reminder30';
-        } else if (newBookingCount > 0 && upcomingRemCount > 0) {
-          alertType = 'booking_reminder30';
-        } else if (upcomingRemCount > 0) {
-          alertType = upcomingRemInfo.hasRepeat ? 'reminder30_repeat' : 'reminder30';
-        } else if (newInstantCount > 0 && newBookingCount > 0) {
-          alertType = 'both';
-        } else if (newBookingCount > 0) {
-          alertType = 'booking';
-        }
-        playNewOrderChime(false, alertType);
+      const alertEvents = [];
+      if (newInstantCount > 0) {
+        alertEvents.push({ category: 'instant', voiceType: 'instant' });
+      }
+      if (newBookingCount > 0) {
+        alertEvents.push({ category: 'booking', voiceType: 'booking' });
+      }
+      if (upcomingRemCount > 0) {
+        alertEvents.push({
+          category: 'unshipped',
+          voiceType: upcomingRemInfo.hasRepeat ? 'reminder30_repeat' : 'reminder30'
+        });
+      }
+      if (liveModifiedCount > 0) {
+        alertEvents.push({ category: 'modified', voiceType: 'modified' });
+      }
+      if (alertEvents.length > 0) {
+        playAlertEventsQueue(alertEvents, false);
         triggerNewOrderAlert();
       }
       renderOrders();
@@ -4452,15 +5269,20 @@ function buildBookingCardHtml(bk) {
     );
   }
 
+  const modByName = String(bk.modifiedBy || '').trim();
+  const isStaffMod = Boolean(modByName && modByName !== '自助修改');
+  const modBadgeLabel = isStaffMod ? `由 ${modByName} 修改` : '客人已修改';
+  const modTitleLabel = isStaffMod ? `訂單已修改 · 由 ${modByName} 修改` : '客人已修改預約內容';
+
   const modifiedBadgeHtml = hasModifiedUnread
-    ? `<span class="booking-modified-badge"><i class="fa-solid fa-pen-to-square"></i> 客人已修改</span>`
+    ? `<span class="booking-modified-badge"><i class="fa-solid fa-pen-to-square"></i> ${escapeDriverHtml(modBadgeLabel)}</span>`
     : '';
 
   const modifiedBoxHtml = hasModifiedUnread
     ? `<div class="booking-modified-box">
          <div class="booking-modified-header">
            <span class="booking-modified-title">
-             <i class="fa-solid fa-pen-to-square"></i> 客人已修改預約內容${bk.modifiedTimeText ? `（${escapeDriverHtml(bk.modifiedTimeText)}）` : ''}
+             <i class="fa-solid fa-pen-to-square"></i> ${escapeDriverHtml(modTitleLabel)}${bk.modifiedTimeText ? `（${escapeDriverHtml(bk.modifiedTimeText)}）` : ''}
            </span>
            <button type="button" class="btn-secondary" style="padding:3px 9px;" onclick="acknowledgeBookingModified('${escapeDriverHtml(bookingKey)}')">
              已知悉
@@ -4682,12 +5504,12 @@ function renderOrders() {
 
   const openOrders = orders
     .filter(o => o.status === 'open' && !isOrderCancelled(o))
-    .sort(compareOrdersNewestPlaced);
+    .sort((a, b) => compareUnreadModifiedFirst(a, b, compareOrdersNewestPlaced));
 
   const activeInstantOrders = (isAdmin
     ? orders.filter(o => isInstantOrderActiveInProgress(o))
     : orders.filter(o => isInstantOrderActiveInProgress(o) && isOrderAssignedToCurrentUser(o))
-  ).sort(compareOrdersNewestPlaced);
+  ).sort((a, b) => compareUnreadModifiedFirst(a, b, compareOrdersNewestPlaced));
 
   const bookingsTabList = (isAdmin
     ? (Array.isArray(bookings) ? bookings : []).filter(b => {
@@ -4695,7 +5517,7 @@ function renderOrders() {
         return st !== 'completed' && st !== 'cancelled' && !isBookingInProgress(b);
       })
     : (Array.isArray(bookings) ? bookings : []).filter(b => isBookingRelevantToCurrentDriver(b))
-  ).sort(compareBookingsPriority);
+  ).sort((a, b) => compareUnreadModifiedFirst(a, b, compareBookingsPriority));
 
   const activeBookingOrders = isAdmin
     ? (Array.isArray(bookings) ? bookings : [])
@@ -4703,7 +5525,7 @@ function renderOrders() {
           const st = String(b.dispatchStatus || '').toLowerCase();
           return st !== 'completed' && st !== 'cancelled' && isBookingInProgress(b);
         })
-        .sort(compareBookingsSoonestStart)
+        .sort((a, b) => compareUnreadModifiedFirst(a, b, compareBookingsSoonestStart))
     : [];
 
   const completedRecentOrders = orders
@@ -4780,9 +5602,20 @@ function renderOrders() {
       </div>`;
       return;
     }
-    const instantCardsHtml = activeInstantOrders.map(order => buildOrderCardHtml(order, isAdmin)).join('');
-    const bookingCardsHtml = activeBookingOrders.map(bk => buildBookingCardHtml(bk)).join('');
-    container.innerHTML = instantCardsHtml + bookingCardsHtml;
+    const unreadModifiedItems = [
+      ...activeBookingOrders.filter(bk => Boolean(bk.modifiedUnread)).map(item => ({ kind: 'booking', item })),
+      ...activeInstantOrders.filter(ord => Boolean(ord.modifiedUnread)).map(item => ({ kind: 'instant', item }))
+    ].sort((a, b) => getBookingModifiedTimeMs(b.item) - getBookingModifiedTimeMs(a.item));
+
+    const normalActiveInstants = activeInstantOrders.filter(ord => !ord.modifiedUnread);
+    const normalActiveBookings = activeBookingOrders.filter(bk => !bk.modifiedUnread);
+
+    const unreadModifiedHtml = unreadModifiedItems
+      .map(entry => entry.kind === 'booking' ? buildBookingCardHtml(entry.item) : buildOrderCardHtml(entry.item, isAdmin))
+      .join('');
+    const normalInstantCardsHtml = normalActiveInstants.map(order => buildOrderCardHtml(order, isAdmin)).join('');
+    const normalBookingCardsHtml = normalActiveBookings.map(bk => buildBookingCardHtml(bk)).join('');
+    container.innerHTML = unreadModifiedHtml + normalInstantCardsHtml + normalBookingCardsHtml;
     return;
   }
 
@@ -5007,8 +5840,36 @@ function buildOrderCardHtml(order, isAdmin) {
   const manualTitleText = String(order.summary || order.pickup || '（無標題日曆預約）').trim();
   const manualDescText = String(order.manualDescription || order.customerMessage || '').trim();
 
+  const orderKey = getOrderUniqueKey(order);
+  const hasOrderModifiedUnread = Boolean(order.modifiedUnread && !isCancelled && order.status !== 'completed');
+  const orderModSummaryList = Array.isArray(order.modifiedSummary) ? order.modifiedSummary : [];
+  const orderModByName = String(order.modifiedBy || '').trim();
+  const isOrderStaffMod = Boolean(orderModByName && orderModByName !== '自助修改');
+  const orderModBadgeLabel = isOrderStaffMod ? `由 ${orderModByName} 修改` : '客人已修改';
+  const orderModTitleLabel = isOrderStaffMod ? `訂單已修改 · 由 ${orderModByName} 修改` : '客人已修改訂單內容';
+
+  const orderModifiedBadgeHtml = hasOrderModifiedUnread
+    ? `<span class="booking-modified-badge"><i class="fa-solid fa-pen-to-square"></i> ${escapeDriverHtml(orderModBadgeLabel)}</span>`
+    : '';
+
+  const orderModifiedBoxHtml = hasOrderModifiedUnread
+    ? `<div class="booking-modified-box">
+         <div class="booking-modified-header">
+           <span class="booking-modified-title">
+             <i class="fa-solid fa-pen-to-square"></i> ${escapeDriverHtml(orderModTitleLabel)}${order.modifiedTimeText ? `（${escapeDriverHtml(order.modifiedTimeText)}）` : ''}
+           </span>
+           <button type="button" class="btn-secondary" style="padding:3px 9px;" onclick="acknowledgeInstantOrderModified('${escapeDriverHtml(orderKey)}')">
+             已知悉
+           </button>
+         </div>
+         <div class="booking-modified-list">
+           ${orderModSummaryList.map(line => `<div>· ${escapeDriverHtml(line)}</div>`).join('')}
+         </div>
+       </div>`
+    : '';
+
   return `
-    <div class="order-card ${escapeDriverHtml(visualStatus)}">
+    <div class="order-card ${escapeDriverHtml(visualStatus)} ${hasOrderModifiedUnread ? 'has-modified-unread' : ''}">
       <div class="order-header">
         <div class="order-header-top">
           <div class="order-header-left">
@@ -5016,12 +5877,14 @@ function buildOrderCardHtml(order, isAdmin) {
             ${headerActionsHtml.join('')}
           </div>
           <div class="order-header-right">
+            ${orderModifiedBadgeHtml}
             ${statusHtml}
           </div>
         </div>
         ${ordSubHtml}
       </div>
 
+      ${orderModifiedBoxHtml}
       ${auditSectionHtml}
       ${driverTrackSection}
       ${bookingTimeBoxHtml}
@@ -5452,6 +6315,7 @@ window.addEventListener('storage', function(event) {
 
 document.addEventListener('DOMContentLoaded', function() {
   syncDriverAdminButtonVisibility();
+  syncAdminSoundSettingsVisibility();
   syncChangePinSettingsVisibility();
 });
 
