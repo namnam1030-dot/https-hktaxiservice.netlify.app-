@@ -797,8 +797,14 @@ exports.handler = async (event) => {
         } else {
           console.log('[Test Mode] 已跳過更新 Discord 及 Telegram 通知');
         }
+        const origPriv = existing.existingPrivateProps || {};
+        const syncBookingData = Object.assign({}, bookingData, origPriv.isStaffOrder !== undefined ? {
+          isStaffOrder: origPriv.isStaffOrder === 'true',
+          isInternalBooking: origPriv.isStaffOrder === 'true',
+          staffName: origPriv.staffName || ''
+        } : {});
         await upsertBookingCalendarSync(
-          bookingData,
+          syncBookingData,
           incomingBookingId,
           existing.eventId,
           latestDiscordId,
@@ -1369,16 +1375,34 @@ async function updateGoogleCalendar(existing, data) {
       resource.description = resource.description + '\n' + tag;
     }
   });
+  // 保留原本落單者身份（避免修改訂單時覆蓋「網站自助落單」或「由 XX 落單」）
+  if (prevPriv.isStaffOrder !== undefined && prevPriv.isStaffOrder !== null && String(prevPriv.isStaffOrder).trim() !== '') {
+    resource.extendedProperties.private.isStaffOrder = String(prevPriv.isStaffOrder);
+    resource.extendedProperties.private.staffName = String(prevPriv.staffName || '').trim();
+  }
+
   const isStaffEditCal = Boolean(data.isStaffOrder || data.isInternalBooking);
-  const calEditorName = isStaffEditCal
-    ? String(data.staffName || '管理員').trim()
-    : '自助修改';
+  let calEditorName = '自助修改';
+  if (isStaffEditCal) {
+    calEditorName = String(data.staffName || '管理員').trim();
+  } else {
+    const pendingName = String(prevPriv.pendingAdminEditorName || '').trim();
+    const pendingAtMs = prevPriv.pendingAdminEditorAt ? Date.parse(prevPriv.pendingAdminEditorAt) : NaN;
+    const nowMs = Date.now();
+    if (pendingName && Number.isFinite(pendingAtMs) && (nowMs - pendingAtMs) >= -60000 && (nowMs - pendingAtMs) <= 30 * 60 * 1000) {
+      calEditorName = pendingName;
+    }
+  }
   const calEditedAtIso = new Date().toISOString();
   const prevCalHistory = Array.isArray(existing.editHistory) ? existing.editHistory : [];
   const nextCalHistory = [...prevCalHistory, { by: calEditorName, at: calEditedAtIso }].slice(-15);
   resource.extendedProperties.private.lastEditedBy = calEditorName;
   resource.extendedProperties.private.lastEditedAt = calEditedAtIso;
   resource.extendedProperties.private.editHistory = JSON.stringify(nextCalHistory);
+  // 單次消耗後立即清除待修改管理員標記，避免日後客人自助修改誤記為管理員
+  resource.extendedProperties.private.pendingAdminEditorName = null;
+  resource.extendedProperties.private.pendingAdminEditorAt = null;
+  resource.extendedProperties.private.pendingAdminEditorIp = null;
 
   const result = await calendar.events.patch({
     calendarId: process.env.GOOGLE_CALENDAR_ID,
