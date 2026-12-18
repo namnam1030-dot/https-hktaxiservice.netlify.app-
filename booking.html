@@ -1206,18 +1206,37 @@ function restoreFormSnapshot() {
         }
         var s = JSON.parse(raw);
         var latestBooking = loadBookingDataFromLocalStorage() || {};
+        var latestRoute = loadRouteDataFromLocalStorage();
 
-        if (s.pickup || s.dropoff) {
+        var routeUpdatedNow = false;
+        try { routeUpdatedNow = sessionStorage.getItem('taxiRouteUpdatedInEdit') === '1'; } catch(e) {}
+        var useFreshRoute = !!(routeUpdatedNow && latestRoute && latestRoute.pickup && latestRoute.dropoff);
+
+        var pEl = document.getElementById('booking-pickup-display');
+        var dEl = document.getElementById('booking-dropoff-display');
+        var swEl = document.getElementById('booking-stopover-display-wrapper');
+        var sdEl = document.getElementById('booking-stopover-display');
+
+        if (useFreshRoute) {
+            var freshStops = Array.isArray(latestRoute.stopovers) ? latestRoute.stopovers.map(stripTunnelSuffix).filter(Boolean) : [];
+            isShenzhenBay = (String(latestRoute.pickup || '').indexOf('深圳灣') >= 0 || String(latestRoute.pickup || '').indexOf('深圳湾') >= 0 || String(latestRoute.pickup || '').indexOf('皇崗') >= 0 || String(latestRoute.pickup || '').indexOf('皇岗') >= 0);
+            if (pEl) pEl.innerText = stripTunnelSuffix(latestRoute.pickup) || '-';
+            if (dEl) dEl.innerText = stripTunnelSuffix(latestRoute.dropoff) || '-';
+            if (freshStops.length > 0) {
+                if (sdEl) sdEl.innerText = freshStops.join(' ➔ ');
+                if (swEl) swEl.classList.remove('hidden');
+            } else if (swEl) {
+                swEl.classList.add('hidden');
+            }
+            if (latestBooking.selectedForcedTunnels) selectedForcedTunnels = latestBooking.selectedForcedTunnels;
+            if (latestBooking.detectedTunnels) detectedTunnels = latestBooking.detectedTunnels;
+        } else if (s.pickup || s.dropoff) {
             var stopArr = s.stopovers ? String(s.stopovers).split(/[、,，]|➔|→/).map(function(x) { return x.trim(); }).filter(Boolean) : [];
             localStorage.setItem('taxiRouteData', JSON.stringify({
                 pickup: s.pickup || '', pickupPlaceId: '', dropoff: s.dropoff || '', dropoffPlaceId: '',
                 stopovers: stopArr, stopoverPlaceIds: stopArr.map(function() { return ''; })
             }));
             isShenzhenBay = (String(s.pickup || '').indexOf('深圳灣') >= 0 || String(s.pickup || '').indexOf('深圳湾') >= 0 || String(s.pickup || '').indexOf('皇崗') >= 0 || String(s.pickup || '').indexOf('皇岗') >= 0);
-            var pEl = document.getElementById('booking-pickup-display');
-            var dEl = document.getElementById('booking-dropoff-display');
-            var swEl = document.getElementById('booking-stopover-display-wrapper');
-            var sdEl = document.getElementById('booking-stopover-display');
             if (pEl) pEl.innerText = s.pickup || '-';
             if (dEl) dEl.innerText = stripTunnelSuffix(s.dropoff) || '-';
             if (stopArr.length > 0) {
@@ -1231,13 +1250,17 @@ function restoreFormSnapshot() {
         var pickingFromFleetNow = false;
         try { pickingFromFleetNow = sessionStorage.getItem('taxiPickingCarFromBooking') === '1'; } catch(e) {}
         var hasNewCarFromFleet = !!(pickingFromFleetNow && latestBooking && latestBooking.selectedCarName);
-        if (hasNewCarFromFleet || s.carChangedByUser) {
-            isCarChangedByUser = true;
+        if (useFreshRoute || hasNewCarFromFleet || s.carChangedByUser) {
+            if (hasNewCarFromFleet || s.carChangedByUser) isCarChangedByUser = true;
             if (latestBooking.selectedCarName) {
                 selectedCarName = latestBooking.selectedCarName;
                 selectedCarNameEn = latestBooking.selectedCarNameEn || latestBooking.selectedCarName;
+            } else if (s.selectedCarName) {
+                selectedCarName = s.selectedCarName;
+                selectedCarNameEn = s.selectedCarName;
             }
             if (latestBooking.selectedFareMode) selectedFareMode = latestBooking.selectedFareMode;
+            else if (s.selectedFareMode) selectedFareMode = s.selectedFareMode;
             if (typeof latestBooking.currentBaseFare === 'number' && latestBooking.currentBaseFare > 0) currentBaseFare = latestBooking.currentBaseFare;
             if (typeof latestBooking.currentTunnelFee === 'number' && latestBooking.currentTunnelFee >= 0) currentTunnelFee = latestBooking.currentTunnelFee;
             if (typeof latestBooking.selectedSurcharge === 'number' && latestBooking.selectedSurcharge >= 0) selectedSurcharge = latestBooking.selectedSurcharge;
@@ -1282,6 +1305,17 @@ function restoreFormSnapshot() {
         if (s.contactSurname) { var elCs = document.getElementById('contact_surname'); if (elCs) elCs.value = s.contactSurname; }
         if (s.phone) { var elPh = document.getElementById('phone'); if (elPh) elPh.value = s.phone; }
         var wxEl = document.getElementById('is_wechat_customer'); if (wxEl) wxEl.checked = !!s.isWechatCustomer;
+
+        if (useFreshRoute) {
+            checkShowFlightField();
+            checkPassengerLimit();
+            updateCarDisplay();
+            saveFormSnapshot(selectedCarName || '');
+            try {
+                sessionStorage.removeItem('taxiRouteUpdatedInEdit');
+                sessionStorage.removeItem('taxiEditingRouteFromBooking');
+            } catch(e) {}
+        }
 
         updateTimeLabel();
         return true;
@@ -1864,6 +1898,8 @@ function submitInstantOrderUpdate(data, carDisplayText) {
             sessionStorage.removeItem('taxiEditingInstantPayload');
             sessionStorage.removeItem('taxiOriginalOrderData');
             sessionStorage.removeItem('taxiPickingCarFromBooking');
+            sessionStorage.removeItem('taxiEditingRouteFromBooking');
+            sessionStorage.removeItem('taxiRouteUpdatedInEdit');
         } catch(e) {}
 
         isCarChangedByUser = false;
@@ -2154,6 +2190,8 @@ function submitBookingAfterUpgrade() {
                     sessionStorage.removeItem('taxiEditVerified');
                     sessionStorage.removeItem('taxiOriginalOrderData');
                     sessionStorage.removeItem('taxiPickingCarFromBooking');
+            sessionStorage.removeItem('taxiEditingRouteFromBooking');
+            sessionStorage.removeItem('taxiRouteUpdatedInEdit');
                 } catch(e) {}
 
                 isCarChangedByUser = false;
@@ -2257,6 +2295,8 @@ function submitBookingAfterUpgrade() {
                     sessionStorage.removeItem('taxiEditingInstantPayload');
                     sessionStorage.removeItem('taxiOriginalOrderData');
                     sessionStorage.removeItem('taxiPickingCarFromBooking');
+            sessionStorage.removeItem('taxiEditingRouteFromBooking');
+            sessionStorage.removeItem('taxiRouteUpdatedInEdit');
                 } catch(e) {}
                 clearAllFormData();
                 if (lastSuccessUrl) {
@@ -2426,51 +2466,107 @@ function submitBooking(event) {
 
 function applyInstantOrderToForm(o) {
     if (!o) return;
-    var pickup = stripTunnelSuffix(o.pickup || '');
-    var dropoff = stripTunnelSuffix(o.dropoff || '');
-    var routeData = {
-        pickup: pickup,
-        pickupPlaceId: '',
-        dropoff: dropoff,
-        dropoffPlaceId: '',
-        stopovers: [],
-        stopoverPlaceIds: []
-    };
-    localStorage.setItem('taxiRouteData', JSON.stringify(routeData));
+    var routeUpdatedNow = false;
+    try { routeUpdatedNow = sessionStorage.getItem('taxiRouteUpdatedInEdit') === '1'; } catch(e) {}
+    var latestRoute = loadRouteDataFromLocalStorage();
+    var latestBooking = loadBookingDataFromLocalStorage() || {};
+    var useFreshRoute = !!(routeUpdatedNow && latestRoute && latestRoute.pickup && latestRoute.dropoff);
 
     var pickupEl = document.getElementById('booking-pickup-display');
     var dropoffEl = document.getElementById('booking-dropoff-display');
-    if (pickupEl) pickupEl.innerText = pickup || '-';
-    if (dropoffEl) dropoffEl.innerText = dropoff || '-';
-
     var stopoverWrapper = document.getElementById('booking-stopover-display-wrapper');
-    if (stopoverWrapper) stopoverWrapper.classList.add('hidden');
+    var stopoverDisplay = document.getElementById('booking-stopover-display');
 
-    var latestBooking = loadBookingDataFromLocalStorage() || {};
-    var hasUserSelectedCar = !!(isCarChangedByUser || (latestBooking && latestBooking.selectedCarName && o.carType && latestBooking.selectedCarName !== o.carType));
+    if (useFreshRoute) {
+        var freshPickup = stripTunnelSuffix(latestRoute.pickup || '');
+        var freshDropoff = stripTunnelSuffix(latestRoute.dropoff || '');
+        var freshStops = Array.isArray(latestRoute.stopovers) ? latestRoute.stopovers.map(stripTunnelSuffix).filter(Boolean) : [];
+        isShenzhenBay = (freshPickup.indexOf('深圳灣') >= 0 || freshPickup.indexOf('深圳湾') >= 0 || freshPickup.indexOf('皇崗') >= 0 || freshPickup.indexOf('皇岗') >= 0);
+        if (pickupEl) pickupEl.innerText = freshPickup || '-';
+        if (dropoffEl) dropoffEl.innerText = freshDropoff || '-';
+        if (freshStops.length > 0) {
+            if (stopoverDisplay) stopoverDisplay.innerText = freshStops.join(' ➔ ');
+            if (stopoverWrapper) stopoverWrapper.classList.remove('hidden');
+        } else if (stopoverWrapper) {
+            stopoverWrapper.classList.add('hidden');
+        }
+        if (latestBooking.selectedCarName) {
+            selectedCarName = latestBooking.selectedCarName;
+            selectedCarNameEn = latestBooking.selectedCarNameEn || latestBooking.selectedCarName;
+        }
+        if (latestBooking.selectedFareMode) selectedFareMode = latestBooking.selectedFareMode;
+        if (typeof latestBooking.currentBaseFare === 'number' && latestBooking.currentBaseFare > 0) currentBaseFare = latestBooking.currentBaseFare;
+        if (typeof latestBooking.currentTunnelFee === 'number' && latestBooking.currentTunnelFee >= 0) currentTunnelFee = latestBooking.currentTunnelFee;
+        if (typeof latestBooking.selectedSurcharge === 'number' && latestBooking.selectedSurcharge >= 0) selectedSurcharge = latestBooking.selectedSurcharge;
+        if (typeof latestBooking.selectedMinFare === 'number' && latestBooking.selectedMinFare >= 0) selectedMinFare = latestBooking.selectedMinFare;
+        if (latestBooking.selectedFeeMode) selectedFeeMode = latestBooking.selectedFeeMode;
+        if (latestBooking.selectedFeeModeEn) selectedFeeModeEn = latestBooking.selectedFeeModeEn;
+        if (latestBooking.selectedForcedTunnels) selectedForcedTunnels = latestBooking.selectedForcedTunnels;
+        if (latestBooking.detectedTunnels) detectedTunnels = latestBooking.detectedTunnels;
+        updateCarDisplay();
+        checkShowFlightField();
+        try {
+            var updatedInstantPayload = Object.assign({}, o, {
+                pickup: freshPickup,
+                dropoff: freshDropoff,
+                stopovers: freshStops,
+                carType: selectedCarName || o.carType || '',
+                estimatedFare: calculateTotalFare() || o.estimatedFare || 0,
+                fareMode: selectedFareMode === 'discount' ? getDiscountLabel() : (selectedFareMode === 'normal' ? '正價按錶收費' : (o.fareMode || ''))
+            });
+            sessionStorage.setItem('taxiEditingInstantPayload', JSON.stringify(updatedInstantPayload));
+            sessionStorage.removeItem('taxiRouteUpdatedInEdit');
+            sessionStorage.removeItem('taxiEditingRouteFromBooking');
+        } catch(e) {}
+    } else {
+        var pickup = stripTunnelSuffix(o.pickup || '');
+        var dropoff = stripTunnelSuffix(o.dropoff || '');
+        var stopsFromO = Array.isArray(o.stopovers) ? o.stopovers.map(stripTunnelSuffix).filter(Boolean) : [];
+        var routeData = {
+            pickup: pickup,
+            pickupPlaceId: '',
+            dropoff: dropoff,
+            dropoffPlaceId: '',
+            stopovers: stopsFromO,
+            stopoverPlaceIds: stopsFromO.map(function() { return ''; })
+        };
+        localStorage.setItem('taxiRouteData', JSON.stringify(routeData));
 
-    if (!hasUserSelectedCar) {
-        if (o.carType) {
-            selectedCarName = o.carType;
-            selectedCarNameEn = o.carType;
-        }
-        if (o.estimatedFare !== undefined && o.estimatedFare !== null && !Number.isNaN(Number(o.estimatedFare))) {
-            currentBaseFare = Number(o.estimatedFare);
-        }
-        if (o.fareMode) {
-            var fm = String(o.fareMode);
-            selectedFareMode = (fm.indexOf('折') >= 0 || fm.indexOf('discount') >= 0) ? 'discount' : 'normal';
-        } else if (currentBaseFare > 0 && !selectedFareMode) {
-            selectedFareMode = 'normal';
-        }
-    }
+        if (pickupEl) pickupEl.innerText = pickup || '-';
+        if (dropoffEl) dropoffEl.innerText = dropoff || '-';
 
-    updateCarDisplay();
-    if (!hasUserSelectedCar) {
-        var fareModeTextEl = document.getElementById('selected-fare-mode-text');
-        var priceTextEl = document.getElementById('selected-price-text');
-        if (fareModeTextEl && o.fareMode) fareModeTextEl.innerText = o.fareMode;
-        if (priceTextEl && currentBaseFare > 0) priceTextEl.innerText = 'HK$ ' + currentBaseFare;
+        if (stopsFromO.length > 0) {
+            if (stopoverDisplay) stopoverDisplay.innerText = stopsFromO.join(' ➔ ');
+            if (stopoverWrapper) stopoverWrapper.classList.remove('hidden');
+        } else if (stopoverWrapper) {
+            stopoverWrapper.classList.add('hidden');
+        }
+
+        var hasUserSelectedCar = !!(isCarChangedByUser || (latestBooking && latestBooking.selectedCarName && o.carType && latestBooking.selectedCarName !== o.carType));
+
+        if (!hasUserSelectedCar) {
+            if (o.carType) {
+                selectedCarName = o.carType;
+                selectedCarNameEn = o.carType;
+            }
+            if (o.estimatedFare !== undefined && o.estimatedFare !== null && !Number.isNaN(Number(o.estimatedFare))) {
+                currentBaseFare = Number(o.estimatedFare);
+            }
+            if (o.fareMode) {
+                var fm = String(o.fareMode);
+                selectedFareMode = (fm.indexOf('折') >= 0 || fm.indexOf('discount') >= 0) ? 'discount' : 'normal';
+            } else if (currentBaseFare > 0 && !selectedFareMode) {
+                selectedFareMode = 'normal';
+            }
+        }
+
+        updateCarDisplay();
+        if (!hasUserSelectedCar) {
+            var fareModeTextEl = document.getElementById('selected-fare-mode-text');
+            var priceTextEl = document.getElementById('selected-price-text');
+            if (fareModeTextEl && o.fareMode) fareModeTextEl.innerText = o.fareMode;
+            if (priceTextEl && currentBaseFare > 0) priceTextEl.innerText = 'HK$ ' + currentBaseFare;
+        }
     }
 
     if (o.passengers) { var elP = document.getElementById('passengers'); if (elP) elP.value = o.passengers; }
@@ -2644,6 +2740,8 @@ function initEditMode() {
             sessionStorage.removeItem('taxiInternalAccess');
             sessionStorage.removeItem('taxiEditVerified');
             sessionStorage.removeItem('taxiPickingCarFromBooking');
+            sessionStorage.removeItem('taxiEditingRouteFromBooking');
+            sessionStorage.removeItem('taxiRouteUpdatedInEdit');
         } catch(e) {}
     }
 
@@ -2881,7 +2979,13 @@ function applyLookupResultIfAny() {
 }
 
 function goToEditRoute() {
-    try { sessionStorage.setItem('returningFromResult', '1'); } catch(e) {}
+    saveAllFormData();
+    try {
+        sessionStorage.setItem('returningFromResult', '1');
+        if (editingBookingId || editingInstantOrderId) {
+            sessionStorage.setItem('taxiEditingRouteFromBooking', '1');
+        }
+    } catch(e) {}
     if (editingBookingId || editingInstantOrderId) {
         saveFormSnapshot(selectedCarName || '');
     }
@@ -2898,6 +3002,10 @@ function cancelEditMode() {
         sessionStorage.removeItem('taxiEditVerified');
         sessionStorage.removeItem('taxiOriginalOrderData');
         sessionStorage.removeItem('taxiPickingCarFromBooking');
+            sessionStorage.removeItem('taxiEditingRouteFromBooking');
+            sessionStorage.removeItem('taxiRouteUpdatedInEdit');
+        sessionStorage.removeItem('taxiEditingRouteFromBooking');
+        sessionStorage.removeItem('taxiRouteUpdatedInEdit');
     } catch(e) {}
     isCarChangedByUser = false;
     clearAllFormData();
@@ -2989,6 +3097,8 @@ window.addEventListener('DOMContentLoaded', function() {
                 updateCarDisplay();
             }
             sessionStorage.removeItem('taxiPickingCarFromBooking');
+            sessionStorage.removeItem('taxiEditingRouteFromBooking');
+            sessionStorage.removeItem('taxiRouteUpdatedInEdit');
         } catch(e) {}
     }
 

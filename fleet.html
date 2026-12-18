@@ -535,22 +535,27 @@ const translations = {
 };
 
 function goToBookingPage() {
+    const editInstantId = sessionStorage.getItem('taxiEditingInstantOrderId');
     const editId = sessionStorage.getItem('taxiEditingBookingId');
-    const suffix = editId ? `?edit=${encodeURIComponent(editId)}` : '';
+    let suffix = '';
+    if (editInstantId) suffix = `?editInstant=${encodeURIComponent(editInstantId)}`;
+    else if (editId) suffix = `?edit=${encodeURIComponent(editId)}`;
     window.location.href = 'booking.html' + suffix;
 }
 
 function isEditMode() {
-    return !!sessionStorage.getItem('taxiEditingBookingId');
+    return !!(sessionStorage.getItem('taxiEditingInstantOrderId') || sessionStorage.getItem('taxiEditingBookingId'));
 }
 
 function initEditMode() {
+    const editInstantId = sessionStorage.getItem('taxiEditingInstantOrderId');
     const editId = sessionStorage.getItem('taxiEditingBookingId');
-    if (!editId) return;
+    const activeId = editInstantId ? ('#' + editInstantId) : editId;
+    if (!activeId) return;
     const banner = document.getElementById('edit-mode-banner');
     const idDisplay = document.getElementById('edit-mode-id');
     if (banner) banner.classList.remove('hidden');
-    if (idDisplay) idDisplay.textContent = ' ' + editId;
+    if (idDisplay) idDisplay.textContent = ' ' + activeId;
 }
 
 function openImageModal(imageSrc, carName) {
@@ -576,7 +581,8 @@ function loadRouteDataFromLocalStorage() {
 }
 
 function saveBookingDataToLocalStorage() {
-    const data = {
+    const existing = loadBookingDataFromLocalStorage() || {};
+    const data = Object.assign({}, existing, {
         selectedCarName: selectedCarName,
         selectedCarNameEn: selectedCarNameEn,
         selectedSurcharge: selectedSurcharge,
@@ -586,7 +592,7 @@ function saveBookingDataToLocalStorage() {
         selectedFareMode: selectedFareMode,
         currentBaseFare: currentBaseFare,
         currentTunnelFee: currentTunnelFee
-    };
+    });
     localStorage.setItem('taxiBookingData', JSON.stringify(data));
 }
 
@@ -656,6 +662,7 @@ function selectToyotaCar() {
     selectedFeeModeEn = 'Standard Fare · No Surcharge';
     selectedFareMode = previewFareMode;
     saveBookingDataToLocalStorage();
+    try { sessionStorage.setItem('taxiPickingCarFromBooking', '1'); } catch(e) {}
     goToBookingPage();
 }
 
@@ -668,6 +675,7 @@ function selectCarAndGoToBooking(name, feeText, surcharge, minFare, nameEn, feeT
     selectedFeeModeEn = feeTextEn;
     selectedFareMode = 'normal';
     saveBookingDataToLocalStorage();
+    try { sessionStorage.setItem('taxiPickingCarFromBooking', '1'); } catch(e) {}
     goToBookingPage();
 }
 
@@ -834,6 +842,12 @@ window.addEventListener('DOMContentLoaded', () => {
     updateToyotaModeButtons();
     updateCarCardFees();
     applyLanguage();
+});
+
+window.addEventListener('pageshow', function(e) {
+    if (e && e.persisted) {
+        window.location.reload();
+    }
 });
 </script>
 <script src="theme.js"></script>

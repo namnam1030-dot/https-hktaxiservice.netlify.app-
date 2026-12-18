@@ -862,14 +862,24 @@ function calculateAndGoToResult() {
         btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-1"></i> <span>' + loadingText + '</span>';
     }
 
-    Promise.all(tasks).then(function() {
+    function markRouteUpdatedAndRedirect() {
         localStorage.removeItem('taxiBookingData');
         saveRouteDataToLocalStorage();
+        try {
+            sessionStorage.removeItem('taxi_selectedForcedTunnels');
+            sessionStorage.removeItem('taxi_detectedTunnels');
+            if (
+                sessionStorage.getItem('taxiEditingBookingId') ||
+                sessionStorage.getItem('taxiEditingInstantOrderId') ||
+                sessionStorage.getItem('taxiEditingRouteFromBooking') === '1'
+            ) {
+                sessionStorage.setItem('taxiRouteUpdatedInEdit', '1');
+            }
+        } catch(e) {}
         window.location.href = 'result.html';
-    }).catch(function() {
-        saveRouteDataToLocalStorage();
-        window.location.href = 'result.html';
-    });
+    }
+
+    Promise.all(tasks).then(markRouteUpdatedAndRedirect).catch(markRouteUpdatedAndRedirect);
 }
 
 // ⭐ 改為返回 { placeId, lat, lng }，方便一次過取得座標
@@ -1430,14 +1440,13 @@ function _attachAutocompletes() {
         var el = document.getElementById(inputId);
         if (!el) return;
 
-        var suppressInput = false;
-
         var ac = new google.maps.places.Autocomplete(el, options);
 
         ac.addListener('place_changed', function() {
             var place = ac.getPlace();
-            suppressInput = true;
+            el._suppressClearCoords = true;
             if (place && place.place_id) el.dataset.placeId = place.place_id;
+            else delete el.dataset.placeId;
             // ⭐ 儲存經緯度（如果 Google 有返回 geometry）
             if (place && place.geometry && place.geometry.location) {
                 el.dataset.lat = place.geometry.location.lat();
@@ -1447,15 +1456,7 @@ function _attachAutocompletes() {
                 delete el.dataset.lng;
             }
             toggleClearBtn(inputId, btnId);
-            setTimeout(function() { suppressInput = false; }, 400);
-        });
-
-        el.addEventListener('input', function() {
-            if (suppressInput) return;
-            delete el.dataset.placeId;
-            // ⭐ 手動改字時同步清除經緯度
-            delete el.dataset.lat;
-            delete el.dataset.lng;
+            setTimeout(function() { el._suppressClearCoords = false; }, 400);
         });
 
         el.addEventListener('focus', function() {
@@ -1701,7 +1702,7 @@ function submitLookup() {
     fetch('/.netlify/functions/lookup-booking', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ bookingId: bookingId, phone: phone })
+        body: JSON.stringify({ bookingId: bookingId, phone: phone, accessKey: phone })
     })
     .then(function(r) { return r.json(); })
     .then(function(data) {
@@ -1711,6 +1712,11 @@ function submitLookup() {
             try {
                 sessionStorage.setItem('taxiEditingBookingId', bookingId);
                 sessionStorage.setItem('taxiLookupResult', JSON.stringify(data.orderData || {}));
+                if (data.isInternalAccess === true) {
+                    sessionStorage.setItem('taxiInternalAccess', '1');
+                } else {
+                    sessionStorage.removeItem('taxiInternalAccess');
+                }
             } catch(e) {}
 
             window.location.href = 'booking.html?edit=' + encodeURIComponent(bookingId);
@@ -1754,7 +1760,11 @@ document.addEventListener('DOMContentLoaded', function() {
     var returning = sessionStorage.getItem('returningFromResult') === '1';
     sessionStorage.removeItem('returningFromResult');
 
-    var isEditMode = !!sessionStorage.getItem('taxiEditingBookingId');
+    var isEditMode = !!(
+        sessionStorage.getItem('taxiEditingBookingId') ||
+        sessionStorage.getItem('taxiEditingInstantOrderId') ||
+        sessionStorage.getItem('taxiEditingRouteFromBooking') === '1'
+    );
 
     if (returning || isEditMode) {
         loadRouteDataFromLocalStorage();
@@ -1780,12 +1790,18 @@ document.addEventListener('DOMContentLoaded', function() {
 
     setupStopoverDragging();
 
-    // ⭐ 綁定輸入框 focus / click 觸發 Google Maps 動態載入
+    // ⭐ 綁定輸入框 focus / click 觸發 Google Maps 動態載入，以及手動輸入即時清除舊座標避免跳去 result 頁用錯舊位置
     ['calc-pickup', 'calc-dropoff', 'calc-stopover-1', 'calc-stopover-2', 'calc-stopover-3'].forEach(function(id) {
         var el = document.getElementById(id);
         if (el) {
             el.addEventListener('focus', function() { loadGoogleMaps(); });
             el.addEventListener('click', function() { loadGoogleMaps(); });
+            el.addEventListener('input', function() {
+                if (el._suppressClearCoords) return;
+                delete el.dataset.placeId;
+                delete el.dataset.lat;
+                delete el.dataset.lng;
+            });
         }
     });
 
