@@ -198,22 +198,63 @@ async function sbRequest(path, options = {}) {
   return data;
 }
 
+function isUuidStr(val) {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(val || '').trim());
+}
+
+function formatShortHK(isoStr) {
+  if (!isoStr) return '';
+  try {
+    const dt = new Date(isoStr);
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Hong_Kong',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    }).formatToParts(dt);
+    const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+    const hh = map.hour === '24' ? '00' : map.hour;
+    return `${map.month}/${map.day} ${hh}:${map.minute}`;
+  } catch {
+    return '';
+  }
+}
+
 async function archiveManualDeletedBooking(syncRow, nowIso) {
   const cleanId = String(syncRow.booking_id || '').trim().replace(/^#/, '');
   if (!cleanId) return;
 
+  const priorLogs = Array.isArray(syncRow.dispatch_logs) ? [...syncRow.dispatch_logs] : [];
+  const cancelEntry = {
+    kind: 'cancel',
+    by: '日曆手動刪除',
+    from: null,
+    to: null,
+    at: nowIso,
+    timeLabel: formatShortHK(nowIso),
+    text: '已取消 · 日曆手動刪除'
+  };
+  const nextLogs = [...priorLogs, cancelEntry].slice(-20);
+  const validDrvUuid = isUuidStr(syncRow.claimed_by_profile_id) ? String(syncRow.claimed_by_profile_id).trim() : null;
+
   try {
     const existing = await sbRequest(
-      `instant_orders?booking_id=eq.${encodeURIComponent(cleanId)}&select=id,booking_id&limit=1`
+      `instant_orders?booking_id=eq.${encodeURIComponent(cleanId)}&select=*&limit=1`
     ).catch(() => []);
 
     if (Array.isArray(existing) && existing.length > 0) {
+      const prevRowLogs = Array.isArray(existing[0].reassignment_logs) && existing[0].reassignment_logs.length > 0
+        ? existing[0].reassignment_logs
+        : priorLogs;
       await sbRequest(`instant_orders?booking_id=eq.${encodeURIComponent(cleanId)}`, {
         method: 'PATCH',
         body: JSON.stringify({
           status: 'cancelled',
           cancelled_by: '日曆手動刪除',
-          cancelled_at: nowIso
+          cancelled_at: nowIso,
+          reassignment_logs: [...prevRowLogs, cancelEntry].slice(-20)
         })
       });
       return;
@@ -225,31 +266,53 @@ async function archiveManualDeletedBooking(syncRow, nowIso) {
       ? (baseRemarks ? `[預約單 ${schedTag}] ${baseRemarks}` : `[預約單 ${schedTag}]`)
       : (baseRemarks || '[預約單]');
 
-    await sbRequest('instant_orders', {
-      method: 'POST',
-      body: JSON.stringify({
-        booking_id: cleanId,
-        status: 'cancelled',
-        pickup: String(syncRow.pickup || '').trim(),
-        dropoff: String(syncRow.dropoff || '').trim(),
-        stopovers: Array.isArray(syncRow.stopovers) ? syncRow.stopovers : [],
-        car_type: String(syncRow.car_type || '的士').trim(),
-        fare_mode: String(syncRow.fare_mode || '正價').trim(),
-        discount_mode: String(syncRow.fare_mode || '正價').trim(),
-        customer_message: String(syncRow.customer_message || '').trim(),
-        estimated_fare: Number(syncRow.estimated_fare) || 0,
-        tunnel_note: String(syncRow.tunnel_note || '無').trim(),
-        passengers: String(syncRow.passengers || '1 人').trim(),
-        luggages: String(syncRow.luggages || '0 件').trim(),
-        remarks: remarksWithTag,
-        customer_name: String(syncRow.customer_name || '客人').trim(),
-        customer_phone: String(syncRow.customer_phone || '').trim(),
-        is_staff_order: Boolean(syncRow.is_staff_order),
-        staff_name: syncRow.is_staff_order ? String(syncRow.staff_name || '管理員').trim() : null,
-        cancelled_by: '日曆手動刪除',
-        cancelled_at: nowIso
-      })
-    });
+    const baseRow = {
+      booking_id: cleanId,
+      status: 'cancelled',
+      pickup: String(syncRow.pickup || '').trim(),
+      dropoff: String(syncRow.dropoff || '').trim(),
+      stopovers: Array.isArray(syncRow.stopovers) ? syncRow.stopovers : [],
+      car_type: String(syncRow.car_type || '的士').trim(),
+      fare_mode: String(syncRow.fare_mode || '正價').trim(),
+      discount_mode: String(syncRow.fare_mode || '正價').trim(),
+      customer_message: String(syncRow.customer_message || '').trim(),
+      estimated_fare: Number(syncRow.estimated_fare) || 0,
+      tunnel_note: String(syncRow.tunnel_note || '無').trim(),
+      passengers: String(syncRow.passengers || '1 人').trim(),
+      luggages: String(syncRow.luggages || '0 件').trim(),
+      remarks: remarksWithTag,
+      customer_name: String(syncRow.customer_name || '客人').trim(),
+      customer_phone: String(syncRow.customer_phone || '').trim(),
+      is_staff_order: Boolean(syncRow.is_staff_order),
+      staff_name: syncRow.is_staff_order ? String(syncRow.staff_name || '管理員').trim() : null,
+      cancelled_by: '日曆手動刪除',
+      cancelled_at: nowIso
+    };
+
+    const fullRow = {
+      ...baseRow,
+      claimed_by_profile_id: validDrvUuid,
+      claimed_by_name: syncRow.claimed_by_name || null,
+      claimed_by_phone: syncRow.claimed_by_phone || null,
+      claimed_by_plate: syncRow.claimed_by_plate || null,
+      claimed_at: syncRow.claimed_at || null,
+      assigned_by_admin: Boolean(syncRow.assigned_by_admin),
+      shipped_by: syncRow.shipped_by || null,
+      shipped_at: syncRow.shipped_at || null,
+      reassignment_logs: nextLogs
+    };
+
+    try {
+      await sbRequest('instant_orders', {
+        method: 'POST',
+        body: JSON.stringify(fullRow)
+      });
+    } catch {
+      await sbRequest('instant_orders', {
+        method: 'POST',
+        body: JSON.stringify(baseRow)
+      });
+    }
   } catch (e) {
     console.warn('[REMINDER-30M] 歸檔日曆手動刪除預約單失敗：', cleanId, e?.message || e);
   }
@@ -313,6 +376,15 @@ async function syncManuallyDeletedCalendarBookings(calendar, calendarItems, nowM
         staff_name: priv.isStaffOrder === 'true' ? String(priv.staffName || '管理員').trim() : null,
         discord_message_id: String(priv.discordMessageId || '').trim() || null,
         telegram_message_id: String(priv.telegramMessageId || '').trim() || null,
+        dispatch_logs: (() => { try { const p = JSON.parse(priv.dispatchLogs || '[]'); return Array.isArray(p) ? p : []; } catch { return []; } })(),
+        claimed_by_profile_id: String(priv.assignedDriverId || '').trim() || null,
+        claimed_by_name: String(priv.assignedDriverName || priv.followedByName || '').trim() || null,
+        claimed_by_phone: String(priv.assignedDriverPhone || '').trim() || null,
+        claimed_by_plate: String(priv.assignedDriverPlate || '').trim() || null,
+        claimed_at: String(priv.assignedAt || priv.followedAt || '').trim() || null,
+        assigned_by_admin: priv.claimedByAdmin === 'true',
+        shipped_by: String(priv.shippedByName || '').trim() || null,
+        shipped_at: String(priv.shippedAt || '').trim() || null,
         updated_at: nowIso
       };
     });
@@ -356,12 +428,32 @@ async function syncManuallyDeletedCalendarBookings(calendar, calendarItems, nowM
         const nextTg = String(priv.telegramMessageId || '').trim();
         const curDc = String(syncRow.discord_message_id || '').trim();
         const curTg = String(syncRow.telegram_message_id || '').trim();
-        if ((nextDc && nextDc !== curDc) || (nextTg && nextTg !== curTg)) {
+        let nextLogs = [];
+        try { const parsed = JSON.parse(priv.dispatchLogs || '[]'); if (Array.isArray(parsed)) nextLogs = parsed; } catch {}
+        const curLogsLen = Array.isArray(syncRow.dispatch_logs) ? syncRow.dispatch_logs.length : 0;
+        const nextClaimed = String(priv.assignedDriverName || priv.followedByName || '').trim();
+        const nextShipped = String(priv.shippedByName || '').trim();
+        if (
+          (nextDc && nextDc !== curDc) ||
+          (nextTg && nextTg !== curTg) ||
+          nextLogs.length !== curLogsLen ||
+          nextClaimed !== String(syncRow.claimed_by_name || '').trim() ||
+          nextShipped !== String(syncRow.shipped_by || '').trim()
+        ) {
           await sbRequest(`booking_calendar_sync?calendar_event_id=eq.${encodeURIComponent(evId)}`, {
             method: 'PATCH',
             body: JSON.stringify({
               discord_message_id: nextDc || curDc || null,
               telegram_message_id: nextTg || curTg || null,
+              dispatch_logs: nextLogs,
+              claimed_by_profile_id: String(priv.assignedDriverId || '').trim() || null,
+              claimed_by_name: nextClaimed || null,
+              claimed_by_phone: String(priv.assignedDriverPhone || '').trim() || null,
+              claimed_by_plate: String(priv.assignedDriverPlate || '').trim() || null,
+              claimed_at: String(priv.assignedAt || priv.followedAt || '').trim() || null,
+              assigned_by_admin: priv.claimedByAdmin === 'true',
+              shipped_by: nextShipped || null,
+              shipped_at: String(priv.shippedAt || '').trim() || null,
               updated_at: nowIso
             })
           }).catch(() => {});
