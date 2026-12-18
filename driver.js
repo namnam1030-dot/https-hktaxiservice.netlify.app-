@@ -603,6 +603,15 @@ function compareBookingsPriority(a, b) {
   return getBookingPlacedTimeMs(b) - getBookingPlacedTimeMs(a);
 }
 
+function compareBookingsSoonestStart(a, b) {
+  const aStart = getBookingScheduledStartMs(a);
+  const bStart = getBookingScheduledStartMs(b);
+  const aStartVal = aStart !== null ? aStart : Number.MAX_SAFE_INTEGER;
+  const bStartVal = bStart !== null ? bStart : Number.MAX_SAFE_INTEGER;
+  if (aStartVal !== bStartVal) return aStartVal - bStartVal;
+  return getBookingPlacedTimeMs(b) - getBookingPlacedTimeMs(a);
+}
+
 /* ===== 紅點標記 ===== */
 function clearAllBadgeElements() {
   BADGE_ELEMENT_IDS.forEach(elId => {
@@ -651,14 +660,14 @@ function getCurrentBucketKeys(bucketKey) {
     const list = isAdmin
       ? (Array.isArray(bookings) ? bookings : []).filter(bk => {
           const st = String(bk?.dispatchStatus || '').toLowerCase();
-          return st !== 'completed' && st !== 'cancelled';
+          return st !== 'completed' && st !== 'cancelled' && !isBookingInProgress(bk);
         })
       : (Array.isArray(bookings) ? bookings : []).filter(bk => isBookingRelevantToCurrentDriver(bk));
     return list.map(getBookingIdentityKey).filter(Boolean);
   }
 
   if (bucketKey === 'claimed') {
-    return (Array.isArray(orders) ? orders : [])
+    const instantKeys = (Array.isArray(orders) ? orders : [])
       .filter(o => {
         if (!isInstantOrderActiveInProgress(o)) return false;
         if (isAdmin) return true;
@@ -666,6 +675,21 @@ function getCurrentBucketKeys(bucketKey) {
       })
       .map(getOrderUniqueKey)
       .filter(Boolean);
+
+    if (!isAdmin) return instantKeys;
+
+    const bookingKeys = (Array.isArray(bookings) ? bookings : [])
+      .filter(bk => {
+        const st = String(bk?.dispatchStatus || '').toLowerCase();
+        return st !== 'completed' && st !== 'cancelled' && isBookingInProgress(bk);
+      })
+      .map(bk => {
+        const k = getBookingIdentityKey(bk);
+        return k ? `bk:${k}` : '';
+      })
+      .filter(Boolean);
+
+    return [...instantKeys, ...bookingKeys];
   }
 
   if (bucketKey === 'completed') {
@@ -3984,10 +4008,19 @@ function renderOrders() {
   const bookingsTabList = (isAdmin
     ? (Array.isArray(bookings) ? bookings : []).filter(b => {
         const st = String(b.dispatchStatus || '').toLowerCase();
-        return st !== 'completed' && st !== 'cancelled';
+        return st !== 'completed' && st !== 'cancelled' && !isBookingInProgress(b);
       })
     : (Array.isArray(bookings) ? bookings : []).filter(b => isBookingRelevantToCurrentDriver(b))
   ).sort(compareBookingsPriority);
+
+  const activeBookingOrders = isAdmin
+    ? (Array.isArray(bookings) ? bookings : [])
+        .filter(b => {
+          const st = String(b.dispatchStatus || '').toLowerCase();
+          return st !== 'completed' && st !== 'cancelled' && isBookingInProgress(b);
+        })
+        .sort(compareBookingsSoonestStart)
+    : [];
 
   const completedRecentOrders = orders
     .filter(o => o.status === 'completed' && !isOrderCancelled(o) && isWithinDays(o, 3))
@@ -4010,7 +4043,7 @@ function renderOrders() {
   if (countBookingsEl) {
     countBookingsEl.innerText = bookingsTabList.length;
   }
-  document.getElementById('count-active').innerText = activeInstantOrders.length;
+  document.getElementById('count-active').innerText = activeInstantOrders.length + activeBookingOrders.length;
   document.getElementById('count-completed').innerText = completedRecentOrders.length;
   document.getElementById('count-claimed').innerText = completedRecentOrders.length;
 
@@ -4056,14 +4089,16 @@ function renderOrders() {
   }
 
   if (currentTab === 'claimed') {
-    if (activeInstantOrders.length === 0) {
+    if (activeInstantOrders.length === 0 && activeBookingOrders.length === 0) {
       container.innerHTML = `<div class="empty-state">
         <i class="fa-solid fa-inbox" style="margin-bottom:10px; display:block;"></i>
         暫時未有進行中訂單
       </div>`;
       return;
     }
-    container.innerHTML = activeInstantOrders.map(order => buildOrderCardHtml(order, isAdmin)).join('');
+    const instantCardsHtml = activeInstantOrders.map(order => buildOrderCardHtml(order, isAdmin)).join('');
+    const bookingCardsHtml = activeBookingOrders.map(bk => buildBookingCardHtml(bk)).join('');
+    container.innerHTML = instantCardsHtml + bookingCardsHtml;
     return;
   }
 
@@ -4227,6 +4262,30 @@ function buildOrderCardHtml(order, isAdmin) {
     }
   }
 
+  const isManualCalOrder = Boolean(
+    order.isManualCalendarBooking ||
+    String(order.dropoff || '').trim() === '日曆手動單'
+  );
+  const isBookingCardOrder = Boolean(
+    order.isBookingOrder ||
+    order.orderType === 'booking' ||
+    isManualCalOrder
+  );
+  const schedFromRemMatch = String(order.remarks || '').match(/^\[預約單\s+([^\]]+)\]/);
+  const bookingTimeVal = normalize24HourTimeStr(
+    [order.date, order.time].filter(Boolean).join(' ') ||
+    order.startDisplay ||
+    (schedFromRemMatch && schedFromRemMatch[1] ? schedFromRemMatch[1].trim() : '')
+  );
+  const bookingTimeBoxHtml = (isBookingCardOrder && bookingTimeVal)
+    ? `<div class="booking-time-box">
+         <span class="booking-time-label"><i class="fa-regular fa-clock"></i> 預約時間</span>
+         <span class="booking-time-val">${escapeDriverHtml(bookingTimeVal)}</span>
+       </div>`
+    : '';
+  const manualTitleText = String(order.summary || order.pickup || '（無標題日曆預約）').trim();
+  const manualDescText = String(order.manualDescription || order.customerMessage || '').trim();
+
   return `
     <div class="order-card ${escapeDriverHtml(visualStatus)}">
       <div class="order-header">
@@ -4244,32 +4303,47 @@ function buildOrderCardHtml(order, isAdmin) {
 
       ${auditSectionHtml}
       ${driverTrackSection}
+      ${bookingTimeBoxHtml}
 
-      <div class="route-box">
-        <div class="route-row"><span class="dot-start">起</span><span>${escapeDriverHtml(order.pickup)}</span></div>
-        ${stopsHtml}
-        <div class="route-row"><span class="dot-end">終</span><span>${escapeDriverHtml(dropoffDisplay)}</span></div>
-      </div>
+      ${isManualCalOrder
+        ? `<div class="route-box">
+             <div class="route-row" style="font-weight:800; align-items:flex-start;">
+               <span class="dot-start">日</span>
+               <span style="white-space:pre-wrap; word-break:break-word;">${escapeDriverHtml(manualTitleText)}</span>
+             </div>
+             ${manualDescText
+               ? `<div class="route-row" style="align-items:flex-start; opacity:0.9;">
+                    <span class="dot-stop">詳</span>
+                    <span style="white-space:pre-wrap; word-break:break-word;">${escapeDriverHtml(manualDescText)}</span>
+                  </div>`
+               : ''}
+           </div>`
+        : `<div class="route-box">
+             <div class="route-row"><span class="dot-start">起</span><span>${escapeDriverHtml(order.pickup)}</span></div>
+             ${stopsHtml}
+             <div class="route-row"><span class="dot-end">終</span><span>${escapeDriverHtml(dropoffDisplay)}</span></div>
+           </div>
 
-      <div class="info-list">
-        <div class="info-row">
-          <span class="info-label">車型</span>
-          <span class="info-val">${escapeDriverHtml(order.carType || '-')}</span>
-        </div>
-        <div class="info-row-split">
-          <div class="split-part">
-            <span class="info-label">收費模式：</span>
-            <span class="info-val">${escapeDriverHtml(fareMode)}</span>
-          </div>
-          <div class="split-part">
-            <span class="info-label">預計車費：</span>
-            <span class="fare-highlight">${escapeDriverHtml(fareDisplay)}</span>
-          </div>
-        </div>
-        ${remarksRowHtml}
-      </div>
+           <div class="info-list">
+             <div class="info-row">
+               <span class="info-label">車型</span>
+               <span class="info-val">${escapeDriverHtml(order.carType || '-')}</span>
+             </div>
+             <div class="info-row-split">
+               <div class="split-part">
+                 <span class="info-label">收費模式：</span>
+                 <span class="info-val">${escapeDriverHtml(fareMode)}</span>
+               </div>
+               <div class="split-part">
+                 <span class="info-label">預計車費：</span>
+                 <span class="fare-highlight">${escapeDriverHtml(fareDisplay)}</span>
+               </div>
+             </div>
+             ${remarksRowHtml}
+           </div>
 
-      ${extraDetailsSection}
+           ${extraDetailsSection}`}
+
       ${customerSection}
       ${actionsHtml}
     </div>
@@ -4352,6 +4426,9 @@ async function claimBookingOrder(bookingId, eventId) {
     }
     updateLocalBookingMeta(eventId, patch);
     updateLocalBookingMeta(bookingId, patch);
+    if (isCurrentUserAdmin()) {
+      switchTab('claimed');
+    }
     await refreshOrders();
   } catch (e) {
     alert('預約單接單請求失敗，請稍後再試');
