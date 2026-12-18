@@ -257,7 +257,7 @@ function mapCancelledBookingToOrderItem(bk) {
     eventAtIso: cancelAtIso,
     createdAt: bk.createdAt || '剛剛',
     createdAtIso: bk.createdAtIso || null,
-    pickup: bk.pickup || '',
+    pickup: bk.pickup || bk.summary || '',
     dropoff: bk.dropoff || '',
     stopovers: bk.stopovers || [],
     carType: bk.carType || '',
@@ -321,7 +321,7 @@ function mapCompletedBookingToOrderItem(bk) {
     eventAtIso: doneAtIso,
     createdAt: bk.createdAt || '剛剛',
     createdAtIso: bk.createdAtIso || null,
-    pickup: bk.pickup || '',
+    pickup: bk.pickup || bk.summary || '',
     dropoff: bk.dropoff || '',
     stopovers: bk.stopovers || [],
     carType: bk.carType || '',
@@ -376,6 +376,82 @@ function parseBookingStartMs(ev, priv = {}) {
   return null;
 }
 
+function isWebsiteBookingEvent(ev) {
+  if (!ev) return false;
+  const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
+  const desc = String(ev.description || '');
+  return (
+    priv.orderType === 'booking' ||
+    Boolean(priv.bookingId) ||
+    desc.includes('[網站預約]') ||
+    String(ev.summary || '').startsWith('🚕')
+  );
+}
+
+function isCalendarTaxiBookingEvent(ev) {
+  if (!ev || ev.status === 'cancelled') return false;
+  // 排除全天事件（如公眾假期、生日等只有 start.date 冇 start.dateTime 嘅項目）
+  if (!ev.start || !ev.start.dateTime) return false;
+  const summary = String(ev.summary || '').trim();
+  const desc = String(ev.description || '').trim();
+  if (!summary && !desc) return false;
+  return true;
+}
+
+function buildManualCalendarCode(eventId) {
+  const str = String(eventId || '').trim();
+  let hash = 2166136261;
+  for (let i = 0; i < str.length; i += 1) {
+    hash ^= str.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const code = (hash >>> 0).toString(36).toUpperCase().padStart(5, '0').slice(-5);
+  return `C${code}`;
+}
+
+function stripCalendarDispatchTags(text) {
+  return String(text || '')
+    .replace(/\n?[\[［](?:已指派司機|已指派|已接手跟進|已出貨|已聯絡|已完成|預約已完成)[^\]］]*[\]］]/g, '')
+    .trim();
+}
+
+function extractHkPhoneFromText(text) {
+  const str = String(text || '');
+  if (!str) return '';
+  const m = str.match(/(?:^|[^\d])(?:\+?852[\s-]?)?([456789]\d{3})[\s-]?(\d{4})(?![\d])/);
+  return m ? `${m[1]}${m[2]}` : '';
+}
+
+function compareBookingsPriorityServer(a, b) {
+  const isInProg = (bk) => {
+    const st = String(bk?.dispatchStatus || '').trim().toLowerCase();
+    return Boolean(
+      st === 'assigned' || st === 'claimed' || st === 'shipped' || st === 'in_progress' ||
+      String(bk?.assignedDriverName || '').trim() || bk?.shipped
+    );
+  };
+  const aInProg = isInProg(a) ? 1 : 0;
+  const bInProg = isInProg(b) ? 1 : 0;
+  if (aInProg !== bInProg) return aInProg - bInProg;
+
+  const aStart = a?.startIso ? Date.parse(a.startIso) : NaN;
+  const bStart = b?.startIso ? Date.parse(b.startIso) : NaN;
+  const aStartVal = Number.isFinite(aStart) ? aStart : Number.MAX_SAFE_INTEGER;
+  const bStartVal = Number.isFinite(bStart) ? bStart : Number.MAX_SAFE_INTEGER;
+
+  const aCreated = Date.parse(a?.createdAtIso || a?.startIso || '') || 0;
+  const bCreated = Date.parse(b?.createdAtIso || b?.startIso || '') || 0;
+
+  if (aInProg === 0) {
+    const placedDiff = bCreated - aCreated;
+    if (Math.abs(placedDiff) > 60 * 1000) return placedDiff;
+    return aStartVal - bStartVal;
+  }
+
+  if (aStartVal !== bStartVal) return aStartVal - bStartVal;
+  return bCreated - aCreated;
+}
+
 function formatCalendarBookingEvent(ev) {
   const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
   const startRaw = ev.start?.dateTime || ev.start?.date || '';
@@ -404,7 +480,11 @@ function formatCalendarBookingEvent(ev) {
     }
   }
 
-  const bookingId = String(priv.bookingId || ev.id || '').trim();
+  const isWebsiteBooking = isWebsiteBookingEvent(ev);
+  const isManualCalendarBooking = !isWebsiteBooking;
+  const bookingId = String(
+    priv.bookingId || (isManualCalendarBooking ? buildManualCalendarCode(ev.id) : ev.id) || ''
+  ).trim();
   const pickup = priv.pickup || '';
   const dropoff = priv.dropoff || '';
   const summaryTitle = String(ev.summary || '').trim();
@@ -536,9 +616,12 @@ function formatCalendarBookingEvent(ev) {
     contactSurname: priv.contactSurname || '',
     contactTitle: priv.contactTitle || '',
     remarks: priv.remarks || '',
-    customerName: [priv.contactSurname, priv.contactTitle].filter(Boolean).join(' ').trim() || priv.customerName || priv.contactName || '客人',
-    phone: priv.phone || priv.customerPhone || '',
-    customerPhone: priv.phone || priv.customerPhone || '',
+    isManualCalendarBooking,
+    bookingSource: isManualCalendarBooking ? 'calendar_manual' : 'website',
+    manualDescription: isManualCalendarBooking ? stripCalendarDispatchTags(desc) : '',
+    customerName: [priv.contactSurname, priv.contactTitle].filter(Boolean).join(' ').trim() || priv.customerName || priv.contactName || (isManualCalendarBooking ? '' : '客人'),
+    phone: priv.phone || priv.customerPhone || (isManualCalendarBooking ? extractHkPhoneFromText(`${summaryTitle}\n${stripCalendarDispatchTags(desc)}`) : ''),
+    customerPhone: priv.phone || priv.customerPhone || (isManualCalendarBooking ? extractHkPhoneFromText(`${summaryTitle}\n${stripCalendarDispatchTags(desc)}`) : ''),
     cancelledAt: priv.cancelledAt ? formatTimeHK(priv.cancelledAt) : null,
     cancelledAtIso: priv.cancelledAt || null,
     cancelledBy: priv.cancelledBy || '',
@@ -589,6 +672,8 @@ function formatCalendarBookingEvent(ev) {
     discordMessageId: String(priv.discordMessageId || '').trim(),
     telegramMessageId: String(priv.telegramMessageId || '').trim(),
     reminder30Sent: priv.reminder30Sent === 'true',
+    reminder30LastSentAt: String(priv.reminder30LastSentAt || '').trim(),
+    reminder30Count: Number(priv.reminder30Count || 0) || 0,
     description: ev.description || '',
     htmlLink: ev.htmlLink || ''
   };
@@ -630,11 +715,11 @@ async function autoCompleteExpiredCalendarBookings(items, nowMs = Date.now()) {
   return nextItems;
 }
 
-async function listCalendarBookings({ daysAhead = 7 } = {}) {
+async function listCalendarBookings({ daysAhead = 4 } = {}) {
   const calendar = getCalendarClientSafe();
   const now = new Date();
   const timeMin = new Date(getTodayStartHkIso()).toISOString();
-  const timeMax = new Date(now.getTime() + Math.max(1, Number(daysAhead) || 7) * 24 * 60 * 60 * 1000).toISOString();
+  const timeMax = new Date(now.getTime() + Math.max(1, Number(daysAhead) || 4) * 24 * 60 * 60 * 1000).toISOString();
 
   const res = await calendar.events.list({
     calendarId: process.env.GOOGLE_CALENDAR_ID,
@@ -646,27 +731,13 @@ async function listCalendarBookings({ daysAhead = 7 } = {}) {
   });
 
   const items = Array.isArray(res.data?.items) ? res.data.items : [];
-  const bookingEvents = items.filter((ev) => {
-    if (!ev || ev.status === 'cancelled') return false;
-    const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
-    const desc = String(ev.description || '');
-    return (
-      priv.orderType === 'booking' ||
-      Boolean(priv.bookingId) ||
-      desc.includes('[網站預約]') ||
-      String(ev.summary || '').startsWith('🚕')
-    );
-  });
+  const bookingEvents = items.filter(isCalendarTaxiBookingEvent);
 
   const syncedEvents = await autoCompleteExpiredCalendarBookings(bookingEvents, now.getTime());
 
   return syncedEvents
     .map(formatCalendarBookingEvent)
-    .sort((a, b) => {
-      const aMs = Date.parse(a.createdAtIso || a.startIso || '') || 0;
-      const bMs = Date.parse(b.createdAtIso || b.startIso || '') || 0;
-      return bMs - aMs;
-    });
+    .sort(compareBookingsPriorityServer);
 }
 
 function filterBookingsForProfile(bookings, profile) {
@@ -814,6 +885,9 @@ async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {} })
         claimedByAdmin: null,
         followedByName: null,
         followedAt: null,
+        reminder30Sent: null,
+        reminder30LastSentAt: null,
+        reminder30Count: null,
         releasedAt: nowIso
       }
     : {
@@ -837,7 +911,9 @@ async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {} })
         ...(patch.followedAt !== undefined ? { followedAt: String(patch.followedAt) } : {}),
         ...(patch.cancelledAt !== undefined ? { cancelledAt: String(patch.cancelledAt) } : {}),
         ...(patch.cancelledBy !== undefined ? { cancelledBy: String(patch.cancelledBy) } : {}),
-        ...(patch.reminder30Sent !== undefined ? { reminder30Sent: String(patch.reminder30Sent) } : {})
+        ...(patch.reminder30Sent !== undefined ? { reminder30Sent: String(patch.reminder30Sent) } : {}),
+        ...(patch.reminder30LastSentAt !== undefined ? { reminder30LastSentAt: String(patch.reminder30LastSentAt) } : {}),
+        ...(patch.reminder30Count !== undefined ? { reminder30Count: String(patch.reminder30Count) } : {})
       };
 
   let nextDescription = targetEvent.description || '';
@@ -1193,8 +1269,8 @@ exports.handler = async function (event) {
       const row = {
         booking_id: cleanId,
         status: 'cancelled',
-        pickup: String(bk.pickup || '').trim(),
-        dropoff: String(bk.dropoff || '').trim(),
+        pickup: String(bk.pickup || bk.summary || '').trim(),
+        dropoff: String(bk.dropoff || (bk.isManualCalendarBooking ? '日曆手動單' : '')).trim(),
         stopovers: Array.isArray(bk.stopovers) ? bk.stopovers : [],
         car_type: String(bk.carType || '的士').trim(),
         fare_mode: String(bk.fareMode || '正價').trim(),
@@ -1244,7 +1320,7 @@ exports.handler = async function (event) {
     } catch {}
   }
 
-  async function syncManuallyDeletedCalendarBookings(allCalendarBookings) {
+  async function syncManuallyDeletedCalendarBookings(allCalendarBookings, daysAhead = 4) {
     if (!googleApi || !process.env.GOOGLE_SERVICE_ACCOUNT || !process.env.GOOGLE_CALENDAR_ID) {
       return [];
     }
@@ -1280,8 +1356,8 @@ exports.handler = async function (event) {
         date: String(bk.date || '').trim(),
         time: String(bk.time || '').trim(),
         start_iso: bk.startIso || null,
-        pickup: String(bk.pickup || '').trim(),
-        dropoff: String(bk.dropoff || '').trim(),
+        pickup: String(bk.pickup || bk.summary || '').trim(),
+        dropoff: String(bk.dropoff || (bk.isManualCalendarBooking ? '日曆手動單' : '')).trim(),
         stopovers: Array.isArray(bk.stopovers) ? bk.stopovers : [],
         car_type: String(bk.carType || '的士').trim(),
         fare_mode: String(bk.fareMode || '正價').trim(),
@@ -1332,6 +1408,13 @@ exports.handler = async function (event) {
       // 剛建立 15 秒內嘅預約單暫時跳過，避免 Google Calendar 寫入延遲誤判
       const createdMs = syncRow.created_at ? Date.parse(syncRow.created_at) : 0;
       if (Number.isFinite(createdMs) && createdMs > 0 && nowMs - createdMs < 15000) {
+        continue;
+      }
+
+      // 超過目前讀取窗口（例如 4 日後）嘅遠期單交由 5 分鐘排程檢查，避免每次輪詢重覆查 events.get
+      const windowEndMs = nowMs + Math.max(1, Number(daysAhead) || 4) * 24 * 60 * 60 * 1000;
+      const syncStartMs = syncRow.start_iso ? Date.parse(syncRow.start_iso) : NaN;
+      if (Number.isFinite(syncStartMs) && syncStartMs > windowEndMs) {
         continue;
       }
 
@@ -1878,6 +1961,8 @@ exports.handler = async function (event) {
     const isReleased = Boolean(options.isReleased || order.isReleased);
     const isConvertedFromInstant = Boolean(options.isConvertedFromInstant || order.isConvertedFromInstant);
     const isReminder30 = Boolean(options.isReminder30 || order.isReminder30);
+    const isReminder30Repeat = Boolean(options.reminder30Repeat || order.reminder30Repeat);
+    const reminderMinutesLeft = Number(options.minutesLeft || order.minutesLeft || 0);
 
     const activeProfiles = await sbRequest(
       'profiles?select=id,role,is_active,is_approved&limit=200'
@@ -1910,20 +1995,28 @@ exports.handler = async function (event) {
       return { sentCount: 0, failedCount: 0, skipped: 'no_subscriptions' };
     }
 
-    const pickup = order.pickup || '未填起點';
-    const dropoff = order.dropoff || '未填終點';
+    const rawPickup = String(order.pickup || '').trim();
+    const rawDropoff = String(order.dropoff || '').trim();
+    const rawSummary = String(order.summary || '').trim();
     const fareVal = order.estimatedFare ?? order.estimated_fare;
-    const fareText = fareVal ? ` · 預計 $${fareVal}` : '';
+    const fareText = fareVal && Number(fareVal) > 0 ? ` · 預計 $${fareVal}` : '';
     const schedTime = isBooking
       ? ([order.date, order.time].filter(Boolean).join(' ') || String(order.startDisplay || '').trim())
       : '';
+    const routeSummary = (!rawPickup && !rawDropoff && rawSummary)
+      ? rawSummary
+      : `${rawPickup || '未填起點'} → ${rawDropoff || '未填終點'}`;
     const bodyText = isBooking
-      ? `${schedTime ? `${schedTime}｜` : ''}${pickup} → ${dropoff}${fareText}`
-      : `${pickup} → ${dropoff}${fareText}`;
+      ? `${schedTime ? `${schedTime}｜` : ''}${routeSummary}${fareText}`
+      : `${routeSummary}${fareText}`;
 
     let titleText = `🚨 新即時單 #${bookingId}`;
     if (isBooking) {
-      if (isReminder30) titleText = `⏰ 預約單30分鐘內出發 #${bookingId}`;
+      if (isReminder30) {
+        titleText = isReminder30Repeat
+          ? `⏰ 未出貨催促${reminderMinutesLeft > 0 ? `（剩餘 ${reminderMinutesLeft} 分鐘）` : ''} #${bookingId}`
+          : `⏰ 預約單30分鐘內出發 #${bookingId}`;
+      }
       else if (isReleased) titleText = `🔄 放出預約單 #${bookingId}`;
       else if (isConvertedFromInstant) titleText = `🔄 即時轉預約 #${bookingId}`;
       else titleText = `📅 新預約單 #${bookingId}`;
@@ -2561,7 +2654,7 @@ exports.handler = async function (event) {
           `instant_orders?created_at=gte.${encodeURIComponent(sevenDaysAgoIso)}&order=created_at.desc&limit=300`
         ).catch(() => sbRequest('instant_orders?order=created_at.desc&limit=200')),
         fetchDriversList().catch(() => []),
-        listCalendarBookings({ daysAhead: Number(params.daysAhead) || 7 })
+        listCalendarBookings({ daysAhead: Number(params.daysAhead) || 4 })
           .then((listRes) => {
             calendarFetchOk = true;
             return listRes;
@@ -2571,7 +2664,7 @@ exports.handler = async function (event) {
 
       const rawList = Array.isArray(rows) ? [...rows] : [];
       if (calendarFetchOk) {
-        const syncedDeletedRows = await syncManuallyDeletedCalendarBookings(allCalendarBookings).catch(() => []);
+        const syncedDeletedRows = await syncManuallyDeletedCalendarBookings(allCalendarBookings, Number(params.daysAhead) || 4).catch(() => []);
         if (Array.isArray(syncedDeletedRows) && syncedDeletedRows.length > 0) {
           const existingIds = new Set(rawList.map((r) => String(r?.booking_id || '').trim()));
           for (const sr of syncedDeletedRows) {
@@ -2604,27 +2697,49 @@ exports.handler = async function (event) {
         }
       }
 
-      // 檢查 30 分鐘內即將出發且未發送提醒嘅預約單，自動發送 Web Push 提醒
+      // 檢查 30 分鐘內即將出發且尚未「已出貨」嘅預約單：每 5 分鐘重覆發送 Web Push 提醒直至管理員按下已出貨
       const nowForRem = Date.now();
+      const nowForRemIso = new Date(nowForRem).toISOString();
+      const REMINDER30_REPEAT_MS = 5 * 60 * 1000;
       const dueSoonBookings = (Array.isArray(allCalendarBookings) ? allCalendarBookings : []).filter((bk) => {
-        if (!bk || bk.reminder30Sent || isBookingCompletedOrContacted(bk) || isBookingCancelled(bk)) return false;
+        if (!bk || isBookingCompletedOrContacted(bk) || isBookingCancelled(bk)) return false;
+        const st = String(bk.dispatchStatus || bk.status || '').trim().toLowerCase();
+        const isShipped = st === 'shipped' || Boolean(bk.shipped || bk.shippedAt || bk.shippedByName);
+        if (isShipped) return false;
         const startMs = bk.startIso ? Date.parse(bk.startIso) : NaN;
         if (!Number.isFinite(startMs)) return false;
         const diffMs = startMs - nowForRem;
-        return diffMs > 0 && diffMs <= 30 * 60 * 1000;
+        if (!(diffMs > 0 && diffMs <= 30 * 60 * 1000)) return false;
+        const lastSentMs = bk.reminder30LastSentAt ? Date.parse(bk.reminder30LastSentAt) : NaN;
+        if (Number.isFinite(lastSentMs) && nowForRem - lastSentMs < REMINDER30_REPEAT_MS) {
+          return false;
+        }
+        return true;
       });
       if (dueSoonBookings.length > 0) {
         await Promise.allSettled(
           dueSoonBookings.map(async (bk) => {
+            const prevCount = Number(bk.reminder30Count || 0) || (bk.reminder30Sent ? 1 : 0);
+            const nextCount = prevCount + 1;
+            const startMs = bk.startIso ? Date.parse(bk.startIso) : NaN;
+            const minutesLeft = Number.isFinite(startMs) ? Math.max(1, Math.ceil((startMs - nowForRem) / 60000)) : 0;
             await updateCalendarBookingDispatch({
               eventId: bk.id,
               bookingId: bk.bookingId,
-              patch: { reminder30Sent: 'true' }
+              patch: {
+                reminder30Sent: 'true',
+                reminder30LastSentAt: nowForRemIso,
+                reminder30Count: String(nextCount)
+              }
             }).catch(() => {});
             bk.reminder30Sent = true;
+            bk.reminder30LastSentAt = nowForRemIso;
+            bk.reminder30Count = nextCount;
             await broadcastNewOrderPush(bk, {
               orderType: 'booking',
-              isReminder30: true
+              isReminder30: true,
+              reminder30Repeat: prevCount >= 1,
+              minutesLeft
             }).catch(() => {});
           })
         );
@@ -3686,7 +3801,7 @@ exports.handler = async function (event) {
       }
 
       if (action === 'list_bookings') {
-        const rawBookings = await listCalendarBookings({ daysAhead: Number(body.daysAhead) || 7 });
+        const rawBookings = await listCalendarBookings({ daysAhead: Number(body.daysAhead) || 4 });
         const bookings = filterBookingsForProfile(rawBookings, adminAuth.adminUser).filter(
           (bk) => !isBookingCompletedOrContacted(bk)
         );
