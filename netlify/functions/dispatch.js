@@ -284,7 +284,7 @@ function mapCancelledBookingToOrderItem(bk) {
     customerPhone: bk.customerPhone || '',
     isStaffOrder: Boolean(bk.isStaffOrder),
     staffName: bk.staffName || '',
-    claimedBy: bk.claimedBy || null,
+    claimedBy: bk.claimedByAdmin ? null : (bk.claimedBy || null),
     claimedAt: bk.claimedAt || null,
     claimedAtIso: bk.claimedAtIso || null,
     assignedByAdmin: Boolean(bk.assignedByAdmin),
@@ -344,7 +344,7 @@ function mapCompletedBookingToOrderItem(bk) {
     remarks: bk.remarks || '',
     customerName: bk.customerName || (bk.isManualCalendarBooking ? '' : '客人'),
     customerPhone: bk.customerPhone || '',
-    claimedBy: bk.claimedBy || null,
+    claimedBy: bk.claimedByAdmin ? null : (bk.claimedBy || null),
     claimedAt: bk.claimedAt || null,
     claimedAtIso: bk.claimedAtIso || null,
     assignedByAdmin: Boolean(bk.assignedByAdmin),
@@ -467,6 +467,127 @@ function compareBookingsPriorityServer(a, b) {
   return bCreated - aCreated;
 }
 
+const COMPACT_LOG_KIND_TO_CODE = {
+  follow: 'f',
+  claim: 'c',
+  assign: 'a',
+  reassign: 'r',
+  release: 'x',
+  shipped: 's',
+  complete: 'd',
+  cancel: 'k'
+};
+const COMPACT_LOG_CODE_TO_KIND = {
+  f: 'follow',
+  c: 'claim',
+  a: 'assign',
+  r: 'reassign',
+  x: 'release',
+  s: 'shipped',
+  d: 'complete',
+  k: 'cancel'
+};
+
+function expandCompactDispatchLogItem(item) {
+  if (!item) return null;
+  if (Array.isArray(item)) {
+    const code = String(item[0] || '').trim();
+    const kind = COMPACT_LOG_CODE_TO_KIND[code] || 'reassign';
+    const by = String(item[1] || '').trim();
+    const target = String(item[2] || '').trim();
+    const sec = Number(item[3] || 0);
+    const at = Number.isFinite(sec) && sec > 0 ? new Date(sec * 1000).toISOString() : null;
+    const timeLabel = at ? formatTimeHK(at) : '';
+    let text = '';
+    let fromVal = null;
+    let toVal = null;
+    if (kind === 'follow') {
+      text = `已接手跟進 · ${by || '管理員'}`;
+      toVal = by || null;
+    } else if (kind === 'claim') {
+      text = `已接單 · ${by || '司機'}`;
+      toVal = by || null;
+    } else if (kind === 'assign') {
+      text = target ? `已指派 · ${by} → ${target}` : `已指派 · ${by}`;
+      toVal = target || null;
+    } else if (kind === 'reassign') {
+      text = target ? `已改派 · ${by} → ${target}` : `已改派 · ${by}`;
+      toVal = target || null;
+    } else if (kind === 'release') {
+      text = target ? `已放出 · ${by}（${target}）` : `已放出 · ${by}`;
+      fromVal = target || null;
+    } else if (kind === 'shipped') {
+      text = `已出貨 · ${by || '管理員'}`;
+    } else if (kind === 'complete') {
+      text = `已完成 · ${by || '同事'}`;
+    } else if (kind === 'cancel') {
+      text = `已取消 · ${by || '同事'}`;
+    } else {
+      text = by;
+    }
+    return { kind, by: by || null, from: fromVal, to: toVal, at, timeLabel, text };
+  }
+  if (typeof item === 'object' && item.text) {
+    return item;
+  }
+  return null;
+}
+
+function serializeCompactDispatchLogsForCalendar(logs, maxBytes = 940) {
+  const list = (Array.isArray(logs) ? logs : [])
+    .map(expandCompactDispatchLogItem)
+    .filter((x) => x && x.text);
+  if (list.length === 0) return null;
+
+  const tuples = list.slice(-30).map((e) => {
+    const code = COMPACT_LOG_KIND_TO_CODE[e.kind] || 'r';
+    const by = String(e.by || '').trim();
+    const target = e.kind === 'release'
+      ? String(e.from || '').trim()
+      : (e.kind === 'assign' || e.kind === 'reassign' ? String(e.to || '').trim() : '');
+    const ms = e.at ? Date.parse(e.at) : NaN;
+    const sec = Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) : 0;
+    return [code, by, target, sec];
+  });
+
+  while (tuples.length > 1) {
+    const str = JSON.stringify(tuples);
+    if (Buffer.byteLength(str, 'utf8') <= maxBytes) {
+      return str;
+    }
+    tuples.shift();
+  }
+  const finalStr = JSON.stringify(tuples);
+  return Buffer.byteLength(finalStr, 'utf8') <= 1000 ? finalStr : null;
+}
+
+function mergeBookingDispatchLogLists(listA, listB) {
+  const expandedA = (Array.isArray(listA) ? listA : []).map(expandCompactDispatchLogItem).filter(Boolean);
+  const expandedB = (Array.isArray(listB) ? listB : []).map(expandCompactDispatchLogItem).filter(Boolean);
+  if (expandedA.length === 0) return expandedB.slice(-30);
+  if (expandedB.length === 0) return expandedA.slice(-30);
+
+  const merged = [];
+  const all = [...expandedA, ...expandedB].sort((x, y) => {
+    const xm = x.at ? Date.parse(x.at) : 0;
+    const ym = y.at ? Date.parse(y.at) : 0;
+    return (Number.isFinite(xm) ? xm : 0) - (Number.isFinite(ym) ? ym : 0);
+  });
+  for (const item of all) {
+    const itemMs = item.at ? Date.parse(item.at) : NaN;
+    const dup = merged.some((m) => {
+      if (m.text !== item.text) return false;
+      const mMs = m.at ? Date.parse(m.at) : NaN;
+      if (Number.isFinite(itemMs) && Number.isFinite(mMs)) {
+        return Math.abs(itemMs - mMs) <= 15000;
+      }
+      return String(m.timeLabel || '') === String(item.timeLabel || '');
+    });
+    if (!dup) merged.push(item);
+  }
+  return merged.slice(-30);
+}
+
 function parseBookingDispatchLogs(priv = {}, fallbackBk = null) {
   let logs = [];
   if (priv && priv.dispatchLogs) {
@@ -475,7 +596,7 @@ function parseBookingDispatchLogs(priv = {}, fallbackBk = null) {
         ? JSON.parse(priv.dispatchLogs)
         : priv.dispatchLogs;
       if (Array.isArray(parsed)) {
-        logs = parsed.filter((x) => x && typeof x === 'object' && x.text);
+        logs = parsed.map(expandCompactDispatchLogItem).filter((x) => x && x.text);
       }
     } catch {}
   }
@@ -549,22 +670,22 @@ function parseBookingDispatchLogs(priv = {}, fallbackBk = null) {
     }
   }
 
-  return logs.slice(-20);
+  return logs.slice(-30);
 }
 
 function appendBookingDispatchLog(existingLogs, newEntry) {
   const list = Array.isArray(existingLogs) ? [...existingLogs] : [];
-  if (!newEntry || !newEntry.text) return list.slice(-20);
+  if (!newEntry || !newEntry.text) return list.slice(-30);
   const last = list.length > 0 ? list[list.length - 1] : null;
   if (last && last.text === newEntry.text) {
     const lastMs = last.at ? Date.parse(last.at) : NaN;
     const newMs = newEntry.at ? Date.parse(newEntry.at) : NaN;
     if (Number.isFinite(lastMs) && Number.isFinite(newMs) && Math.abs(newMs - lastMs) <= 5000) {
-      return list.slice(-20);
+      return list.slice(-30);
     }
   }
   list.push(newEntry);
-  return list.slice(-20);
+  return list.slice(-30);
 }
 
 function formatCalendarBookingEvent(ev) {
@@ -994,11 +1115,17 @@ async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {} })
   const isRelease = patch.dispatchStatus === 'pending';
   const nowIso = new Date().toISOString();
 
-  let nextDispatchLogs = parseBookingDispatchLogs(existingPriv);
+  const calLogs = parseBookingDispatchLogs(existingPriv);
+  const seedLogs = Array.isArray(patch._existingLogs) && patch._existingLogs.length > 0
+    ? mergeBookingDispatchLogLists(patch._existingLogs, calLogs)
+    : calLogs;
+  let nextDispatchLogs = seedLogs;
   if (patch._logEntry) {
     nextDispatchLogs = appendBookingDispatchLog(nextDispatchLogs, patch._logEntry);
   }
-  const serializedLogs = nextDispatchLogs.length > 0 ? JSON.stringify(nextDispatchLogs) : (existingPriv.dispatchLogs || null);
+  const serializedLogs = nextDispatchLogs.length > 0
+    ? serializeCompactDispatchLogsForCalendar(nextDispatchLogs)
+    : (existingPriv.dispatchLogs || null);
 
   const mergedPriv = isRelease
     ? {
@@ -1091,7 +1218,12 @@ async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {} })
   targetEvent.description = patchRes.data?.description ?? nextDescription;
   targetEvent.extendedProperties = patchRes.data?.extendedProperties ?? { private: mergedPriv };
 
-  return formatCalendarBookingEvent(patchRes.data);
+  const formatted = formatCalendarBookingEvent(patchRes.data);
+  if (nextDispatchLogs.length > 0) {
+    formatted.dispatchLogs = nextDispatchLogs;
+    formatted.reassignmentLogs = nextDispatchLogs;
+  }
+  return formatted;
 }
 
 function parseDiscordWebhook(url) {
@@ -1392,12 +1524,13 @@ exports.handler = async function (event) {
     };
     const mergedLogs = appendBookingDispatchLog(priorLogs, cancelLogEntry);
 
-    const rawDriverId = String(bk.assignedDriverId || bk.claimedBy?.id || '').trim();
+    const isOnlyAdminFollow = Boolean(bk.claimedByAdmin === true || bk.claimedByAdmin === 'true');
+    const rawDriverId = isOnlyAdminFollow ? '' : String(bk.assignedDriverId || bk.claimedBy?.id || '').trim();
     const validDriverUuid = isUuid(rawDriverId) ? rawDriverId : null;
-    const claimedName = String(bk.assignedDriverName || bk.claimedBy?.name || bk.followedByName || '').trim() || null;
-    const claimedPhone = String(bk.assignedDriverPhone || bk.claimedBy?.phone || '').trim() || null;
-    const claimedPlate = String(bk.assignedDriverPlate || bk.claimedBy?.plate || '').trim() || null;
-    const claimedAtIso = bk.assignedAtIso || bk.claimedAtIso || bk.followedAtIso || null;
+    const claimedName = isOnlyAdminFollow ? null : (String(bk.assignedDriverName || bk.claimedBy?.name || '').trim() || null);
+    const claimedPhone = isOnlyAdminFollow ? null : (String(bk.assignedDriverPhone || bk.claimedBy?.phone || '').trim() || null);
+    const claimedPlate = isOnlyAdminFollow ? null : (String(bk.assignedDriverPlate || bk.claimedBy?.plate || '').trim() || null);
+    const claimedAtIso = isOnlyAdminFollow ? null : (bk.assignedAtIso || bk.claimedAtIso || null);
     const shippedByVal = String(bk.shippedByName || bk.shippedBy || '').trim() || null;
     const shippedAtIso = bk.shippedAtIso || null;
 
@@ -1526,16 +1659,17 @@ exports.handler = async function (event) {
     if (!bk || !bk.id) return;
     const evId = String(bk.id).trim();
     const nowIso = new Date().toISOString();
-    const rawDrvId = String(bk.assignedDriverId || bk.claimedBy?.id || '').trim();
+    const isOnlyAdminFollow = Boolean(bk.claimedByAdmin === true || bk.claimedByAdmin === 'true');
+    const rawDrvId = isOnlyAdminFollow ? '' : String(bk.assignedDriverId || bk.claimedBy?.id || '').trim();
     const logs = Array.isArray(bk.dispatchLogs) ? bk.dispatchLogs : [];
     const patchBody = {
       dispatch_logs: logs,
       claimed_by_profile_id: rawDrvId || null,
-      claimed_by_name: String(bk.assignedDriverName || bk.claimedBy?.name || bk.followedByName || '').trim() || null,
-      claimed_by_phone: String(bk.assignedDriverPhone || bk.claimedBy?.phone || '').trim() || null,
-      claimed_by_plate: String(bk.assignedDriverPlate || bk.claimedBy?.plate || '').trim() || null,
-      claimed_at: bk.assignedAtIso || bk.claimedAtIso || bk.followedAtIso || null,
-      assigned_by_admin: Boolean(bk.assignedByAdmin || bk.claimedByAdmin),
+      claimed_by_name: isOnlyAdminFollow ? null : (String(bk.assignedDriverName || bk.claimedBy?.name || '').trim() || null),
+      claimed_by_phone: isOnlyAdminFollow ? null : (String(bk.assignedDriverPhone || bk.claimedBy?.phone || '').trim() || null),
+      claimed_by_plate: isOnlyAdminFollow ? null : (String(bk.assignedDriverPlate || bk.claimedBy?.plate || '').trim() || null),
+      claimed_at: isOnlyAdminFollow ? null : (bk.assignedAtIso || bk.claimedAtIso || null),
+      assigned_by_admin: Boolean(bk.assignedByAdmin && !isOnlyAdminFollow),
       shipped_by: String(bk.shippedByName || '').trim() || null,
       shipped_at: bk.shippedAtIso || null,
       updated_at: nowIso
@@ -1602,12 +1736,12 @@ exports.handler = async function (event) {
         discord_message_id: bk.discordMessageId || null,
         telegram_message_id: bk.telegramMessageId || null,
         dispatch_logs: Array.isArray(bk.dispatchLogs) ? bk.dispatchLogs : [],
-        claimed_by_profile_id: String(bk.assignedDriverId || bk.claimedBy?.id || '').trim() || null,
-        claimed_by_name: String(bk.assignedDriverName || bk.claimedBy?.name || bk.followedByName || '').trim() || null,
-        claimed_by_phone: String(bk.assignedDriverPhone || bk.claimedBy?.phone || '').trim() || null,
-        claimed_by_plate: String(bk.assignedDriverPlate || bk.claimedBy?.plate || '').trim() || null,
-        claimed_at: bk.assignedAtIso || bk.claimedAtIso || bk.followedAtIso || null,
-        assigned_by_admin: Boolean(bk.assignedByAdmin || bk.claimedByAdmin),
+        claimed_by_profile_id: bk.claimedByAdmin ? null : (String(bk.assignedDriverId || bk.claimedBy?.id || '').trim() || null),
+        claimed_by_name: bk.claimedByAdmin ? null : (String(bk.assignedDriverName || bk.claimedBy?.name || '').trim() || null),
+        claimed_by_phone: bk.claimedByAdmin ? null : (String(bk.assignedDriverPhone || bk.claimedBy?.phone || '').trim() || null),
+        claimed_by_plate: bk.claimedByAdmin ? null : (String(bk.assignedDriverPlate || bk.claimedBy?.plate || '').trim() || null),
+        claimed_at: bk.claimedByAdmin ? null : (bk.assignedAtIso || bk.claimedAtIso || null),
+        assigned_by_admin: Boolean(bk.assignedByAdmin && !bk.claimedByAdmin),
         shipped_by: String(bk.shippedByName || '').trim() || null,
         shipped_at: bk.shippedAtIso || null,
         updated_at: nowIso
@@ -1650,9 +1784,15 @@ exports.handler = async function (event) {
           const curTg = String(syncRow.telegram_message_id || '').trim();
           const nextPickup = String(existingBk.pickup || existingBk.summary || '').trim();
           const nextDropoff = String(existingBk.dropoff || (existingBk.isManualCalendarBooking ? '日曆手動單' : '')).trim();
-          const nextLogs = Array.isArray(existingBk.dispatchLogs) ? existingBk.dispatchLogs : [];
-          const curLogsLen = Array.isArray(syncRow.dispatch_logs) ? syncRow.dispatch_logs.length : 0;
-          const nextClaimedName = String(existingBk.assignedDriverName || existingBk.claimedBy?.name || existingBk.followedByName || '').trim();
+          const calLogs = Array.isArray(existingBk.dispatchLogs) ? existingBk.dispatchLogs : [];
+          const dbLogs = Array.isArray(syncRow.dispatch_logs) ? syncRow.dispatch_logs : [];
+          const mergedLogs = mergeBookingDispatchLogLists(dbLogs, calLogs);
+          if (mergedLogs.length > 0) {
+            existingBk.dispatchLogs = mergedLogs;
+            existingBk.reassignmentLogs = mergedLogs;
+          }
+          const isOnlyAdminFollow = Boolean(existingBk.claimedByAdmin === true || existingBk.claimedByAdmin === 'true');
+          const nextClaimedName = isOnlyAdminFollow ? '' : String(existingBk.assignedDriverName || existingBk.claimedBy?.name || '').trim();
           const nextShippedBy = String(existingBk.shippedByName || '').trim();
           const needSyncPatch =
             (nextDc && nextDc !== curDc) ||
@@ -1660,7 +1800,7 @@ exports.handler = async function (event) {
             (nextPickup && nextPickup !== String(syncRow.pickup || '').trim()) ||
             (String(existingBk.date || '').trim() !== String(syncRow.date || '').trim()) ||
             (String(existingBk.time || '').trim() !== String(syncRow.time || '').trim()) ||
-            (nextLogs.length !== curLogsLen) ||
+            (mergedLogs.length !== dbLogs.length) ||
             (nextClaimedName !== String(syncRow.claimed_by_name || '').trim()) ||
             (nextShippedBy !== String(syncRow.shipped_by || '').trim());
           if (needSyncPatch) {
@@ -1676,13 +1816,13 @@ exports.handler = async function (event) {
                 estimated_fare: Number(existingBk.estimatedFare) || 0,
                 discord_message_id: nextDc || curDc || null,
                 telegram_message_id: nextTg || curTg || null,
-                dispatch_logs: nextLogs,
-                claimed_by_profile_id: String(existingBk.assignedDriverId || existingBk.claimedBy?.id || '').trim() || null,
+                dispatch_logs: mergedLogs,
+                claimed_by_profile_id: isOnlyAdminFollow ? null : (String(existingBk.assignedDriverId || existingBk.claimedBy?.id || '').trim() || null),
                 claimed_by_name: nextClaimedName || null,
-                claimed_by_phone: String(existingBk.assignedDriverPhone || existingBk.claimedBy?.phone || '').trim() || null,
-                claimed_by_plate: String(existingBk.assignedDriverPlate || existingBk.claimedBy?.plate || '').trim() || null,
-                claimed_at: existingBk.assignedAtIso || existingBk.claimedAtIso || existingBk.followedAtIso || null,
-                assigned_by_admin: Boolean(existingBk.assignedByAdmin || existingBk.claimedByAdmin),
+                claimed_by_phone: isOnlyAdminFollow ? null : (String(existingBk.assignedDriverPhone || existingBk.claimedBy?.phone || '').trim() || null),
+                claimed_by_plate: isOnlyAdminFollow ? null : (String(existingBk.assignedDriverPlate || existingBk.claimedBy?.plate || '').trim() || null),
+                claimed_at: isOnlyAdminFollow ? null : (existingBk.assignedAtIso || existingBk.claimedAtIso || null),
+                assigned_by_admin: Boolean(existingBk.assignedByAdmin && !isOnlyAdminFollow),
                 shipped_by: nextShippedBy || null,
                 shipped_at: existingBk.shippedAtIso || null,
                 updated_at: nowIso
@@ -3180,6 +3320,12 @@ exports.handler = async function (event) {
         }
         const nowIso = new Date().toISOString();
         const formattedBk = formatCalendarBookingEvent(targetEv);
+        try {
+          const syncRec = await sbRequest(`booking_calendar_sync?calendar_event_id=eq.${encodeURIComponent(targetEv.id)}&select=dispatch_logs&limit=1`);
+          if (Array.isArray(syncRec) && syncRec[0] && Array.isArray(syncRec[0].dispatch_logs)) {
+            formattedBk.dispatchLogs = mergeBookingDispatchLogLists(syncRec[0].dispatch_logs, formattedBk.dispatchLogs);
+          }
+        } catch {}
         await markBookingSyncStatus({ eventId: targetEv.id, bookingId: cleanBookingId, status: 'cancelled' });
         await archiveCancelledBookingToSupabase(formattedBk, '客人自行取消', nowIso);
         await Promise.allSettled([
@@ -4179,9 +4325,21 @@ exports.handler = async function (event) {
 
         const priv = (targetEv && targetEv.extendedProperties && targetEv.extendedProperties.private) || {};
         const cancelActorName = adminAuth.adminUser?.display_name || adminAuth.adminUser?.login_code || '同事';
+        let dbCancelLogs = [];
+        try {
+          const evKey = String(targetEv?.id || cleanEventId || '').trim();
+          if (evKey) {
+            const syncRec = await sbRequest(`booking_calendar_sync?calendar_event_id=eq.${encodeURIComponent(evKey)}&select=dispatch_logs&limit=1`);
+            if (Array.isArray(syncRec) && syncRec[0] && Array.isArray(syncRec[0].dispatch_logs)) dbCancelLogs = syncRec[0].dispatch_logs;
+          }
+        } catch {}
         await markBookingSyncStatus({ eventId: targetEv?.id || cleanEventId, bookingId: cleanBookingId, status: 'cancelled' });
         if (targetEv) {
-          await archiveCancelledBookingToSupabase(formatCalendarBookingEvent(targetEv), cancelActorName, new Date().toISOString());
+          const formattedCancelBk = formatCalendarBookingEvent(targetEv);
+          if (dbCancelLogs.length > 0) {
+            formattedCancelBk.dispatchLogs = mergeBookingDispatchLogLists(dbCancelLogs, formattedCancelBk.dispatchLogs);
+          }
+          await archiveCancelledBookingToSupabase(formattedCancelBk, cancelActorName, new Date().toISOString());
         }
         const cancelMeta = { ...body };
         Object.entries(priv).forEach(([k, v]) => {
@@ -4361,9 +4519,21 @@ exports.handler = async function (event) {
           const targetEv = await findCalendarBookingEvent({ eventId: body.eventId, bookingId }).catch(() => null);
           const priv = (targetEv && targetEv.extendedProperties && targetEv.extendedProperties.private) || {};
           const nowIso = new Date().toISOString();
-          await markBookingSyncStatus({ eventId: targetEv?.id || body.eventId, bookingId, status: 'cancelled' });
+          let dbCancelLogs = [];
+          try {
+            const evKey = String(targetEv?.id || body.eventId || '').trim();
+            if (evKey) {
+              const syncRec = await sbRequest(`booking_calendar_sync?calendar_event_id=eq.${encodeURIComponent(evKey)}&select=dispatch_logs&limit=1`);
+              if (Array.isArray(syncRec) && syncRec[0] && Array.isArray(syncRec[0].dispatch_logs)) dbCancelLogs = syncRec[0].dispatch_logs;
+            }
+          } catch {}
+          await markBookingSyncStatus({ eventId: targetEv?.id || body.eventId, bookingId: bookingId, status: 'cancelled' });
           if (targetEv) {
-            await archiveCancelledBookingToSupabase(formatCalendarBookingEvent(targetEv), actorName, nowIso);
+            const formattedCancelBk = formatCalendarBookingEvent(targetEv);
+            if (dbCancelLogs.length > 0) {
+              formattedCancelBk.dispatchLogs = mergeBookingDispatchLogLists(dbCancelLogs, formattedCancelBk.dispatchLogs);
+            }
+            await archiveCancelledBookingToSupabase(formattedCancelBk, actorName, nowIso);
           }
           const cancelMeta = { ...body };
           Object.entries(priv).forEach(([k, v]) => {
@@ -4388,6 +4558,24 @@ exports.handler = async function (event) {
             headers,
             body: JSON.stringify({ success: false, error: '不支援嘅預約單操作' })
           };
+        }
+
+        let dbSeedLogs = [];
+        try {
+          const cleanEvIdForLog = String(body.eventId || '').trim();
+          const cleanBkIdForLog = String(bookingId || '').trim().replace(/^#/, '');
+          const filterLogQ = cleanEvIdForLog
+            ? `calendar_event_id=eq.${encodeURIComponent(cleanEvIdForLog)}`
+            : (cleanBkIdForLog ? `booking_id=eq.${encodeURIComponent(cleanBkIdForLog)}&status=eq.active` : '');
+          if (filterLogQ) {
+            const syncRecs = await sbRequest(`booking_calendar_sync?${filterLogQ}&select=dispatch_logs&limit=1`);
+            if (Array.isArray(syncRecs) && syncRecs[0] && Array.isArray(syncRecs[0].dispatch_logs)) {
+              dbSeedLogs = syncRecs[0].dispatch_logs;
+            }
+          }
+        } catch {}
+        if (dbSeedLogs.length > 0) {
+          patch._existingLogs = dbSeedLogs;
         }
 
         const updatedBooking = await updateCalendarBookingDispatch({
