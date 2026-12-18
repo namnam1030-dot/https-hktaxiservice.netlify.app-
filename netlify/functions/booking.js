@@ -552,11 +552,11 @@ function formatPhoneLinksForPlatform(body, platform = 'discord') {
       : '';
 
     if (platform === 'telegram') {
-      return '📞 **' + (intlPhone || labelText) + '**';
+      return '📞 ' + (intlPhone || String(labelText || '').replace(/\s+/g, ''));
     }
 
     if (!p.tel) return labelText;
-    return '📞 **<tel:' + intlPhone + '>**';
+    return '📞 <tel:' + intlPhone + '>';
   }
 
   result = result.replace(/📞\s*\*\*\[([^\]]+)\]\(tel:([^)]+)\)\*\*/g, function(_, label, tel) {
@@ -572,6 +572,10 @@ function formatPhoneLinksForPlatform(body, platform = 'discord') {
     if (after.startsWith('](') || after.startsWith('**](')) return match;
     return renderPhoneToken(phone, phone);
   });
+
+  if (platform === 'discord') {
+    result = result.replace(/\[([^\]]+)\]\(<(https?:\/\/[^>]+)>\)/g, '[$1]($2)');
+  }
 
   return result;
 }
@@ -1343,7 +1347,7 @@ async function updateGoogleCalendar(existing, data) {
     'assignedDriverPhone', 'assignedDriverPlate', 'assignedAt',
     'contactedAt', 'contactedByName',
     'shippedAt', 'shippedByName', 'shippedByPhone',
-    'reminder30Sent'
+    'dispatchLogs', 'reminder30Sent', 'reminder30LastSentAt', 'reminder30Count'
   ];
   preserveKeys.forEach((k) => {
     if (prevPriv[k] !== undefined && prevPriv[k] !== null && String(prevPriv[k]).trim() !== '') {
@@ -1452,7 +1456,7 @@ function buildDiscordMessage(data, bookingId, isUpdate, changedFields, platform 
   if (!isInstantOrder && bookingId && body.indexOf('查看/修改訂單') < 0) {
     body = body.replace(
       new RegExp('🆔\\s*`' + bookingId + '`', 'g'),
-      '🆔 `' + bookingId + '` | [📋 查看/修改訂單](<https://hktaxiservice.netlify.app/booking.html?edit=' + bookingId + '>)'
+      '🆔 `' + bookingId + '` | [📋 查看/修改訂單](https://hktaxiservice.netlify.app/booking.html?edit=' + bookingId + ')'
     );
   }
 
