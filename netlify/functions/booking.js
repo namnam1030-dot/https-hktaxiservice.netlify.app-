@@ -552,7 +552,7 @@ function formatPhoneLinksForPlatform(body, platform = 'discord') {
       : '';
 
     if (platform === 'telegram') {
-      return '📞 ' + (intlPhone || String(labelText || '').replace(/\s+/g, ''));
+      return '📞 **' + (intlPhone || String(labelText || '').replace(/\s+/g, '')) + '**';
     }
 
     if (!p.tel) return labelText;
@@ -579,7 +579,7 @@ function formatPhoneLinksForPlatform(body, platform = 'discord') {
   }
 
   // 確保電話號碼同後面嘅分隔線「|」之間保留空格，避免 Telegram 識別不到電話號碼
-  result = result.replace(/(📞\s*\+?\d{8,15})\|/g, '$1 |');
+  result = result.replace(/(📞\s*(?:\*\*)?\+?\d{8,15}(?:\*\*)?)\|/g, '$1 |');
 
   if (platform === 'discord') {
     result = result.replace(/\[([^\]]+)\]\(<(https?:\/\/[^>]+)>\)/g, '[$1]($2)');
@@ -1037,31 +1037,17 @@ async function sendTelegramNotification(message, channelType = 'booking') {
   let allSuccess = true;
   let firstMessageId = null;
 
-  const inlineButtons = [];
-  const waHrefMatch = htmlMessage.match(/href="(https:\/\/wa\.me\/[^"]+)"/i);
-  if (waHrefMatch && waHrefMatch[1]) {
-    inlineButtons.push({ text: '💬 WhatsApp 客人', url: waHrefMatch[1] });
-  }
-  const editHrefMatch = htmlMessage.match(/href="(https:\/\/[^"]*booking\.html\?edit=[^"]+)"/i);
-  if (editHrefMatch && editHrefMatch[1]) {
-    inlineButtons.push({ text: '📋 查看/修改訂單', url: editHrefMatch[1] });
-  }
-
   for (let i = 0; i < chunks.length; i++) {
     try {
-      const tgPayload = {
-        chat_id: chatId,
-        text: chunks[i],
-        parse_mode: 'HTML',
-        disable_web_page_preview: true
-      };
-      if (i === chunks.length - 1 && inlineButtons.length > 0) {
-        tgPayload.reply_markup = { inline_keyboard: [inlineButtons] };
-      }
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(tgPayload)
+        body: JSON.stringify({
+          chat_id: chatId,
+          text: chunks[i],
+          parse_mode: 'HTML',
+          disable_web_page_preview: true
+        })
       });
       const data = await res.json();
       if (data.ok) {
