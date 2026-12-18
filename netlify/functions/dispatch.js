@@ -243,6 +243,10 @@ function mapCancelledBookingToOrderItem(bk) {
     bookingId: bk.bookingId,
     isBookingOrder: true,
     orderType: 'booking',
+    isManualCalendarBooking: Boolean(bk.isManualCalendarBooking),
+    bookingSource: bk.bookingSource || (bk.isManualCalendarBooking ? 'calendar_manual' : 'website'),
+    summary: bk.summary || '',
+    manualDescription: bk.manualDescription || '',
     date: bk.date || '',
     time: bk.time || '',
     startDisplay: bk.startDisplay || '',
@@ -276,7 +280,7 @@ function mapCancelledBookingToOrderItem(bk) {
     flightNo: bk.flightNo || '',
     isWechatCustomer: Boolean(bk.isWechatCustomer),
     remarks: bk.remarks || '',
-    customerName: bk.customerName || '客人',
+    customerName: bk.customerName || (bk.isManualCalendarBooking ? '' : '客人'),
     customerPhone: bk.customerPhone || '',
     isStaffOrder: Boolean(bk.isStaffOrder),
     staffName: bk.staffName || '',
@@ -307,6 +311,10 @@ function mapCompletedBookingToOrderItem(bk) {
     bookingId: bk.bookingId,
     isBookingOrder: true,
     orderType: 'booking',
+    isManualCalendarBooking: Boolean(bk.isManualCalendarBooking),
+    bookingSource: bk.bookingSource || (bk.isManualCalendarBooking ? 'calendar_manual' : 'website'),
+    summary: bk.summary || '',
+    manualDescription: bk.manualDescription || '',
     date: bk.date || '',
     time: bk.time || '',
     startDisplay: bk.startDisplay || '',
@@ -334,7 +342,7 @@ function mapCompletedBookingToOrderItem(bk) {
     passengers: bk.passengers || '-',
     luggages: bk.luggages || '-',
     remarks: bk.remarks || '',
-    customerName: bk.customerName || '客人',
+    customerName: bk.customerName || (bk.isManualCalendarBooking ? '' : '客人'),
     customerPhone: bk.customerPhone || '',
     claimedBy: bk.claimedBy || null,
     claimedAt: bk.claimedAt || null,
@@ -346,6 +354,13 @@ function mapCompletedBookingToOrderItem(bk) {
     reassignedAt: null,
     reassignmentNote: null,
     reassignmentLogs: [],
+    claimedByAdmin: Boolean(bk.claimedByAdmin),
+    followedByName: bk.followedByName || '',
+    followedAt: bk.followedAt || '',
+    shipped: Boolean(bk.shipped),
+    shippedAt: bk.shippedAt || null,
+    shippedAtIso: bk.shippedAtIso || null,
+    shippedBy: bk.shippedByName || null,
     completedAt: bk.contactedAt || (doneAtIso ? formatTimeHK(doneAtIso) : '已完成'),
     completedAtIso: doneAtIso,
     completedBy: bk.contactedByName || bk.claimedBy?.name || '已聯絡／完成',
@@ -1275,7 +1290,7 @@ exports.handler = async function (event) {
         car_type: String(bk.carType || '的士').trim(),
         fare_mode: String(bk.fareMode || '正價').trim(),
         discount_mode: String(bk.fareMode || '正價').trim(),
-        customer_message: String(bk.customerMessage || '').trim(),
+        customer_message: String(bk.isManualCalendarBooking ? (bk.manualDescription || bk.customerMessage || '') : (bk.customerMessage || '')).trim(),
         estimated_fare: Number(bk.estimatedFare) || 0,
         tunnel_note: String(bk.tunnelNote || '無').trim(),
         passengers: String(bk.passengers || '1 人').trim(),
@@ -1335,7 +1350,7 @@ exports.handler = async function (event) {
       );
       activeSyncRows = Array.isArray(fetched) ? fetched : [];
     } catch (err) {
-      // 表尚未建立或短暫查詢錯誤時直接略過，不影響正常功能
+      console.warn('[BOOKING_SYNC READ ERR]', err?.message || err);
       return [];
     }
 
@@ -1345,7 +1360,7 @@ exports.handler = async function (event) {
       method: 'DELETE'
     }).catch(() => {});
 
-    // 將日曆入面現有未入備份表嘅預約單自動補寫入去（ignore-duplicates，絕唔覆蓋已取消／已完成）
+    // 將日曆入面現有未入備份表嘅預約單 await 寫入去（避免 Serverless 結束時被中斷）
     const activeSyncIdSet = new Set(activeSyncRows.map((r) => String(r.calendar_event_id || '').trim()).filter(Boolean));
     const toBackfill = list
       .filter((bk) => bk && bk.id && bk.bookingId && !isBookingCompletedOrContacted(bk) && !isBookingCancelled(bk) && !activeSyncIdSet.has(String(bk.id)))
@@ -1366,9 +1381,9 @@ exports.handler = async function (event) {
         passengers: String(bk.passengers || '1 人').trim(),
         luggages: String(bk.luggages || '0 件').trim(),
         remarks: String(bk.remarks || '').trim(),
-        customer_name: String(bk.customerName || '客人').trim(),
+        customer_name: String(bk.customerName || (bk.isManualCalendarBooking ? '' : '客人')).trim(),
         customer_phone: String(bk.customerPhone || bk.phone || '').trim(),
-        customer_message: String(bk.customerMessage || '').trim(),
+        customer_message: String(bk.isManualCalendarBooking ? (bk.manualDescription || '') : (bk.customerMessage || '')).trim(),
         is_staff_order: Boolean(bk.isStaffOrder),
         staff_name: bk.isStaffOrder ? String(bk.staffName || '管理員').trim() : null,
         discord_message_id: bk.discordMessageId || null,
@@ -1377,11 +1392,15 @@ exports.handler = async function (event) {
       }));
 
     if (toBackfill.length > 0) {
-      sbRequest('booking_calendar_sync?on_conflict=calendar_event_id', {
-        method: 'POST',
-        headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
-        body: JSON.stringify(toBackfill)
-      }).catch(() => {});
+      try {
+        await sbRequest('booking_calendar_sync?on_conflict=calendar_event_id', {
+          method: 'POST',
+          headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
+          body: JSON.stringify(toBackfill)
+        });
+      } catch (bfErr) {
+        console.warn('[BOOKING_SYNC BACKFILL ERR]', bfErr?.message || bfErr);
+      }
     }
 
     if (activeSyncRows.length === 0) return [];
@@ -1401,13 +1420,38 @@ exports.handler = async function (event) {
           await markBookingSyncStatus({ eventId: evId, status: 'completed' });
         } else if (isBookingCancelled(existingBk)) {
           await markBookingSyncStatus({ eventId: evId, status: 'cancelled' });
+        } else {
+          // 若日曆後來回寫咗新嘅 discordMessageId / telegramMessageId 或改咗單內容，即時同步到備份表
+          const nextDc = String(existingBk.discordMessageId || '').trim();
+          const nextTg = String(existingBk.telegramMessageId || '').trim();
+          const curDc = String(syncRow.discord_message_id || '').trim();
+          const curTg = String(syncRow.telegram_message_id || '').trim();
+          const nextPickup = String(existingBk.pickup || existingBk.summary || '').trim();
+          const nextDropoff = String(existingBk.dropoff || (existingBk.isManualCalendarBooking ? '日曆手動單' : '')).trim();
+          const needSyncPatch =
+            (nextDc && nextDc !== curDc) ||
+            (nextTg && nextTg !== curTg) ||
+            (nextPickup && nextPickup !== String(syncRow.pickup || '').trim()) ||
+            (String(existingBk.date || '').trim() !== String(syncRow.date || '').trim()) ||
+            (String(existingBk.time || '').trim() !== String(syncRow.time || '').trim());
+          if (needSyncPatch) {
+            await sbRequest(`booking_calendar_sync?calendar_event_id=eq.${encodeURIComponent(evId)}`, {
+              method: 'PATCH',
+              body: JSON.stringify({
+                date: String(existingBk.date || '').trim(),
+                time: String(existingBk.time || '').trim(),
+                start_iso: existingBk.startIso || syncRow.start_iso || null,
+                pickup: nextPickup || syncRow.pickup || '',
+                dropoff: nextDropoff || syncRow.dropoff || '',
+                remarks: String(existingBk.remarks || '').trim(),
+                estimated_fare: Number(existingBk.estimatedFare) || 0,
+                discord_message_id: nextDc || curDc || null,
+                telegram_message_id: nextTg || curTg || null,
+                updated_at: nowIso
+              })
+            }).catch(() => {});
+          }
         }
-        continue;
-      }
-
-      // 剛建立 15 秒內嘅預約單暫時跳過，避免 Google Calendar 寫入延遲誤判
-      const createdMs = syncRow.created_at ? Date.parse(syncRow.created_at) : 0;
-      if (Number.isFinite(createdMs) && createdMs > 0 && nowMs - createdMs < 15000) {
         continue;
       }
 
@@ -1417,6 +1461,8 @@ exports.handler = async function (event) {
       if (Number.isFinite(syncStartMs) && syncStartMs > windowEndMs) {
         continue;
       }
+
+      const createdMs = syncRow.created_at ? Date.parse(syncRow.created_at) : 0;
 
       // 用 events.get 直接向 Google Calendar 二次確認係咪真係被刪除（404 / 410 / status=cancelled）
       let confirmedDeleted = false;
@@ -1440,8 +1486,13 @@ exports.handler = async function (event) {
       } catch (getErr) {
         const code = Number(getErr?.code || getErr?.status || getErr?.response?.status || 0);
         if (code === 404 || code === 410) {
+          // 若 404 發生於剛建立 5 秒內，先跳過以防 Google Calendar 寫入延遲
+          if (Number.isFinite(createdMs) && createdMs > 0 && nowMs - createdMs < 5000) {
+            continue;
+          }
           confirmedDeleted = true;
         } else {
+          console.warn('[BOOKING_SYNC GET EVENT ERR]', { evId, bkId, code, msg: getErr?.message });
           continue;
         }
       }
@@ -1464,8 +1515,12 @@ exports.handler = async function (event) {
 
       if (!Array.isArray(claimed) || claimed.length === 0) continue;
 
+      const isManualRow = String(syncRow.dropoff || '').trim() === '日曆手動單';
       const bkObj = {
         bookingId: bkId,
+        isManualCalendarBooking: isManualRow,
+        summary: isManualRow ? (syncRow.pickup || '') : '',
+        manualDescription: isManualRow ? (syncRow.customer_message || '') : '',
         date: syncRow.date || '',
         time: syncRow.time || '',
         pickup: syncRow.pickup || '',
@@ -1479,7 +1534,7 @@ exports.handler = async function (event) {
         passengers: syncRow.passengers || '1 人',
         luggages: syncRow.luggages || '0 件',
         remarks: syncRow.remarks || '',
-        customerName: syncRow.customer_name || '客人',
+        customerName: syncRow.customer_name || (isManualRow ? '' : '客人'),
         customerPhone: syncRow.customer_phone || '',
         isStaffOrder: Boolean(syncRow.is_staff_order),
         staffName: syncRow.staff_name || ''
@@ -2024,7 +2079,14 @@ exports.handler = async function (event) {
       titleText = `🔄 放出即時單 #${bookingId}`;
     }
 
-    const targetTab = isBooking ? 'bookings' : 'open';
+    const bkStatusLower = String(order.dispatchStatus || order.status || '').trim().toLowerCase();
+    const isBookingInProg = isBooking && (
+      bkStatusLower === 'assigned' ||
+      bkStatusLower === 'claimed' ||
+      bkStatusLower === 'shipped' ||
+      Boolean(order.assignedDriverName || order.followedByName || order.shipped)
+    );
+    const targetTab = isBooking ? (isBookingInProg ? 'claimed' : 'bookings') : 'open';
     const payload = JSON.stringify({
       title: titleText,
       body: bodyText,
@@ -2411,9 +2473,29 @@ exports.handler = async function (event) {
             ? '狀態：已成功配對的士'
             : '狀態：正在配對的士';
 
+    const isArchivedManualBooking = String(row.dropoff || '').trim() === '日曆手動單';
+    const schedFromRemarks = String(row.remarks || '').match(/^\[預約單\s+([^\]]+)\]/);
+    const archivedSchedDisplay = schedFromRemarks && schedFromRemarks[1] ? schedFromRemarks[1].trim() : '';
+
     return {
       id: row.id,
       bookingId: row.booking_id,
+      ...(isArchivedManualBooking
+        ? {
+            isBookingOrder: true,
+            orderType: 'booking',
+            isManualCalendarBooking: true,
+            summary: row.pickup || '',
+            manualDescription: customerMessage || '',
+            startDisplay: archivedSchedDisplay
+          }
+        : (schedFromRemarks
+            ? {
+                isBookingOrder: true,
+                orderType: 'booking',
+                startDisplay: archivedSchedDisplay
+              }
+            : {})),
       status: row.status,
       statusBucket,
       matchStatus: isMatchedOrder ? 'matched' : 'unmatched',
