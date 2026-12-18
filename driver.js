@@ -67,6 +67,7 @@ let activeManageEventId = '';
 let pollTimer = null;
 let isRefreshingOrders = false;
 let isVerifyingDriverAdminPin = false;
+let isChangingOwnPin = false;
 let isLoggingIn = false;
 let swRegistration = null;
 let lastSwError = '';
@@ -2278,10 +2279,448 @@ async function selectDriverToAssign(targetDriverLoginCode) {
 
 /* ===== 設定與音效 ===== */
 function toggleSettingsDrawer() {
+  ensureChangePinUI();
+  syncChangePinSettingsVisibility();
   const drawer = document.getElementById('settings-drawer');
   if (!drawer) return;
   drawer.classList.toggle('hidden');
 }
+
+/* ===== 司機／帳號自助修改 4 位數字登入密碼 ===== */
+function ensureChangePinStyles() {
+  if (document.getElementById('change-pin-inline-styles')) return;
+  const style = document.createElement('style');
+  style.id = 'change-pin-inline-styles';
+  style.textContent = `
+    #change-pin-settings-section {
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid rgba(148, 163, 184, 0.25);
+    }
+    #change-pin-settings-section .change-pin-open-btn {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      font-weight: 800;
+      font-size: 0.95rem;
+      cursor: pointer;
+    }
+    #change-pin-modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      background: rgba(0, 0, 0, 0.65);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      backdrop-filter: blur(2px);
+    }
+    #change-pin-modal-backdrop.hidden {
+      display: none !important;
+    }
+    .change-pin-modal-card {
+      width: 100%;
+      max-width: 380px;
+      background: #18181B;
+      color: #FFFFFF;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 16px;
+      padding: 18px;
+      box-shadow: 0 20px 45px rgba(0, 0, 0, 0.45);
+    }
+    html.light-theme .change-pin-modal-card,
+    html[data-theme="light"] .change-pin-modal-card {
+      background: #FFFFFF;
+      color: #111827;
+      border: 1px solid #E5E7EB;
+    }
+    .change-pin-modal-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+    }
+    .change-pin-modal-title {
+      font-size: 1.08rem;
+      font-weight: 900;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .change-pin-close-btn {
+      background: transparent;
+      border: none;
+      color: inherit;
+      font-size: 1.35rem;
+      line-height: 1;
+      padding: 4px 8px;
+      cursor: pointer;
+      opacity: 0.75;
+    }
+    .change-pin-account-hint {
+      font-size: 0.86rem;
+      opacity: 0.78;
+      margin-bottom: 14px;
+    }
+    .change-pin-field {
+      margin-bottom: 12px;
+    }
+    .change-pin-field label {
+      display: block;
+      font-size: 0.88rem;
+      font-weight: 700;
+      margin-bottom: 5px;
+    }
+    .change-pin-input-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+    .change-pin-field input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 11px 42px;
+      border-radius: 10px;
+      border: 1px solid rgba(148, 163, 184, 0.45);
+      background: #0F0F12;
+      color: #FFFFFF;
+      font-size: 1.15rem;
+      letter-spacing: 0.35em;
+      text-align: center;
+      outline: none;
+    }
+    .change-pin-eye-btn {
+      position: absolute;
+      right: 6px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 34px;
+      height: 34px;
+      border: none;
+      background: transparent;
+      color: #9CA3AF;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      border-radius: 8px;
+      padding: 0;
+      font-size: 1rem;
+    }
+    .change-pin-eye-btn:active {
+      opacity: 0.7;
+    }
+    html.light-theme .change-pin-eye-btn,
+    html[data-theme="light"] .change-pin-eye-btn {
+      color: #4B5563;
+    }
+    html.light-theme .change-pin-field input,
+    html[data-theme="light"] .change-pin-field input {
+      background: #F9FAFB;
+      color: #111827;
+      border-color: #D1D5DB;
+    }
+    .change-pin-field input:focus {
+      border-color: #FACC15;
+      box-shadow: 0 0 0 2px rgba(250, 204, 21, 0.25);
+    }
+    #change-pin-error {
+      min-height: 1.25em;
+      font-size: 0.86rem;
+      font-weight: 700;
+      color: var(--red, #EF4444);
+      margin-bottom: 12px;
+      text-align: center;
+    }
+    .change-pin-actions {
+      display: flex;
+      gap: 10px;
+    }
+    .change-pin-actions button {
+      flex: 1;
+      padding: 11px 12px;
+      border-radius: 10px;
+      font-weight: 800;
+      font-size: 0.95rem;
+      cursor: pointer;
+    }
+    .change-pin-submit-btn {
+      background: #FACC15;
+      color: #111827;
+      border: none;
+    }
+    .change-pin-submit-btn:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+  `;
+  document.head.appendChild(style);
+}
+
+function ensureChangePinUI() {
+  ensureChangePinStyles();
+
+  const drawer = document.getElementById('settings-drawer');
+  if (drawer && !document.getElementById('change-pin-settings-section')) {
+    const sec = document.createElement('div');
+    sec.id = 'change-pin-settings-section';
+    sec.className = 'hidden';
+    sec.innerHTML = `
+      <button type="button" id="open-change-pin-btn" class="btn-secondary change-pin-open-btn" onclick="openChangePinModal()">
+        <i class="fa-solid fa-key"></i> 修改登入密碼
+      </button>
+    `;
+    drawer.appendChild(sec);
+  }
+
+  if (!document.getElementById('change-pin-modal-backdrop') && document.body) {
+    const backdrop = document.createElement('div');
+    backdrop.id = 'change-pin-modal-backdrop';
+    backdrop.className = 'hidden';
+    backdrop.setAttribute('onclick', 'handleChangePinBackdropClick(event)');
+    backdrop.innerHTML = `
+      <div class="change-pin-modal-card" onclick="event.stopPropagation()">
+        <div class="change-pin-modal-header">
+          <div class="change-pin-modal-title">
+            <i class="fa-solid fa-key" style="color:#FACC15;"></i> 修改登入密碼
+          </div>
+          <button type="button" class="change-pin-close-btn" onclick="closeChangePinModal()" aria-label="關閉">&times;</button>
+        </div>
+        <div id="change-pin-account-hint" class="change-pin-account-hint"></div>
+        <div class="change-pin-field">
+          <label for="change-pin-current">目前密碼（4 位數字）</label>
+          <div class="change-pin-input-wrap">
+            <input id="change-pin-current" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" placeholder="••••" oninput="sanitizeFourDigitInput(this)" onkeydown="if(event.key==='Enter'){document.getElementById('change-pin-new')?.focus();}" />
+            <button type="button" class="change-pin-eye-btn" tabindex="-1" aria-label="顯示密碼" onclick="toggleChangePinVisibility('change-pin-current', this)">
+              <i class="fa-solid fa-eye"></i>
+            </button>
+          </div>
+        </div>
+        <div class="change-pin-field">
+          <label for="change-pin-new">新密碼（4 位數字）</label>
+          <div class="change-pin-input-wrap">
+            <input id="change-pin-new" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" placeholder="••••" oninput="sanitizeFourDigitInput(this)" onkeydown="if(event.key==='Enter'){document.getElementById('change-pin-confirm')?.focus();}" />
+            <button type="button" class="change-pin-eye-btn" tabindex="-1" aria-label="顯示密碼" onclick="toggleChangePinVisibility('change-pin-new', this)">
+              <i class="fa-solid fa-eye"></i>
+            </button>
+          </div>
+        </div>
+        <div class="change-pin-field">
+          <label for="change-pin-confirm">確認新密碼（再輸入一次）</label>
+          <div class="change-pin-input-wrap">
+            <input id="change-pin-confirm" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" placeholder="••••" oninput="sanitizeFourDigitInput(this)" onkeydown="if(event.key==='Enter'){submitChangeOwnPin();}" />
+            <button type="button" class="change-pin-eye-btn" tabindex="-1" aria-label="顯示密碼" onclick="toggleChangePinVisibility('change-pin-confirm', this)">
+              <i class="fa-solid fa-eye"></i>
+            </button>
+          </div>
+        </div>
+        <div id="change-pin-error"></div>
+        <div class="change-pin-actions">
+          <button type="button" class="btn-secondary" onclick="closeChangePinModal()">取消</button>
+          <button type="button" id="change-pin-submit-btn" class="change-pin-submit-btn" onclick="submitChangeOwnPin()">確認修改</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(backdrop);
+  }
+}
+
+function syncChangePinSettingsVisibility() {
+  ensureChangePinUI();
+  const sec = document.getElementById('change-pin-settings-section');
+  if (!sec) return;
+  const isLoggedIn = Boolean(currentUser && currentUser.id);
+  sec.classList.toggle('hidden', !isLoggedIn);
+}
+
+function toggleChangePinVisibility(inputId, btnEl) {
+  const input = document.getElementById(inputId);
+  if (!input) return;
+  const willShow = input.type === 'password';
+  input.type = willShow ? 'text' : 'password';
+  if (btnEl) {
+    btnEl.setAttribute('aria-label', willShow ? '隱藏密碼' : '顯示密碼');
+    const icon = btnEl.querySelector('i');
+    if (icon) {
+      icon.className = willShow ? 'fa-solid fa-eye-slash' : 'fa-solid fa-eye';
+    }
+  }
+}
+
+function resetChangePinVisibility() {
+  ['change-pin-current', 'change-pin-new', 'change-pin-confirm'].forEach(id => {
+    const input = document.getElementById(id);
+    if (input) input.type = 'password';
+  });
+  document.querySelectorAll('#change-pin-modal-backdrop .change-pin-eye-btn').forEach(btn => {
+    btn.setAttribute('aria-label', '顯示密碼');
+    const icon = btn.querySelector('i');
+    if (icon) icon.className = 'fa-solid fa-eye';
+  });
+}
+
+function openChangePinModal() {
+  if (!currentUser || !currentUser.id) return;
+  ensureChangePinUI();
+  resetChangePinVisibility();
+
+  const drawer = document.getElementById('settings-drawer');
+  if (drawer) drawer.classList.add('hidden');
+
+  const backdrop = document.getElementById('change-pin-modal-backdrop');
+  const hintEl = document.getElementById('change-pin-account-hint');
+  const curInput = document.getElementById('change-pin-current');
+  const newInput = document.getElementById('change-pin-new');
+  const cfmInput = document.getElementById('change-pin-confirm');
+  const errEl = document.getElementById('change-pin-error');
+
+  if (hintEl) {
+    const codeText = currentUser.loginCode ? `（${currentUser.loginCode}）` : '';
+    hintEl.textContent = `帳號：${currentUser.name || '-'}${codeText}`;
+  }
+  if (curInput) curInput.value = '';
+  if (newInput) newInput.value = '';
+  if (cfmInput) cfmInput.value = '';
+  if (errEl) errEl.textContent = '';
+
+  if (backdrop) backdrop.classList.remove('hidden');
+  setTimeout(() => {
+    if (curInput) curInput.focus();
+  }, 60);
+}
+
+function closeChangePinModal() {
+  const backdrop = document.getElementById('change-pin-modal-backdrop');
+  const curInput = document.getElementById('change-pin-current');
+  const newInput = document.getElementById('change-pin-new');
+  const cfmInput = document.getElementById('change-pin-confirm');
+  const errEl = document.getElementById('change-pin-error');
+  resetChangePinVisibility();
+  if (curInput) curInput.value = '';
+  if (newInput) newInput.value = '';
+  if (cfmInput) cfmInput.value = '';
+  if (errEl) errEl.textContent = '';
+  if (backdrop) backdrop.classList.add('hidden');
+}
+
+function handleChangePinBackdropClick(event) {
+  if (event.target && event.target.id === 'change-pin-modal-backdrop') {
+    closeChangePinModal();
+  }
+}
+
+async function submitChangeOwnPin() {
+  if (isChangingOwnPin || !currentUser || !currentUser.id) return;
+  const curInput = document.getElementById('change-pin-current');
+  const newInput = document.getElementById('change-pin-new');
+  const cfmInput = document.getElementById('change-pin-confirm');
+  const errEl = document.getElementById('change-pin-error');
+  const submitBtn = document.getElementById('change-pin-submit-btn');
+
+  const currentPin = String(curInput?.value || '').replace(/\D/g, '').slice(0, 4);
+  const newPin = String(newInput?.value || '').replace(/\D/g, '').slice(0, 4);
+  const confirmPin = String(cfmInput?.value || '').replace(/\D/g, '').slice(0, 4);
+
+  const setErr = (msg, focusEl) => {
+    if (errEl) errEl.textContent = msg;
+    if (focusEl) {
+      focusEl.focus();
+      if (typeof focusEl.select === 'function') focusEl.select();
+    }
+  };
+
+  if (!/^\d{4}$/.test(currentPin)) {
+    setErr('請輸入目前嘅 4 位數字密碼', curInput);
+    return;
+  }
+  if (!/^\d{4}$/.test(newPin)) {
+    setErr('請輸入 4 位數字新密碼（0-9）', newInput);
+    return;
+  }
+  if (newPin !== confirmPin) {
+    setErr('兩次輸入嘅新密碼不一致，請重新確認', cfmInput);
+    return;
+  }
+  if (newPin === currentPin) {
+    setErr('新密碼不可與目前密碼相同', newInput);
+    return;
+  }
+
+  isChangingOwnPin = true;
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.textContent = '儲存中...';
+  }
+  if (errEl) errEl.textContent = '';
+
+  try {
+    const res = await fetch(DISPATCH_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'change_pin',
+        userId: currentUser.id,
+        currentPin,
+        newPin
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) {
+      setErr(data.error || '修改密碼失敗，請重試', curInput);
+      return;
+    }
+
+    const prevLoginHint = String(currentUser.loginCode || currentUser.phone || '').trim();
+
+    // 同步更新本地快取內自己嘅密碼紀錄
+    try {
+      const updatedDrivers = (Array.isArray(availableDrivers) ? availableDrivers : []).map(d => {
+        if (String(d.id || '') === String(currentUser.id || '')) {
+          return Object.assign({}, d, { pin: newPin });
+        }
+        return d;
+      });
+      availableDrivers = updatedDrivers;
+      saveLocalDriversToStorage(updatedDrivers);
+    } catch (e) {}
+
+    closeChangePinModal();
+    logout();
+
+    const loginPhoneInput = document.getElementById('login-phone');
+    const loginPwInput = document.getElementById('login-password');
+    if (loginPhoneInput && prevLoginHint) {
+      loginPhoneInput.value = prevLoginHint;
+    }
+    if (loginPwInput) {
+      loginPwInput.value = '';
+    }
+
+    alert('密碼已成功修改！為確保安全已自動登出，請使用新嘅 4 位數字密碼重新登入。');
+    setTimeout(() => {
+      if (loginPwInput) loginPwInput.focus();
+    }, 60);
+  } catch (e) {
+    setErr('連線失敗，未能修改密碼，請稍後再試', null);
+  } finally {
+    isChangingOwnPin = false;
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.textContent = '確認修改';
+    }
+  }
+}
+
+window.openChangePinModal = openChangePinModal;
+window.closeChangePinModal = closeChangePinModal;
+window.handleChangePinBackdropClick = handleChangePinBackdropClick;
+window.submitChangeOwnPin = submitChangeOwnPin;
+window.toggleChangePinVisibility = toggleChangePinVisibility;
 
 function updateFontScaleButtons(scale) {
   document.querySelectorAll('.font-size-btn').forEach(btn => {
@@ -2822,6 +3261,8 @@ function logout() {
   closeDispatchModal();
   closeManageModal();
   closeDriverAdminPinModal();
+  closeChangePinModal();
+  syncChangePinSettingsVisibility();
   setLoginError('');
   const pwInput = document.getElementById('login-password');
   if (pwInput) pwInput.value = '';
@@ -2889,6 +3330,7 @@ function enterDashboard() {
     bookingsTabBtn.classList.remove('hidden');
   }
   syncDriverAdminButtonVisibility();
+  syncChangePinSettingsVisibility();
 
   renderCurrentUserGreeting();
 
@@ -4969,6 +5411,11 @@ async function cancelOrder(bookingId) {
 
 document.addEventListener('keydown', function(event) {
   if (event.key === 'Escape') {
+    const changePinBackdrop = document.getElementById('change-pin-modal-backdrop');
+    if (changePinBackdrop && !changePinBackdrop.classList.contains('hidden')) {
+      closeChangePinModal();
+      return;
+    }
     const pinBackdrop = document.getElementById('driver-admin-pin-backdrop');
     if (pinBackdrop && !pinBackdrop.classList.contains('hidden')) {
       closeDriverAdminPinModal();
@@ -5005,6 +5452,7 @@ window.addEventListener('storage', function(event) {
 
 document.addEventListener('DOMContentLoaded', function() {
   syncDriverAdminButtonVisibility();
+  syncChangePinSettingsVisibility();
 });
 
 registerAppServiceWorker();
