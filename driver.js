@@ -4239,8 +4239,47 @@ function buildOrderCardHtml(order, isAdmin) {
 
   const customerSection = buildCustomerInfoBoxHtml(order, canViewCustomerInfo);
 
+  function isOrderOnlyAdminSelfFollow(ord) {
+    if (!ord) return false;
+    if (ord.claimedByAdmin === true || ord.claimedByAdmin === 'true') return true;
+    const claimedId = String(ord.claimedBy?.id || '').trim();
+    const claimedName = String(ord.claimedBy?.name || '').trim();
+    if (!claimedId && !claimedName) return false;
+    const logs = Array.isArray(ord.reassignmentLogs)
+      ? ord.reassignmentLogs
+      : (Array.isArray(ord.reassignment_logs) ? ord.reassignment_logs : []);
+    for (let i = logs.length - 1; i >= 0; i -= 1) {
+      const item = logs[i];
+      if (!item) continue;
+      const txt = typeof item === 'string' ? item.trim() : String(item.text || item.note || '').trim();
+      const k = typeof item === 'object' ? String(item.kind || '').trim().toLowerCase() : '';
+      if (k === 'assign' || k === 'reassign' || /^(?:已指派|已改派)/.test(txt)) {
+        return false;
+      }
+      if (k === 'follow' || /^已接手跟進/.test(txt) || /（配對中）/.test(txt)) {
+        return true;
+      }
+      if (k === 'claim' || /^已接單/.test(txt)) {
+        if (/（司機接單）/.test(txt)) return false;
+        const isAdminProf = availableDrivers.some(d =>
+          String(d.role || '').toLowerCase() === 'admin' &&
+          ((claimedId && String(d.id || '') === claimedId) || (claimedName && String(d.name || '') === claimedName))
+        );
+        return isAdminProf;
+      }
+    }
+    if (ord.isBookingOrder || ord.orderType === 'booking') {
+      const isAdminProf = availableDrivers.some(d =>
+        String(d.role || '').toLowerCase() === 'admin' &&
+        ((claimedId && String(d.id || '') === claimedId) || (claimedName && String(d.name || '') === claimedName))
+      );
+      if (isAdminProf) return true;
+    }
+    return false;
+  }
+
   let driverTrackSection = '';
-  if (order.status !== 'open' && order.claimedBy) {
+  if (order.status !== 'open' && order.claimedBy && !isOrderOnlyAdminSelfFollow(order)) {
     driverTrackSection = buildDriverTrackSectionHtml(
       order,
       'instant',
