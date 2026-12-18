@@ -1655,17 +1655,18 @@ function getOrderAuditEntries(order) {
   serverLogs.forEach(item => {
     if (!item) return;
     if (typeof item === 'string') {
-      const m = item.match(/^(已指派|已改派|已接單|已放出|已出貨|已完成|已取消)\s*[·：:]\s*(.+)$/);
+      const m = item.match(/^(已指派|已改派|已接單|已接手跟進|已放出|已出貨|已完成|已取消)\s*[·：:]\s*(.+)$/);
       const label = m ? m[1] : '處理紀錄';
       const actorPart = m ? m[2].trim() : item.trim();
       pushLogEntry(label, actorPart, order.completedAt || order.completed_at || order.reassignedAt || order.reassigned_at || order.claimedAt || order.claimed_at || '');
     } else if (typeof item === 'object') {
       const rawText = String(item.text || item.note || '').trim();
-      const m = rawText.match(/^(已指派|已改派|已接單|已放出|已出貨|已完成|已取消)\s*[·：:]\s*(.+)$/);
+      const m = rawText.match(/^(已指派|已改派|已接單|已接手跟進|已放出|已出貨|已完成|已取消)\s*[·：:]\s*(.+)$/);
       const kind = String(item.kind || '').trim().toLowerCase();
       const label = m
         ? m[1]
-        : (kind === 'assign' ? '已指派' :
+        : (kind === 'follow' ? '已接手跟進' :
+           kind === 'assign' ? '已指派' :
            kind === 'claim' ? '已接單' :
            kind === 'release' ? '已放出' :
            kind === 'shipped' ? '已出貨' :
@@ -1691,7 +1692,7 @@ function getOrderAuditEntries(order) {
     }
   });
 
-  if (!entries.some(e => e.label === '已指派' || e.label === '已改派' || e.label === '已接單')) {
+  if (!entries.some(e => e.label === '已指派' || e.label === '已改派' || e.label === '已接單' || e.label === '已接手跟進')) {
     const reassignedTime = formatAnyTimestamp(order.reassignedAt || order.reassigned_at || '');
     const reassignedActor = order.reassignedBy || order.reassigned_by || '';
     const reassignedTarget = order.reassignedTo || order.reassigned_to || '';
@@ -3346,6 +3347,7 @@ function formatEstimatedFareDisplay(rawFare) {
 function extractRemarks(order) {
   const raw = order.remarks ?? order.remark ?? order.note ?? '';
   const text = String(raw || '')
+    .replace(/^\[預約單[^\]]*\]\s*/i, '')
     .replace(/\s*\n?\[(?:已改派|改派|已指派)[：:][^\]]*\]/g, '')
     .trim();
   if (!text) return '';
@@ -3478,6 +3480,13 @@ function extractExtraCustomerFields(order) {
     items.push({ label: cleanLabel, value: cleanVal });
   }
 
+  const isBookingCard = Boolean(
+    order.isBookingOrder ||
+    order.orderType === 'booking' ||
+    order.isManualCalendarBooking ||
+    /^\[預約單\b/.test(String(order.remarks || '').trim())
+  );
+
   const rawMessage = getOrderRawMessage(order);
   if (rawMessage) {
     const lines = rawMessage.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
@@ -3491,6 +3500,10 @@ function extractExtraCustomerFields(order) {
         const rawKey = kvMatch[1].trim();
         const rawVal = kvMatch[2].trim();
         const plainKey = rawKey.replace(/^[\u2600-\u27BF\u1F300-\u1FAFF\uFE0F\s]+/g, '').trim();
+        const canonicalKey = normalizeCanonicalFieldKey(rawKey);
+        if (isBookingCard && (canonicalKey === 'date' || canonicalKey === 'time')) {
+          continue;
+        }
         if (rawKey && rawVal && !/^(起點|終點|中途站\d*|車款|預約車款|收費模式|預計車費|預計車費總額|備注|備註|聯絡人|電話)$/i.test(plainKey)) {
           addItem(rawKey, rawVal);
         }
@@ -3524,7 +3537,6 @@ function extractExtraCustomerFields(order) {
     paxNum === 1 ||
     /^(?:1(?:\s*(?:人|位|pax))?|一人|一位)$/i.test(String(passengersVal ?? '').trim());
 
-  const isBookingCard = Boolean(order.isBookingOrder || order.orderType === 'booking');
   if (!isBookingCard) {
     addItem('📅 日期', dateVal);
     addItem(flightVal ? '⏰ 降落時間' : '⏰ 時間', timeVal);
@@ -3830,18 +3842,22 @@ function buildBookingCardHtml(bk) {
   let bookingAuditHtml = '';
   let driverTrackSection = '';
 
+  const bkServerAuditEntries = isAdmin ? getOrderAuditEntries(bk) : [];
+
   if (isAdminClaimedBooking) {
     const followActor = String(bk.followedByName || assignedName || '管理員').trim();
     const followTime = formatAnyTimestamp(bk.followedAt || bk.followedAtIso || bk.claimedAt || bk.assignedAtIso || '');
-    const auditRows = [];
-    auditRows.push({ label: '已接手跟進', actor: followActor, time: followTime });
-    if (contactedByName || contactedAt) {
-      auditRows.push({ label: '已聯絡', actor: contactedByName || followActor, time: contactedAt });
+    let auditRows = bkServerAuditEntries.length > 0 ? bkServerAuditEntries : [];
+    if (auditRows.length === 0) {
+      auditRows.push({ label: '已接手跟進', actor: followActor, time: followTime });
+      if (contactedByName || contactedAt) {
+        auditRows.push({ label: '已聯絡', actor: contactedByName || followActor, time: contactedAt });
+      }
+      if (shippedByName || shippedAt) {
+        auditRows.push({ label: '已出貨', actor: shippedByName || followActor, time: shippedAt });
+      }
     }
-    if (shippedByName || shippedAt) {
-      auditRows.push({ label: '已出貨', actor: shippedByName || followActor, time: shippedAt });
-    }
-    if (isAdmin) {
+    if (isAdmin && auditRows.length > 0) {
       bookingAuditHtml = `<div class="status-audit-box">
         ${auditRows.map(e => `
           <div class="status-audit-line">
@@ -3852,13 +3868,23 @@ function buildBookingCardHtml(bk) {
       </div>`;
     }
   } else {
+    if (isAdmin && bkServerAuditEntries.length > 0) {
+      bookingAuditHtml = `<div class="status-audit-box">
+        ${bkServerAuditEntries.map(e => `
+          <div class="status-audit-line">
+            <span><strong>${escapeDriverHtml(e.label)}</strong>${e.actor ? ` · <span class="status-audit-actor">${escapeDriverHtml(e.actor)}</span>` : ''}</span>
+            ${e.time ? `<span class="status-audit-time">${escapeDriverHtml(e.time)}</span>` : ''}
+          </div>
+        `).join('')}
+      </div>`;
+    }
     driverTrackSection = buildDriverTrackSectionHtml(
       bk,
       'booking',
       assignedName,
       assignedPlate,
       assignedPhone,
-      `${contactedLine}${shippedLine}`
+      (isAdmin && bkServerAuditEntries.length > 0) ? '' : `${contactedLine}${shippedLine}`
     );
   }
 
