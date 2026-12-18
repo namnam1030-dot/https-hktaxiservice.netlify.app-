@@ -59,6 +59,25 @@ function getTodayStartHkIso() {
   return `${map.year}-${map.month}-${map.day}T00:00:00+08:00`;
 }
 
+function buildManualCalendarCode(eventId) {
+  const str = String(eventId || '').trim();
+  let hash = 2166136261;
+  for (let i = 0; i < str.length; i += 1) {
+    hash ^= str.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const code = (hash >>> 0).toString(36).toUpperCase().padStart(5, '0').slice(-5);
+  return `C${code}`;
+}
+
+function isCalendarTaxiBookingEvent(ev) {
+  if (!ev || ev.status === 'cancelled') return false;
+  if (!ev.start || !ev.start.dateTime) return false;
+  const summary = String(ev.summary || '').trim();
+  const desc = String(ev.description || '').trim();
+  return Boolean(summary || desc);
+}
+
 function parseBookingStartMs(ev, priv = {}) {
   const startRaw = ev?.start?.dateTime || ev?.start?.date || '';
   if (startRaw) {
@@ -347,7 +366,7 @@ export default async function handler() {
   try {
     const calendar = getCalendarClient();
     const timeMin = new Date(getTodayStartHkIso()).toISOString();
-    const timeMax = new Date(nowMs + 7 * 24 * 60 * 60 * 1000).toISOString();
+    const timeMax = new Date(nowMs + 4 * 24 * 60 * 60 * 1000).toISOString();
 
     const listRes = await calendar.events.list({
       calendarId: process.env.GOOGLE_CALENDAR_ID,
@@ -363,21 +382,20 @@ export default async function handler() {
     // 1. 檢查並同步日曆手動刪除嘅預約單（歸檔至已取消 + 刪除 TG / Discord 訊息）
     const manualDeletedSynced = await syncManuallyDeletedCalendarBookings(calendar, items, nowMs).catch(() => 0);
 
-    // 2. 檢查 30 分鐘內出發嘅預約單，只推播給所有活躍管理員
+    // 2. 檢查「的士預約」日曆內 30 分鐘內出發且尚未「已出貨」嘅預約單：每 5 分鐘繼續提醒管理員直至按下已出貨
+    const REMINDER30_COOLDOWN_MS = 4.5 * 60 * 1000;
     const dueBookings = items.filter((ev) => {
-      if (!ev || ev.status === 'cancelled') return false;
+      if (!isCalendarTaxiBookingEvent(ev)) return false;
       const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
       const desc = String(ev.description || '');
-      const isBookingEvent =
-        priv.orderType === 'booking' ||
-        Boolean(priv.bookingId) ||
-        desc.includes('[網站預約]') ||
-        String(ev.summary || '').startsWith('🚕');
-      if (!isBookingEvent) return false;
-
-      if (priv.reminder30Sent === 'true') return false;
 
       const st = String(priv.dispatchStatus || '').trim().toLowerCase();
+      const isShipped =
+        st === 'shipped' ||
+        Boolean(priv.shippedAt || priv.shippedByName) ||
+        /\[已出貨/.test(desc);
+      if (isShipped) return false;
+
       if (
         st === 'completed' ||
         st === 'contacted' ||
@@ -392,7 +410,13 @@ export default async function handler() {
       const startMs = parseBookingStartMs(ev, priv);
       if (startMs === null) return false;
       const diffMs = startMs - nowMs;
-      return diffMs > 0 && diffMs <= 30 * 60 * 1000;
+      if (!(diffMs > 0 && diffMs <= 30 * 60 * 1000)) return false;
+
+      const lastSentMs = priv.reminder30LastSentAt ? Date.parse(priv.reminder30LastSentAt) : NaN;
+      if (Number.isFinite(lastSentMs) && nowMs - lastSentMs < REMINDER30_COOLDOWN_MS) {
+        return false;
+      }
+      return true;
     });
 
     let totalSent = 0;
@@ -410,12 +434,21 @@ export default async function handler() {
 
       for (const ev of dueBookings) {
         const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
-        const bookingId = String(priv.bookingId || ev.id || '').trim();
-        const pickup = String(priv.pickup || '未填起點').trim();
-        const dropoff = String(priv.dropoff || '未填終點').trim();
+        const bookingId = String(priv.bookingId || buildManualCalendarCode(ev.id) || '').trim();
+        const rawPickup = String(priv.pickup || '').trim();
+        const rawDropoff = String(priv.dropoff || '').trim();
+        const rawSummary = String(ev.summary || '').trim();
+        const routeSummary = (!rawPickup && !rawDropoff && rawSummary)
+          ? rawSummary
+          : `${rawPickup || '未填起點'} → ${rawDropoff || '未填終點'}`;
         const fareVal = priv.estimatedFare || priv.totalFare || '';
         const fareText = fareVal && Number(fareVal) > 0 ? ` · 預計 $${fareVal}` : '';
         const schedTime = formatStartDisplayHK(ev.start?.dateTime || ev.start?.date || '', priv);
+        const startMs = parseBookingStartMs(ev, priv);
+        const minutesLeft = startMs !== null ? Math.max(1, Math.ceil((startMs - nowMs) / 60000)) : 0;
+        const prevCount = Number(priv.reminder30Count || 0) || (priv.reminder30Sent === 'true' ? 1 : 0);
+        const nextCount = prevCount + 1;
+        const nowIso = new Date(nowMs).toISOString();
 
         try {
           await calendar.events.patch({
@@ -425,14 +458,16 @@ export default async function handler() {
               extendedProperties: {
                 private: {
                   ...priv,
-                  reminder30Sent: 'true'
+                  reminder30Sent: 'true',
+                  reminder30LastSentAt: nowIso,
+                  reminder30Count: String(nextCount)
                 }
               }
             },
             sendUpdates: 'none'
           });
         } catch (patchErr) {
-          console.warn('[REMINDER-30M] 標記 reminder30Sent 失敗：', bookingId, patchErr?.message || patchErr);
+          console.warn('[REMINDER-30M] 標記 reminder30LastSentAt 失敗：', bookingId, patchErr?.message || patchErr);
         }
 
         const eligibleUserIds = new Set(
@@ -444,9 +479,13 @@ export default async function handler() {
         const targetSubs = subsList.filter((s) => eligibleUserIds.has(String(s.user_id)));
         if (targetSubs.length === 0) continue;
 
+        const pushTitle = prevCount >= 1
+          ? `⏰ 未出貨催促${minutesLeft > 0 ? `（剩餘 ${minutesLeft} 分鐘）` : ''} #${bookingId}`
+          : `⏰ 預約單30分鐘內出發 #${bookingId}`;
+
         const payload = JSON.stringify({
-          title: `⏰ 預約單30分鐘內出發 #${bookingId}`,
-          body: `${schedTime ? `${schedTime}｜` : ''}${pickup} → ${dropoff}${fareText}`,
+          title: pushTitle,
+          body: `${schedTime ? `${schedTime}｜` : ''}${routeSummary}${fareText}`,
           icon: '/icon192.jpeg',
           badge: '/icon.jpeg',
           tag: `reminder30-${bookingId}`,
