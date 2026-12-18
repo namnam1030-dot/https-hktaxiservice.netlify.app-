@@ -3667,6 +3667,132 @@ exports.handler = async function (event) {
         };
       }
 
+      if (action === 'change_pin' || action === 'change_password') {
+        const userId = String(body.userId || '').trim();
+        const currentPin = normalizeDigits(body.currentPin ?? body.oldPin ?? body.currentPassword ?? '').slice(0, 4);
+        const newPin = normalizeDigits(body.newPin ?? body.newPassword ?? body.pin ?? '').slice(0, 4);
+
+        if (!userId || !isUuid(userId)) {
+          return {
+            statusCode: 400,
+            headers,
+            body: JSON.stringify({ success: false, error: '無效嘅帳號資料，請重新登入後再試' })
+          };
+        }
+
+        if (!/^\d{4}$/.test(currentPin)) {
+          return {
+            statusCode: 400,
+            headers,
+            body: JSON.stringify({ success: false, error: '請輸入目前嘅 4 位數字密碼（0-9）' })
+          };
+        }
+
+        if (!/^\d{4}$/.test(newPin)) {
+          return {
+            statusCode: 400,
+            headers,
+            body: JSON.stringify({ success: false, error: '新密碼必須為 4 位數字（0-9）' })
+          };
+        }
+
+        if (currentPin === newPin) {
+          return {
+            statusCode: 400,
+            headers,
+            body: JSON.stringify({ success: false, error: '新密碼不可與目前密碼相同' })
+          };
+        }
+
+        const rateKey = `change_pin:${clientIp}:${userId.toLowerCase()}`;
+        const lockState = await checkRateLimit(rateKey);
+        if (lockState.locked) {
+          return {
+            statusCode: 429,
+            headers,
+            body: JSON.stringify({
+              success: false,
+              locked: true,
+              retryAfterSec: Math.max(1, Math.ceil(lockState.remainingMs / 1000)),
+              error: `目前密碼輸入錯誤次數過多，已鎖定，請於 ${formatRemainingLockText(lockState.remainingMs)} 後再試`
+            })
+          };
+        }
+
+        const userRows = await sbRequest(`profiles?id=eq.${encodeURIComponent(userId)}&limit=1`);
+        const targetUser = Array.isArray(userRows) ? userRows[0] : null;
+        if (!targetUser) {
+          return {
+            statusCode: 404,
+            headers,
+            body: JSON.stringify({ success: false, error: '搵唔到該帳號資料' })
+          };
+        }
+        if (!targetUser.is_active) {
+          return {
+            statusCode: 403,
+            headers,
+            body: JSON.stringify({ success: false, error: '此帳號已停用' })
+          };
+        }
+        if (targetUser.role === 'driver' && !targetUser.is_approved) {
+          return {
+            statusCode: 403,
+            headers,
+            body: JSON.stringify({ success: false, error: '司機帳號尚未獲批準' })
+          };
+        }
+
+        const storedPin = extractFourDigitPin(targetUser);
+        if (!/^\d{4}$/.test(storedPin)) {
+          return {
+            statusCode: 403,
+            headers,
+            body: JSON.stringify({ success: false, error: '此帳號尚未設定密碼，請聯絡管理員重設' })
+          };
+        }
+
+        if (currentPin !== storedPin) {
+          const failState = await recordRateLimitFailure(rateKey);
+          return {
+            statusCode: failState.locked ? 429 : 401,
+            headers,
+            body: JSON.stringify({
+              success: false,
+              locked: failState.locked,
+              remainingAttempts: failState.remainingAttempts,
+              error: failState.locked
+                ? '連續輸錯 3 次目前密碼，已暫停修改密碼 15 分鐘'
+                : `目前密碼錯誤（還剩 ${failState.remainingAttempts} 次機會）`
+            })
+          };
+        }
+
+        await clearRateLimit(rateKey);
+
+        const updatedRows = await sbRequest(`profiles?id=eq.${encodeURIComponent(targetUser.id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ login_pin: newPin })
+        });
+
+        if (!Array.isArray(updatedRows) || updatedRows.length === 0) {
+          return {
+            statusCode: 500,
+            headers,
+            body: JSON.stringify({ success: false, error: '更新密碼失敗，請稍後再試' })
+          };
+        }
+
+        return {
+          statusCode: 200,
+          headers,
+          body: JSON.stringify({
+            success: true,
+            message: '密碼已成功更新'
+          })
+        };
+      }
+
       if (action === 'set_role') {
         const auth = await authorizeAdminAction(body);
         if (!auth.ok) {
