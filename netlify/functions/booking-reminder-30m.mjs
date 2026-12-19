@@ -597,15 +597,40 @@ export default async function handler() {
       return true;
     }
 
+    const hasFcm = Boolean(process.env.FIREBASE_SERVICE_ACCOUNT);
+    let fcmAuthCtx = null;
+    if (hasFcm) {
+      try {
+        const fcmCreds = parseServiceAccountJson(process.env.FIREBASE_SERVICE_ACCOUNT);
+        if (fcmCreds && fcmCreds.project_id && fcmCreds.private_key) {
+          const fcmAuth = new google.auth.GoogleAuth({
+            credentials: fcmCreds,
+            scopes: ['https://www.googleapis.com/auth/firebase.messaging']
+          });
+          const fcmClient = await fcmAuth.getClient();
+          const tok = await fcmClient.getAccessToken();
+          const accessToken = typeof tok === 'string' ? tok : tok?.token;
+          if (accessToken) {
+            fcmAuthCtx = { projectId: fcmCreds.project_id, accessToken };
+          }
+        }
+      } catch (fcmErr) {
+        console.warn('[REMINDER-30M] FCM Auth 失敗：', fcmErr?.message || fcmErr);
+      }
+    }
+
     let profilesList = [];
     let subsList = [];
-    if (hasVapid) {
-      const [activeProfiles, allSubs] = await Promise.all([
+    let fcmTokensList = [];
+    if (hasVapid || fcmAuthCtx) {
+      const [activeProfiles, allSubs, allFcm] = await Promise.all([
         sbRequest('profiles?select=id,login_code,display_name,role,is_active,is_approved&limit=200').catch(() => []),
-        sbRequest('push_subscriptions?select=id,user_id,endpoint,p256dh,auth&limit=500').catch(() => [])
+        hasVapid ? sbRequest('push_subscriptions?select=id,user_id,endpoint,p256dh,auth&limit=500').catch(() => []) : Promise.resolve([]),
+        fcmAuthCtx ? sbRequest('fcm_tokens?select=id,user_id,token&limit=500').catch(() => []) : Promise.resolve([])
       ]);
       profilesList = Array.isArray(activeProfiles) ? activeProfiles : [];
       subsList = Array.isArray(allSubs) ? allSubs : [];
+      fcmTokensList = Array.isArray(allFcm) ? allFcm : [];
     }
 
     const adminIdSet = new Set(
@@ -674,9 +699,12 @@ export default async function handler() {
 
     let totalSent = 0;
     let totalFailed = 0;
+    let totalFcmSent = 0;
     const expiredEndpoints = new Set();
+    const expiredFcmTokens = new Set();
 
     async function sendPushToSubs(targetSubs, payload) {
+      if (!hasVapid || !Array.isArray(targetSubs) || targetSubs.length === 0) return;
       await Promise.all(
         targetSubs.map(async (row) => {
           try {
@@ -699,7 +727,47 @@ export default async function handler() {
       );
     }
 
-    if (hasVapid && (dueAdminBookings.length > 0 || dueDriverContactBookings.length > 0)) {
+    async function sendFcmToTokens(targetTokens, dataPayload) {
+      if (!fcmAuthCtx || !Array.isArray(targetTokens) || targetTokens.length === 0) return;
+      const endpointUrl = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(fcmAuthCtx.projectId)}/messages:send`;
+      const stringData = {};
+      Object.entries(dataPayload || {}).forEach(([k, v]) => {
+        stringData[String(k)] = v === undefined || v === null ? '' : String(v);
+      });
+      await Promise.all(
+        targetTokens.map(async (row) => {
+          try {
+            const res = await fetch(endpointUrl, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${fcmAuthCtx.accessToken}`,
+                'Content-Type': 'application/json'
+              },
+              body: JSON.stringify({
+                message: {
+                  token: row.token,
+                  android: { priority: 'HIGH', ttl: '1800s' },
+                  data: stringData
+                }
+              })
+            });
+            if (res.ok) {
+              totalFcmSent += 1;
+            } else {
+              totalFailed += 1;
+              const errBody = await res.text().catch(() => '');
+              if (res.status === 404 || /UNREGISTERED|NOT_FOUND|INVALID_ARGUMENT/i.test(errBody)) {
+                expiredFcmTokens.add(row.token);
+              }
+            }
+          } catch {
+            totalFailed += 1;
+          }
+        })
+      );
+    }
+
+    if ((hasVapid || fcmAuthCtx) && (dueAdminBookings.length > 0 || dueDriverContactBookings.length > 0)) {
       const nowIso = new Date(nowMs).toISOString();
 
       for (const ev of dueAdminBookings) {
@@ -740,15 +808,18 @@ export default async function handler() {
         }
 
         const targetSubs = subsList.filter((s) => adminIdSet.has(String(s.user_id)));
-        if (targetSubs.length === 0) continue;
+        const targetFcm = fcmTokensList.filter((t) => adminIdSet.has(String(t.user_id)));
+        if (targetSubs.length === 0 && targetFcm.length === 0) continue;
 
         const pushTitle = prevCount >= 1
           ? `⏰ 未出貨催促${minutesLeft > 0 ? `（剩餘 ${minutesLeft} 分鐘）` : ''} #${bookingId}`
           : `⏰ 預約單30分鐘內出發 #${bookingId}`;
+        const pushBody = `${schedTime ? `${schedTime}｜` : ''}${routeSummary}${fareText}`;
+        const targetTab = (String(priv.dispatchStatus || '').trim().toLowerCase() === 'assigned' || Boolean(priv.assignedDriverName || priv.followedByName)) ? 'claimed' : 'bookings';
 
         const payload = JSON.stringify({
           title: pushTitle,
-          body: `${schedTime ? `${schedTime}｜` : ''}${routeSummary}${fareText}`,
+          body: pushBody,
           icon: '/icon192.jpeg',
           badge: '/icon.jpeg',
           tag: `reminder30-${bookingId}`,
@@ -758,11 +829,22 @@ export default async function handler() {
           vibrate: [200, 100, 200, 100, 300],
           orderType: 'booking',
           bookingId,
-          tab: (String(priv.dispatchStatus || '').trim().toLowerCase() === 'assigned' || Boolean(priv.assignedDriverName || priv.followedByName)) ? 'claimed' : 'bookings',
-          url: (String(priv.dispatchStatus || '').trim().toLowerCase() === 'assigned' || Boolean(priv.assignedDriverName || priv.followedByName)) ? '/driver.html?tab=claimed' : '/driver.html?tab=bookings'
+          tab: targetTab,
+          url: `/driver.html?tab=${targetTab}`
         });
 
-        await sendPushToSubs(targetSubs, payload);
+        await Promise.all([
+          sendPushToSubs(targetSubs, payload),
+          sendFcmToTokens(targetFcm, {
+            category: 'unshipped',
+            title: pushTitle,
+            body: pushBody,
+            ttsText: prevCount >= 1 ? '有未出貨預約單即將出發，請盡快出貨' : '有預約單將於三十分鐘內出發，請盡快跟進',
+            bookingId,
+            tab: targetTab,
+            tag: `reminder30-${bookingId}`
+          })
+        ]);
       }
 
       for (const ev of dueDriverContactBookings) {
@@ -817,12 +899,14 @@ export default async function handler() {
         }
 
         const targetSubs = subsList.filter((s) => String(s.user_id) === targetDriverId);
-        if (targetSubs.length === 0) continue;
+        const targetFcm = fcmTokensList.filter((t) => String(t.user_id) === targetDriverId);
+        if (targetSubs.length === 0 && targetFcm.length === 0) continue;
 
         const pushTitle = `⏰ 請盡快聯絡預約客人${minutesLeft > 0 ? `（剩餘 ${minutesLeft} 分鐘）` : ''} #${bookingId}`;
+        const pushBody = `${schedTime ? `${schedTime}｜` : ''}${routeSummary}${fareText}`;
         const payload = JSON.stringify({
           title: pushTitle,
-          body: `${schedTime ? `${schedTime}｜` : ''}${routeSummary}${fareText}`,
+          body: pushBody,
           icon: '/icon192.jpeg',
           badge: '/icon.jpeg',
           tag: `driver-contact-rem-${bookingId}`,
@@ -836,13 +920,33 @@ export default async function handler() {
           url: '/driver.html?tab=bookings'
         });
 
-        await sendPushToSubs(targetSubs, payload);
+        await Promise.all([
+          sendPushToSubs(targetSubs, payload),
+          sendFcmToTokens(targetFcm, {
+            category: 'driver_contact',
+            title: pushTitle,
+            body: pushBody,
+            ttsText: '有預約單將於三十分鐘內出發，尚未聯絡客人，請盡快聯絡',
+            bookingId,
+            tab: 'bookings',
+            tag: `driver-contact-rem-${bookingId}`
+          })
+        ]);
       }
 
       if (expiredEndpoints.size > 0) {
         await Promise.all(
           [...expiredEndpoints].map((ep) =>
             sbRequest(`push_subscriptions?endpoint=eq.${encodeURIComponent(ep)}`, {
+              method: 'DELETE'
+            }).catch(() => {})
+          )
+        );
+      }
+      if (expiredFcmTokens.size > 0) {
+        await Promise.all(
+          [...expiredFcmTokens].map((tk) =>
+            sbRequest(`fcm_tokens?token=eq.${encodeURIComponent(tk)}`, {
               method: 'DELETE'
             }).catch(() => {})
           )
@@ -856,8 +960,9 @@ export default async function handler() {
       remindedAdminBookings: dueAdminBookings.length,
       remindedDriverContactBookings: dueDriverContactBookings.length,
       totalSent,
+      totalFcmSent,
       totalFailed,
-      expiredCleaned: expiredEndpoints.size
+      expiredCleaned: expiredEndpoints.size + expiredFcmTokens.size
     });
 
     return new Response(
