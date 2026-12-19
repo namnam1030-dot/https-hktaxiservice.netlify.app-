@@ -113,6 +113,8 @@ let unlockedAudioKeys = new Set();
 let audioFilesUnlocked = false;
 let speechVoicesUnlocked = false;
 let activeAlertQueueTimers = [];
+let activeSpeechUtterances = [];
+let pendingBlockedVoiceAlert = null;
 let isSyncingPush = false;
 let initialTabApplied = false;
 
@@ -886,6 +888,14 @@ function isBookingAssignedToExternalDriver(bk) {
   const assignedCode = String(bk.assignedDriverLoginCode || bk.claimedBy?.loginCode || '').trim();
   const assignedName = String(bk.assignedDriverName || bk.claimedBy?.name || '').trim();
   if (!assignedId && !assignedCode && !assignedName) return false;
+  // 若有管理員接手跟進紀錄且最後一筆指派並非改派俾外部司機，仍屬管理員跟進
+  const followedName = String(bk.followedByName || '').trim();
+  if (followedName && followedName === assignedName && bk.claimedByAdmin !== false && bk.claimedByAdmin !== 'false') {
+    return false;
+  }
+  if (/\[已接手跟進/.test(String(bk.description || '')) && bk.claimedByAdmin !== false && bk.claimedByAdmin !== 'false') {
+    return false;
+  }
   if (bk.claimedByAdmin !== false && bk.claimedByAdmin !== 'false') {
     const isAdminProfile = availableDrivers.some(d =>
       String(d.role || '').toLowerCase() === 'admin' &&
@@ -894,6 +904,33 @@ function isBookingAssignedToExternalDriver(bk) {
     if (isAdminProfile) return false;
   }
   return true;
+}
+
+function isBookingDueUnshippedForAdmin(bk, nowMs = Date.now()) {
+  if (!bk || !isCurrentUserAdmin()) return false;
+  const st = String(bk.dispatchStatus || bk.status || '').trim().toLowerCase();
+  const isShipped = st === 'shipped' || bk.shipped === true || Boolean(bk.shippedAt || bk.shipped_at || bk.shippedByName || bk.shipped_by);
+  if (isShipped || st === 'completed' || st === 'cancelled' || st === 'canceled' || bk.isCompleted === true || Boolean(bk.completedAtIso)) {
+    return false;
+  }
+  if (isBookingAssignedToExternalDriver(bk)) return false;
+  const startMs = getBookingScheduledStartMs(bk);
+  if (startMs === null) return false;
+  const diffMs = startMs - nowMs;
+  return diffMs > 0 && diffMs <= 30 * 60 * 1000;
+}
+
+function isBookingDueUncontactedForDriver(bk, nowMs = Date.now()) {
+  if (!bk || !currentUser || isCurrentUserAdmin()) return false;
+  const st = String(bk.dispatchStatus || bk.status || '').trim().toLowerCase();
+  const isFinished = st === 'completed' || st === 'cancelled' || st === 'canceled' || bk.isCompleted === true || Boolean(bk.completedAtIso);
+  if (isFinished || !isBookingAssignedToCurrentUser(bk) || isBookingDriverContacted(bk)) {
+    return false;
+  }
+  const startMs = getBookingScheduledStartMs(bk);
+  if (startMs === null) return false;
+  const diffMs = startMs - nowMs;
+  return diffMs > 0 && diffMs <= 30 * 60 * 1000;
 }
 
 function isBookingDriverContacted(bk) {
@@ -1183,6 +1220,98 @@ function setSingleBadge(elId, count) {
   }
 }
 
+function markReminderAlertsSeenForBucket(bucketKey) {
+  if (!currentUser) return;
+  const nowMs = Date.now();
+  const isAdmin = isCurrentUserAdmin();
+
+  if (isAdmin && (bucketKey === 'bookings' || bucketKey === 'claimed')) {
+    const remMap = readUserScopedStorageJsonMap(BOOKING_REMINDER30_STORAGE_KEY);
+    let dirty = false;
+    (Array.isArray(bookings) ? bookings : []).forEach(bk => {
+      if (!isBookingDueUnshippedForAdmin(bk, nowMs)) return;
+      const inProg = isBookingInProgress(bk);
+      if ((bucketKey === 'claimed' && !inProg) || (bucketKey === 'bookings' && inProg)) return;
+      const key = getBookingIdentityKey(bk);
+      if (!key) return;
+      const prev = remMap[key];
+      const normalized = typeof prev === 'number'
+        ? { lastMs: prev, count: 1, alertAtMs: prev, seenAtMs: 0 }
+        : Object.assign({ lastMs: 0, count: 0, alertAtMs: 0, seenAtMs: 0 }, prev || {});
+      normalized.seenAtMs = nowMs;
+      remMap[key] = normalized;
+      dirty = true;
+    });
+    if (dirty) writeUserScopedStorageJsonMap(BOOKING_REMINDER30_STORAGE_KEY, remMap);
+    if (pendingBlockedVoiceAlert && pendingBlockedVoiceAlert.targetTab === bucketKey) {
+      dismissPendingVoiceAlertBanner();
+    }
+  } else if (!isAdmin && bucketKey === 'bookings') {
+    const remMap = readUserScopedStorageJsonMap(DRIVER_CONTACT_REM_STORAGE_KEY);
+    let dirty = false;
+    (Array.isArray(bookings) ? bookings : []).forEach(bk => {
+      if (!isBookingDueUncontactedForDriver(bk, nowMs)) return;
+      const key = getBookingIdentityKey(bk);
+      if (!key) return;
+      const prev = remMap[key];
+      const normalized = typeof prev === 'number'
+        ? { lastMs: prev, count: 1, alertAtMs: prev, seenAtMs: 0 }
+        : Object.assign({ lastMs: 0, count: 0, alertAtMs: 0, seenAtMs: 0 }, prev || {});
+      normalized.seenAtMs = nowMs;
+      remMap[key] = normalized;
+      dirty = true;
+    });
+    if (dirty) writeUserScopedStorageJsonMap(DRIVER_CONTACT_REM_STORAGE_KEY, remMap);
+    if (pendingBlockedVoiceAlert && pendingBlockedVoiceAlert.targetTab === bucketKey) {
+      dismissPendingVoiceAlertBanner();
+    }
+  }
+}
+
+function getUnreadReminderBucketKeys(bucketKey) {
+  if (!currentUser) return [];
+  const isAdmin = isCurrentUserAdmin();
+  const nowMs = Date.now();
+
+  if (isAdmin && (bucketKey === 'bookings' || bucketKey === 'claimed')) {
+    const remMap = readUserScopedStorageJsonMap(BOOKING_REMINDER30_STORAGE_KEY);
+    const result = [];
+    (Array.isArray(bookings) ? bookings : []).forEach(bk => {
+      if (!isBookingDueUnshippedForAdmin(bk, nowMs)) return;
+      const inProg = isBookingInProgress(bk);
+      if ((bucketKey === 'claimed' && !inProg) || (bucketKey === 'bookings' && inProg)) return;
+      const key = getBookingIdentityKey(bk);
+      if (!key) return;
+      const entry = remMap[key];
+      const alertAtMs = typeof entry === 'number' ? entry : Number(entry?.alertAtMs || entry?.lastMs || 0);
+      const seenAtMs = typeof entry === 'number' ? 0 : Number(entry?.seenAtMs || 0);
+      if (alertAtMs > seenAtMs) {
+        result.push(bucketKey === 'claimed' ? `bk:${key}` : getBookingBucketAlertKey(bk));
+      }
+    });
+    return result.filter(Boolean);
+  }
+
+  if (!isAdmin && bucketKey === 'bookings') {
+    const remMap = readUserScopedStorageJsonMap(DRIVER_CONTACT_REM_STORAGE_KEY);
+    const result = [];
+    (Array.isArray(bookings) ? bookings : []).forEach(bk => {
+      if (!isBookingDueUncontactedForDriver(bk, nowMs)) return;
+      const key = getBookingIdentityKey(bk);
+      if (!key) return;
+      const entry = remMap[key];
+      const alertAtMs = typeof entry === 'number' ? entry : Number(entry?.alertAtMs || entry?.lastMs || 0);
+      const seenAtMs = typeof entry === 'number' ? 0 : Number(entry?.seenAtMs || 0);
+      if (alertAtMs > seenAtMs) {
+        result.push(getBookingBucketAlertKey(bk));
+      }
+    });
+    return result.filter(Boolean);
+  }
+
+  return [];
+}
+
 function markAdminBadgeSeen(bucketKey) {
   if (!currentUser || !bucketKey) return;
   const state = loadCleanBadgeState();
@@ -1192,6 +1321,7 @@ function markAdminBadgeSeen(bucketKey) {
     seenCount: currentKeys.length
   };
   saveCleanBadgeState(state);
+  markReminderAlertsSeenForBucket(bucketKey);
   updateAdminStatusBadges();
 }
 
@@ -1258,6 +1388,7 @@ function updateAdminStatusBadges() {
   function computeNewCountForBucket(bucketKey) {
     const keys = getCurrentBucketKeys(bucketKey);
     const unreadModKeys = getUnreadModifiedBucketKeys(bucketKey);
+    const unreadRemKeys = getUnreadReminderBucketKeys(bucketKey);
     const saved = state[bucketKey];
 
     if (!saved || !Array.isArray(saved.seenKeys)) {
@@ -1266,7 +1397,7 @@ function updateAdminStatusBadges() {
         seenCount: keys.length
       };
       badgeStateDirty = true;
-      return unreadModKeys.length;
+      return new Set([...unreadModKeys.map(String), ...unreadRemKeys.map(String)]).size;
     }
 
     const canPruneDeparted = bucketKey === 'bookings'
@@ -1291,8 +1422,12 @@ function updateAdminStatusBadges() {
 
     const seenSet = new Set(effectiveSeenKeys);
     const newItems = keys.filter(k => !seenSet.has(String(k)));
-    if (unreadModKeys.length === 0) return newItems.length;
-    return new Set([...newItems.map(String), ...unreadModKeys.map(String)]).size;
+    if (unreadModKeys.length === 0 && unreadRemKeys.length === 0) return newItems.length;
+    return new Set([
+      ...newItems.map(String),
+      ...unreadModKeys.map(String),
+      ...unreadRemKeys.map(String)
+    ]).size;
   }
 
   setSingleBadge('badge-open', computeNewCountForBucket('open'));
@@ -3703,6 +3838,9 @@ function unlockOrderAlertAudio() {
     if (!speechVoicesUnlocked && 'speechSynthesis' in window) {
       try {
         window.speechSynthesis.getVoices();
+        if (window.speechSynthesis.paused) {
+          window.speechSynthesis.resume();
+        }
         if (!window.speechSynthesis.speaking) {
           const silentUtter = new SpeechSynthesisUtterance('');
           silentUtter.lang = 'zh-HK';
@@ -3711,6 +3849,12 @@ function unlockOrderAlertAudio() {
         }
         speechVoicesUnlocked = true;
       } catch (e) {}
+    }
+    if (pendingBlockedVoiceAlert && soundEnabled) {
+      const replay = pendingBlockedVoiceAlert;
+      pendingBlockedVoiceAlert = null;
+      dismissPendingVoiceAlertBanner();
+      speakCantoneseText(replay.text, { cancelExisting: true, rate: 1.02, allowBlockedBanner: false });
     }
     if (currentUser && 'Notification' in window && Notification.permission === 'default') {
       syncPushSubscriptionForCurrentUser(true);
@@ -3759,18 +3903,126 @@ function selectCantoneseSpeechVoice() {
   );
 }
 
+function showPendingVoiceAlertBanner(text, targetTab = '') {
+  try {
+    if (!document.body) return;
+    let banner = document.getElementById('pending-voice-alert-banner');
+    if (!banner) {
+      banner = document.createElement('button');
+      banner.id = 'pending-voice-alert-banner';
+      banner.type = 'button';
+      banner.style.cssText = [
+        'position:fixed', 'top:10px', 'left:50%', 'transform:translateX(-50%)',
+        'z-index:9998', 'max-width:calc(100vw - 24px)', 'width:max-content',
+        'background:#DC2626', 'color:#FFFFFF', 'border:2px solid #FACC15',
+        'border-radius:12px', 'padding:10px 16px', 'font-weight:900',
+        'font-size:0.9rem', 'box-shadow:0 10px 28px rgba(0,0,0,0.45)',
+        'display:flex', 'align-items:center', 'gap:8px', 'cursor:pointer'
+      ].join(';');
+      banner.onclick = function() {
+        const saved = pendingBlockedVoiceAlert;
+        pendingBlockedVoiceAlert = null;
+        dismissPendingVoiceAlertBanner();
+        unlockOrderAlertAudio();
+        if (saved && saved.text) {
+          speakCantoneseText(saved.text, { cancelExisting: true, rate: 1.02, allowBlockedBanner: false });
+        }
+        if (saved && saved.targetTab && currentTab !== saved.targetTab) {
+          switchTab(saved.targetTab);
+        }
+      };
+      document.body.appendChild(banner);
+    }
+    banner.innerHTML = `<i class="fa-solid fa-bell" style="color:#FACC15;"></i><span>${escapeDriverHtml(text)}（點擊播報）</span>`;
+    banner.style.display = 'flex';
+  } catch (e) {}
+}
+
+function dismissPendingVoiceAlertBanner() {
+  const banner = document.getElementById('pending-voice-alert-banner');
+  if (banner) banner.style.display = 'none';
+}
+
 function speakCantoneseText(text, options = {}) {
   if (!('speechSynthesis' in window) || !text) return false;
   try {
-    if (options.cancelExisting !== false) {
-      window.speechSynthesis.cancel();
+    const synth = window.speechSynthesis;
+    const cleanText = String(text);
+    const needCancel = options.cancelExisting !== false && (synth.speaking || synth.pending);
+
+    const runSpeak = () => {
+      try {
+        if (synth.paused) synth.resume();
+        const utter = new SpeechSynthesisUtterance(cleanText);
+        utter.lang = 'zh-HK';
+        utter.rate = typeof options.rate === 'number' ? options.rate : 1.02;
+        utter.volume = 1;
+        const hkVoice = selectCantoneseSpeechVoice();
+        if (hkVoice) utter.voice = hkVoice;
+
+        let started = false;
+        let finished = false;
+        activeSpeechUtterances.push(utter);
+        if (activeSpeechUtterances.length > 8) {
+          activeSpeechUtterances = activeSpeechUtterances.slice(-8);
+        }
+
+        const cleanup = () => {
+          finished = true;
+          activeSpeechUtterances = activeSpeechUtterances.filter(u => u !== utter);
+        };
+
+        const handleBlocked = (reason) => {
+          if (started || finished) return;
+          cleanup();
+          // 若 Android/iOS 瀏覽器因未點擊螢幕封鎖自動語音，即刻補響提示音並顯示可點播橫額
+          try {
+            playSynthNotes([
+              { freq: 1046.5, start: 0, dur: 0.1 },
+              { freq: 1318.5, start: 0.12, dur: 0.1 },
+              { freq: 1567.98, start: 0.24, dur: 0.18 }
+            ], 'triangle');
+          } catch (_) {}
+          if (options.allowBlockedBanner !== false && document.visibilityState === 'visible') {
+            pendingBlockedVoiceAlert = {
+              text: cleanText,
+              targetTab: options.targetTab || ''
+            };
+            showPendingVoiceAlertBanner(cleanText, options.targetTab || '');
+          }
+        };
+
+        utter.onstart = () => {
+          started = true;
+          dismissPendingVoiceAlertBanner();
+        };
+        utter.onend = cleanup;
+        utter.onerror = (ev) => {
+          const errCode = String(ev?.error || '').toLowerCase();
+          if (errCode === 'canceled' || errCode === 'interrupted') {
+            cleanup();
+            return;
+          }
+          handleBlocked(errCode || 'error');
+        };
+
+        synth.speak(utter);
+
+        // Android Chrome 有時唔會觸發 onerror 而係靜默唔開聲，1200ms 內未 onstart 即補救
+        setTimeout(() => {
+          if (!started && !finished && !synth.speaking) {
+            handleBlocked('timeout');
+          }
+        }, 1200);
+      } catch (_) {}
+    };
+
+    if (needCancel) {
+      synth.cancel();
+      setTimeout(runSpeak, 65);
+    } else {
+      runSpeak();
     }
-    const utter = new SpeechSynthesisUtterance(String(text));
-    utter.lang = 'zh-HK';
-    utter.rate = typeof options.rate === 'number' ? options.rate : 1.02;
-    const hkVoice = selectCantoneseSpeechVoice();
-    if (hkVoice) utter.voice = hkVoice;
-    window.speechSynthesis.speak(utter);
     return true;
   } catch (e) {
     return false;
@@ -3836,7 +4088,12 @@ function playSingleAlertSound(choice, voiceType = 'instant', options = {}) {
 
   if (resolvedChoice === 'system_voice') {
     const voiceText = getCantoneseVoiceTextForAlert(voiceType);
-    if (speakCantoneseText(voiceText, { cancelExisting, rate: 1.02 })) {
+    if (speakCantoneseText(voiceText, {
+      cancelExisting,
+      rate: 1.02,
+      targetTab: options.targetTab || '',
+      allowBlockedBanner: !forcePreview
+    })) {
       return { played: true, isVoice: true, delayMs: 1800 };
     }
   }
@@ -3900,6 +4157,7 @@ function playAlertEventsQueue(events, forcePreview = false) {
     .map(ev => ({
       category: ev.category || 'instant',
       voiceType: ev.voiceType || ev.category || 'instant',
+      targetTab: ev.targetTab || '',
       choice: getSoundChoiceForCategory(ev.category || 'instant')
     }))
     .filter(ev => ev.choice && ev.choice !== 'none');
@@ -3912,19 +4170,25 @@ function playAlertEventsQueue(events, forcePreview = false) {
 
   playable.forEach((ev, idx) => {
     const isVoice = ev.choice === 'system_voice';
-    // 連續兩條粵語播報可直接交俾瀏覽器 speechSynthesis 排隊講完唔截斷
-    if (idx > 0 && isVoice && prevWasVoice) {
-      const t = setTimeout(() => {
-        playSingleAlertSound(ev.choice, ev.voiceType, { forcePreview, cancelExisting: false });
-      }, offsetMs);
+    const invoke = (cancelExisting) => {
+      playSingleAlertSound(ev.choice, ev.voiceType, {
+        forcePreview,
+        cancelExisting,
+        targetTab: ev.targetTab
+      });
+    };
+    if (idx === 0) {
+      invoke(true);
+      offsetMs += isVoice ? 2200 : 1200;
+    } else if (isVoice && prevWasVoice) {
+      const t = setTimeout(() => invoke(false), offsetMs);
       activeAlertQueueTimers.push(t);
+      offsetMs += 2200;
     } else {
       const scheduledAt = offsetMs;
-      const t = setTimeout(() => {
-        playSingleAlertSound(ev.choice, ev.voiceType, { forcePreview, cancelExisting: idx === 0 });
-      }, scheduledAt);
+      const t = setTimeout(() => invoke(false), scheduledAt);
       activeAlertQueueTimers.push(t);
-      offsetMs += isVoice ? 2000 : 1200;
+      offsetMs += isVoice ? 2200 : 1200;
     }
     prevWasVoice = isVoice;
   });
@@ -3983,14 +4247,29 @@ function handleNewOrderAlerts(allOrders) {
 
 const BOOKING_REMINDER30_REPEAT_MS = 5 * 60 * 1000;
 
+function clearAdminUnshippedReminderLocal(...keys) {
+  const remMap = readUserScopedStorageJsonMap(BOOKING_REMINDER30_STORAGE_KEY);
+  let dirty = false;
+  keys.forEach(rawKey => {
+    const k = String(rawKey || '').trim();
+    if (k && Object.prototype.hasOwnProperty.call(remMap, k)) {
+      delete remMap[k];
+      dirty = true;
+    }
+  });
+  if (dirty) writeUserScopedStorageJsonMap(BOOKING_REMINDER30_STORAGE_KEY, remMap);
+}
+
 function checkUpcomingBookingReminders30(allBookings) {
-  if (!isCurrentUserAdmin()) return { count: 0, hasRepeat: false };
+  if (!isCurrentUserAdmin()) return { count: 0, hasRepeat: false, targetTab: '' };
   const list = Array.isArray(allBookings) ? allBookings : [];
-  if (!list.length) return { count: 0, hasRepeat: false };
+  if (!list.length) return { count: 0, hasRepeat: false, targetTab: '' };
   const nowMs = Date.now();
-  const remMap = readStorageJsonMap(BOOKING_REMINDER30_STORAGE_KEY);
+  const isPageVisible = document.visibilityState === 'visible';
+  const remMap = readUserScopedStorageJsonMap(BOOKING_REMINDER30_STORAGE_KEY);
   let triggered = 0;
   let hasRepeat = false;
+  let targetTab = '';
   let dirty = false;
 
   for (const bk of list) {
@@ -3998,22 +4277,17 @@ function checkUpcomingBookingReminders30(allBookings) {
     const key = getBookingIdentityKey(bk);
     if (!key) continue;
 
-    const st = String(bk.dispatchStatus || bk.status || '').trim().toLowerCase();
-    const isShipped = st === 'shipped' || bk.shipped === true || Boolean(bk.shippedAt || bk.shipped_at || bk.shippedByName || bk.shipped_by);
-    const isAssignedToDriver = isBookingAssignedToExternalDriver(bk);
-    // 已指派司機、已出貨、已完成或已取消嘅單，管理員唔再響未出貨提示
-    if (isAssignedToDriver || isShipped || st === 'completed' || st === 'cancelled' || st === 'canceled') {
-      if (Object.prototype.hasOwnProperty.call(remMap, key)) {
-        delete remMap[key];
-        dirty = true;
+    if (!isBookingDueUnshippedForAdmin(bk, nowMs)) {
+      const st = String(bk.dispatchStatus || bk.status || '').trim().toLowerCase();
+      const isShipped = st === 'shipped' || bk.shipped === true || Boolean(bk.shippedAt || bk.shipped_at || bk.shippedByName || bk.shipped_by);
+      if (isBookingAssignedToExternalDriver(bk) || isShipped || st === 'completed' || st === 'cancelled' || st === 'canceled') {
+        if (Object.prototype.hasOwnProperty.call(remMap, key)) {
+          delete remMap[key];
+          dirty = true;
+        }
       }
       continue;
     }
-
-    const startMs = getBookingScheduledStartMs(bk);
-    if (startMs === null) continue;
-    const diffMs = startMs - nowMs;
-    if (!(diffMs > 0 && diffMs <= 30 * 60 * 1000)) continue;
 
     const prevEntry = remMap[key];
     const lastMs = typeof prevEntry === 'number'
@@ -4022,33 +4296,66 @@ function checkUpcomingBookingReminders30(allBookings) {
     const prevCount = typeof prevEntry === 'number'
       ? 1
       : Number(prevEntry?.count || 0);
+    let alertAtMs = typeof prevEntry === 'number'
+      ? prevEntry
+      : Number(prevEntry?.alertAtMs || prevEntry?.lastMs || 0);
+    let seenAtMs = typeof prevEntry === 'number'
+      ? 0
+      : Number(prevEntry?.seenAtMs || 0);
 
-    if (!lastMs || (nowMs - lastMs >= BOOKING_REMINDER30_REPEAT_MS)) {
+    const bkBucket = isBookingInProgress(bk) ? 'claimed' : 'bookings';
+    const isDueForBadge = !alertAtMs || (nowMs - alertAtMs >= BOOKING_REMINDER30_REPEAT_MS);
+    const isDueForSound = isPageVisible && (!lastMs || (nowMs - lastMs >= BOOKING_REMINDER30_REPEAT_MS));
+
+    if (isDueForBadge) {
+      alertAtMs = nowMs;
+      // 如果管理員目前正睇緊該分頁，就唔強行加返紅點；喺其他分頁（例如即時單）則亮起紅點
+      if (currentTab === bkBucket && isPageVisible) {
+        seenAtMs = nowMs;
+      }
+      dirty = true;
+    }
+
+    if (isDueForSound) {
       const nextCount = prevCount + 1;
-      remMap[key] = { lastMs: nowMs, count: nextCount };
+      remMap[key] = {
+        lastMs: nowMs,
+        count: nextCount,
+        alertAtMs: alertAtMs || nowMs,
+        seenAtMs: (currentTab === bkBucket) ? nowMs : seenAtMs
+      };
       dirty = true;
       triggered += 1;
       if (prevCount >= 1) hasRepeat = true;
+      if (!targetTab) targetTab = bkBucket;
+    } else if (isDueForBadge) {
+      remMap[key] = {
+        lastMs,
+        count: prevCount,
+        alertAtMs,
+        seenAtMs
+      };
     }
   }
 
   Object.keys(remMap).forEach(k => {
     const entry = remMap[k];
-    const ts = typeof entry === 'number' ? entry : Number(entry?.lastMs || 0);
-    if (nowMs - ts > SEVEN_DAYS_MS) {
+    const ts = typeof entry === 'number' ? entry : Math.max(Number(entry?.lastMs || 0), Number(entry?.alertAtMs || 0));
+    if (ts > 0 && nowMs - ts > SEVEN_DAYS_MS) {
       delete remMap[k];
       dirty = true;
     }
   });
-  if (dirty) writeStorageJsonMap(BOOKING_REMINDER30_STORAGE_KEY, remMap);
-  return { count: triggered, hasRepeat };
+  if (dirty) writeUserScopedStorageJsonMap(BOOKING_REMINDER30_STORAGE_KEY, remMap);
+  return { count: triggered, hasRepeat, targetTab: targetTab || 'bookings' };
 }
 
 function checkDriverBookingContactReminders(allBookings) {
-  if (!currentUser || isCurrentUserAdmin()) return { count: 0, hasRepeat: false };
+  if (!currentUser || isCurrentUserAdmin()) return { count: 0, hasRepeat: false, targetTab: '' };
   const list = Array.isArray(allBookings) ? allBookings : [];
-  if (!list.length) return { count: 0, hasRepeat: false };
+  if (!list.length) return { count: 0, hasRepeat: false, targetTab: '' };
   const nowMs = Date.now();
+  const isPageVisible = document.visibilityState === 'visible';
   const remMap = readUserScopedStorageJsonMap(DRIVER_CONTACT_REM_STORAGE_KEY);
   let triggered = 0;
   let hasRepeat = false;
@@ -4059,23 +4366,17 @@ function checkDriverBookingContactReminders(allBookings) {
     const key = getBookingIdentityKey(bk);
     if (!key) continue;
 
-    const st = String(bk.dispatchStatus || bk.status || '').trim().toLowerCase();
-    const isFinished = st === 'completed' || st === 'cancelled' || st === 'canceled' || bk.isCompleted === true || Boolean(bk.completedAtIso);
-    const isMine = isBookingAssignedToCurrentUser(bk);
-    const isContacted = isBookingDriverContacted(bk);
-
-    if (!isMine || isFinished || isContacted) {
-      if (Object.prototype.hasOwnProperty.call(remMap, key)) {
-        delete remMap[key];
-        dirty = true;
+    if (!isBookingDueUncontactedForDriver(bk, nowMs)) {
+      const st = String(bk.dispatchStatus || bk.status || '').trim().toLowerCase();
+      const isFinished = st === 'completed' || st === 'cancelled' || st === 'canceled' || bk.isCompleted === true || Boolean(bk.completedAtIso);
+      if (!isBookingAssignedToCurrentUser(bk) || isFinished || isBookingDriverContacted(bk)) {
+        if (Object.prototype.hasOwnProperty.call(remMap, key)) {
+          delete remMap[key];
+          dirty = true;
+        }
       }
       continue;
     }
-
-    const startMs = getBookingScheduledStartMs(bk);
-    if (startMs === null) continue;
-    const diffMs = startMs - nowMs;
-    if (!(diffMs > 0 && diffMs <= 30 * 60 * 1000)) continue;
 
     const prevEntry = remMap[key];
     const lastMs = typeof prevEntry === 'number'
@@ -4084,26 +4385,55 @@ function checkDriverBookingContactReminders(allBookings) {
     const prevCount = typeof prevEntry === 'number'
       ? 1
       : Number(prevEntry?.count || 0);
+    let alertAtMs = typeof prevEntry === 'number'
+      ? prevEntry
+      : Number(prevEntry?.alertAtMs || prevEntry?.lastMs || 0);
+    let seenAtMs = typeof prevEntry === 'number'
+      ? 0
+      : Number(prevEntry?.seenAtMs || 0);
 
-    if (!lastMs || (nowMs - lastMs >= BOOKING_REMINDER30_REPEAT_MS)) {
+    const isDueForBadge = !alertAtMs || (nowMs - alertAtMs >= BOOKING_REMINDER30_REPEAT_MS);
+    const isDueForSound = isPageVisible && (!lastMs || (nowMs - lastMs >= BOOKING_REMINDER30_REPEAT_MS));
+
+    if (isDueForBadge) {
+      alertAtMs = nowMs;
+      if (currentTab === 'bookings' && isPageVisible) {
+        seenAtMs = nowMs;
+      }
+      dirty = true;
+    }
+
+    if (isDueForSound) {
       const nextCount = prevCount + 1;
-      remMap[key] = { lastMs: nowMs, count: nextCount };
+      remMap[key] = {
+        lastMs: nowMs,
+        count: nextCount,
+        alertAtMs: alertAtMs || nowMs,
+        seenAtMs: (currentTab === 'bookings') ? nowMs : seenAtMs
+      };
       dirty = true;
       triggered += 1;
       if (prevCount >= 1) hasRepeat = true;
+    } else if (isDueForBadge) {
+      remMap[key] = {
+        lastMs,
+        count: prevCount,
+        alertAtMs,
+        seenAtMs
+      };
     }
   }
 
   Object.keys(remMap).forEach(k => {
     const entry = remMap[k];
-    const ts = typeof entry === 'number' ? entry : Number(entry?.lastMs || 0);
-    if (nowMs - ts > SEVEN_DAYS_MS) {
+    const ts = typeof entry === 'number' ? entry : Math.max(Number(entry?.lastMs || 0), Number(entry?.alertAtMs || 0));
+    if (ts > 0 && nowMs - ts > SEVEN_DAYS_MS) {
       delete remMap[k];
       dirty = true;
     }
   });
   if (dirty) writeUserScopedStorageJsonMap(DRIVER_CONTACT_REM_STORAGE_KEY, remMap);
-  return { count: triggered, hasRepeat };
+  return { count: triggered, hasRepeat, targetTab: 'bookings' };
 }
 
 function clearDriverBookingContactReminderLocal(...keys) {
@@ -4489,13 +4819,15 @@ async function refreshOrders() {
       if (upcomingRemCount > 0) {
         alertEvents.push({
           category: 'unshipped',
-          voiceType: upcomingRemInfo.hasRepeat ? 'reminder30_repeat' : 'reminder30'
+          voiceType: upcomingRemInfo.hasRepeat ? 'reminder30_repeat' : 'reminder30',
+          targetTab: upcomingRemInfo.targetTab || 'bookings'
         });
       }
       if (driverContactRemCount > 0) {
         alertEvents.push({
           category: 'driver_contact',
-          voiceType: 'driver_contact'
+          voiceType: 'driver_contact',
+          targetTab: 'bookings'
         });
       }
       if (liveModifiedCount > 0) {
@@ -6367,6 +6699,7 @@ async function adminUpdateBooking(bookingId, eventId, subAction, targetDriverLog
       };
       updateLocalBookingMeta(eventId, patch);
       updateLocalBookingMeta(bookingId, patch);
+      clearAdminUnshippedReminderLocal(eventId, bookingId);
     } else if (subAction === 'release' || subAction === 'cancel') {
       removeLocalBookingMeta(eventId, bookingId);
       if (subAction === 'release') {
@@ -6397,6 +6730,8 @@ async function adminUpdateBooking(bookingId, eventId, subAction, targetDriverLog
       };
       updateLocalBookingMeta(eventId, patch);
       updateLocalBookingMeta(bookingId, patch);
+      clearAdminUnshippedReminderLocal(eventId, bookingId);
+      dismissPendingVoiceAlertBanner();
     }
 
     await refreshOrders();
