@@ -8,6 +8,7 @@ const AUDIT_LOG_STORAGE_KEY = 'taxi_dispatch_audit_logs_v1';
 const BOOKING_META_STORAGE_KEY = 'taxi_dispatch_booking_meta_v1';
 const BOOKING_SNAPSHOT_STORAGE_KEY = 'taxi_dispatch_booking_snapshots_v1';
 const BOOKING_MODIFIED_STORAGE_KEY = 'taxi_dispatch_booking_modified_v1';
+const BOOKING_NEW_ACK_STORAGE_KEY = 'taxi_dispatch_booking_new_ack_v1';
 const ORDER_SNAPSHOT_STORAGE_KEY = 'taxi_dispatch_order_snapshots_v1';
 const ORDER_MODIFIED_STORAGE_KEY = 'taxi_dispatch_order_modified_v1';
 const BOOKING_REMINDER30_STORAGE_KEY = 'taxi_dispatch_booking_rem30_v1';
@@ -527,7 +528,13 @@ function processBookingsCustomerModifications(rawBookings) {
   const list = Array.isArray(rawBookings) ? rawBookings : [];
   const snapMap = readUserScopedStorageJsonMap(BOOKING_SNAPSHOT_STORAGE_KEY);
   const modMap = readUserScopedStorageJsonMap(BOOKING_MODIFIED_STORAGE_KEY);
+  const newAckMap = readUserScopedStorageJsonMap(BOOKING_NEW_ACK_STORAGE_KEY);
   const hasExistingSnapshots = Object.keys(snapMap).length > 0;
+  const isNewAckInitialized = Boolean(newAckMap._initialized);
+  if (!isNewAckInitialized) {
+    newAckMap._initialized = true;
+    newAckMap._initAtMs = Date.now();
+  }
   const activeKeys = new Set();
   const isAdmin = isCurrentUserAdmin();
   let newlyModifiedCount = 0;
@@ -622,12 +629,34 @@ function processBookingsCustomerModifications(rawBookings) {
       snapMap[key] = newSnap;
     }
 
+    const isPendingNewCandidate = Boolean(
+      key &&
+      !isBookingFinished &&
+      (isAdmin ? !isBookingInProgress(bk) : (isBookingRelevantToCurrentDriver(bk) && !isBookingDriverContacted(bk)))
+    );
+    let newAckRecord = key ? newAckMap[key] : null;
+    if (key && !newAckRecord) {
+      if (!isNewAckInitialized) {
+        newAckRecord = { unread: false, detectedAtIso: new Date().toISOString() };
+      } else if (isPendingNewCandidate) {
+        newAckRecord = { unread: true, detectedAtIso: bk?.createdAtIso || new Date().toISOString() };
+      } else {
+        newAckRecord = { unread: false, detectedAtIso: new Date().toISOString() };
+      }
+      newAckMap[key] = newAckRecord;
+    } else if (key && newAckRecord && newAckRecord.unread && !isPendingNewCandidate) {
+      newAckRecord = Object.assign({}, newAckRecord, { unread: false });
+      newAckMap[key] = newAckRecord;
+    }
+
     return Object.assign({}, bk, {
       modifiedAtIso: modRecord?.modifiedAtIso || '',
       modifiedTimeText: modRecord?.modifiedTimeText || '',
       modifiedBy: modRecord?.modifiedBy || '',
       modifiedSummary: Array.isArray(modRecord?.modifiedSummary) ? modRecord.modifiedSummary : [],
-      modifiedUnread: Boolean(modRecord && modRecord.unread === true)
+      modifiedUnread: Boolean(modRecord && modRecord.unread === true),
+      newBookingUnread: Boolean(isPendingNewCandidate && newAckRecord && newAckRecord.unread === true),
+      newBookingDetectedAtIso: newAckRecord?.detectedAtIso || ''
     });
   });
 
@@ -638,10 +667,14 @@ function processBookingsCustomerModifications(rawBookings) {
     Object.keys(modMap).forEach(k => {
       if (!activeKeys.has(k)) delete modMap[k];
     });
+    Object.keys(newAckMap).forEach(k => {
+      if (k !== '_initialized' && k !== '_initAtMs' && !activeKeys.has(k)) delete newAckMap[k];
+    });
   }
 
   writeUserScopedStorageJsonMap(BOOKING_SNAPSHOT_STORAGE_KEY, snapMap);
   writeUserScopedStorageJsonMap(BOOKING_MODIFIED_STORAGE_KEY, modMap);
+  writeUserScopedStorageJsonMap(BOOKING_NEW_ACK_STORAGE_KEY, newAckMap);
   lastNewlyModifiedBookingsCount = newlyModifiedCount;
   return enriched;
 }
@@ -668,6 +701,26 @@ function acknowledgeBookingModified(bookingKey) {
   });
   renderOrders();
 }
+
+function acknowledgeNewBooking(bookingKey, silent = false) {
+  const key = String(bookingKey || '').trim();
+  if (!key) return;
+  const newAckMap = readUserScopedStorageJsonMap(BOOKING_NEW_ACK_STORAGE_KEY);
+  const prev = newAckMap[key] || {};
+  newAckMap[key] = Object.assign({}, prev, {
+    unread: false,
+    ackedAtIso: new Date().toISOString()
+  });
+  writeUserScopedStorageJsonMap(BOOKING_NEW_ACK_STORAGE_KEY, newAckMap);
+  bookings = bookings.map(bk => {
+    if (getBookingIdentityKey(bk) === key) {
+      return Object.assign({}, bk, { newBookingUnread: false });
+    }
+    return bk;
+  });
+  if (!silent) renderOrders();
+}
+window.acknowledgeNewBooking = acknowledgeNewBooking;
 
 function buildOrderSnapshotPayload(ord) {
   const payload = {
@@ -1030,12 +1083,13 @@ function getBookingModifiedTimeMs(bk) {
 }
 
 function compareUnreadModifiedFirst(a, b, fallbackComparator) {
-  const aUnread = a?.modifiedUnread ? 1 : 0;
-  const bUnread = b?.modifiedUnread ? 1 : 0;
+  const aUnread = (a?.modifiedUnread || a?.newBookingUnread) ? 1 : 0;
+  const bUnread = (b?.modifiedUnread || b?.newBookingUnread) ? 1 : 0;
   if (aUnread !== bUnread) return bUnread - aUnread;
   if (aUnread === 1) {
-    const modDiff = getBookingModifiedTimeMs(b) - getBookingModifiedTimeMs(a);
-    if (modDiff !== 0) return modDiff;
+    const aTime = Math.max(getBookingModifiedTimeMs(a), getBookingPlacedTimeMs(a));
+    const bTime = Math.max(getBookingModifiedTimeMs(b), getBookingPlacedTimeMs(b));
+    if (aTime !== bTime) return bTime - aTime;
   }
   return fallbackComparator(a, b);
 }
@@ -1343,7 +1397,7 @@ function getUnreadModifiedBucketKeys(bucketKey) {
         })
       : (Array.isArray(bookings) ? bookings : []).filter(bk => isBookingRelevantToCurrentDriver(bk) && !isBookingDriverContacted(bk));
     return list
-      .filter(bk => Boolean(bk.modifiedUnread))
+      .filter(bk => Boolean(bk.modifiedUnread || bk.newBookingUnread))
       .map(getBookingBucketAlertKey)
       .filter(Boolean);
   }
@@ -6138,6 +6192,7 @@ function buildBookingCardHtml(bk) {
   const isAssignedToMe = isBookingAssignedToCurrentUser(bk);
   const inProgress = isBookingInProgress(bk);
   const hasModifiedUnread = Boolean(bk.modifiedUnread);
+  const hasNewBookingUnread = Boolean(bk.newBookingUnread && !hasModifiedUnread);
   const modSummaryList = Array.isArray(bk.modifiedSummary) ? bk.modifiedSummary : [];
 
   const isCompleted = status === 'completed' || bk.isCompleted === true || Boolean(bk.completedAtIso);
@@ -6191,7 +6246,9 @@ function buildBookingCardHtml(bk) {
 
   const modifiedBadgeHtml = hasModifiedUnread
     ? `<span class="booking-modified-badge"><i class="fa-solid fa-pen-to-square"></i> ${escapeDriverHtml(modBadgeLabel)}</span>`
-    : '';
+    : (hasNewBookingUnread
+        ? `<span class="booking-modified-badge" style="background:rgba(16,185,129,0.16); color:#059669; border-color:rgba(16,185,129,0.45);"><i class="fa-solid fa-sparkles"></i> 新預約</span>`
+        : '');
 
   const modifiedBoxHtml = hasModifiedUnread
     ? `<div class="booking-modified-box">
@@ -6207,7 +6264,18 @@ function buildBookingCardHtml(bk) {
            ${modSummaryList.map(line => `<div>· ${escapeDriverHtml(line)}</div>`).join('')}
          </div>
        </div>`
-    : '';
+    : (hasNewBookingUnread
+        ? `<div class="booking-modified-box" style="background:rgba(16,185,129,0.10); border-color:rgba(16,185,129,0.45);">
+             <div class="booking-modified-header" style="margin-bottom:0;">
+               <span class="booking-modified-title" style="color:#059669;">
+                 <i class="fa-solid fa-bell"></i> 新預約訂單（已暫時置頂）
+               </span>
+               <button type="button" class="btn-secondary" style="padding:3px 9px;" onclick="acknowledgeNewBooking('${escapeDriverHtml(bookingKey)}')">
+                 已知悉
+               </button>
+             </div>
+           </div>`
+        : '');
 
   const contactedLine = (isContacted && (contactedByName || contactedAt))
     ? `<div style="margin-top:4px; font-weight:800;">
@@ -6345,7 +6413,7 @@ function buildBookingCardHtml(bk) {
   }
 
   return `
-    <div class="order-card ${escapeDriverHtml(visualStatus)} ${hasModifiedUnread ? 'has-modified-unread' : ''}">
+    <div class="order-card ${escapeDriverHtml(visualStatus)} ${(hasModifiedUnread || hasNewBookingUnread) ? 'has-modified-unread' : ''}">
       <div class="order-header">
         <div class="order-header-top">
           <div class="order-header-left">
@@ -6937,6 +7005,7 @@ async function claimBookingOrder(bookingId, eventId) {
     }
     updateLocalBookingMeta(eventId, patch);
     updateLocalBookingMeta(bookingId, patch);
+    acknowledgeNewBooking(eventId || bookingId, true);
     if (isCurrentUserAdmin()) {
       switchTab('claimed');
     }
