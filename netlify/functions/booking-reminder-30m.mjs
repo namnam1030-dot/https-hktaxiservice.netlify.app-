@@ -852,7 +852,7 @@ export default async function handler() {
             category: 'unshipped',
             title: pushTitle,
             body: pushBody,
-            ttsText: prevCount >= 1 ? '有未出貨預約單即將出發，請盡快出貨' : '有預約單將於三十分鐘內出發，請盡快跟進',
+            ttsText: prevCount >= 1 ? '有未出貨預約訂單即將出發，請盡快出貨' : '有預約訂單將於三十分鐘內出發，請盡快跟進',
             bookingId,
             tab: targetTab,
             tag: `reminder30-${bookingId}`
@@ -939,7 +939,7 @@ export default async function handler() {
             category: 'driver_contact',
             title: pushTitle,
             body: pushBody,
-            ttsText: '有預約單將於三十分鐘內出發，尚未聯絡客人，請盡快聯絡',
+            ttsText: '有預約訂單將於三十分鐘內出發，尚未聯絡客人，請盡快聯絡',
             bookingId,
             tab: 'bookings',
             tag: `driver-contact-rem-${bookingId}`
