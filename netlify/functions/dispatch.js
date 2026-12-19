@@ -2821,11 +2821,11 @@ exports.handler = async function (event) {
       : (isReminder30 ? 'unshipped' : (options.isModified ? 'modified' : (isBooking ? 'booking' : 'instant')));
     let ttsText = '有新即時訂單，請盡快接單';
     if (fcmCategory === 'driver_contact') {
-      ttsText = '有預約單將於三十分鐘內出發，尚未聯絡客人，請盡快聯絡';
+      ttsText = '有預約訂單將於三十分鐘內出發，尚未聯絡客人，請盡快聯絡';
     } else if (fcmCategory === 'unshipped') {
       ttsText = isReminder30Repeat
-        ? '有未出貨預約單即將出發，請盡快出貨'
-        : '有預約單將於三十分鐘內出發，請盡快跟進';
+        ? '有未出貨預約訂單即將出發，請盡快出貨'
+        : '有預約訂單將於三十分鐘內出發，請盡快跟進';
     } else if (fcmCategory === 'modified') {
       ttsText = '有訂單修改，請留意';
     } else if (fcmCategory === 'booking') {
