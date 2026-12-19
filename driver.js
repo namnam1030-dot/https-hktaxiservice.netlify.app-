@@ -553,7 +553,23 @@ function processBookingsCustomerModifications(rawBookings) {
       bk?.lastEditedAt || (serverEditAtIso ? formatAnyTimestamp(serverEditAtIso) : '')
     ).trim();
 
-    const hasSnapshotDiff = Boolean(isTrackableBooking && key && hasExistingSnapshots && oldSnap && oldSnap.signature !== newSnap.signature);
+    const isSuspectBlankPayload = Boolean(
+      oldSnap &&
+      (oldSnap.pickup || oldSnap.dropoff || oldSnap.summary) &&
+      !newSnap.pickup &&
+      !newSnap.dropoff &&
+      !newSnap.date &&
+      !newSnap.time &&
+      !newSnap.summary
+    );
+    const hasSnapshotDiff = Boolean(
+      isTrackableBooking &&
+      !isSuspectBlankPayload &&
+      key &&
+      hasExistingSnapshots &&
+      oldSnap &&
+      oldSnap.signature !== newSnap.signature
+    );
     const hasUnackedServerEdit = Boolean(
       isTrackableBooking &&
       key &&
@@ -600,7 +616,7 @@ function processBookingsCustomerModifications(rawBookings) {
       }
     }
 
-    if (key) {
+    if (key && !isSuspectBlankPayload) {
       snapMap[key] = newSnap;
     }
 
@@ -5482,6 +5498,8 @@ function buildBookingCardHtml(bk) {
   let statusHtml = `<span class="status-pill status-open">待接單</span>`;
   if (isCompleted) {
     statusHtml = `<span class="status-pill status-completed">已完成</span>`;
+  } else if (!isAdmin && isClaimed && isAssignedToMe && !isContacted) {
+    statusHtml = `<span class="status-pill status-cancelled">未聯絡</span>`;
   } else if (isContacted) {
     statusHtml = `<span class="status-pill status-claimed">已成功聯絡</span>`;
   } else if (isShipped) {
@@ -5908,7 +5926,11 @@ function buildOrderCardHtml(order, isAdmin) {
   const visualStatus = isCancelled ? 'cancelled' : (order.status === 'completed' ? 'completed' : (isActiveInProg ? 'claimed' : (order.status || 'open')));
   const isMine = isOrderAssignedToCurrentUser(order);
   const cleanCustomerPhone = cleanHkPhoneDigits(order.customerPhone);
-  const canViewCustomerInfo = Boolean(visualStatus !== 'open' && (isMine || isAdmin));
+  const canViewCustomerInfo = Boolean(
+    isAdmin
+      ? (visualStatus !== 'open')
+      : (visualStatus !== 'open' && visualStatus !== 'completed' && !isCancelled && isMine)
+  );
   const stops = extractStops(order);
   const dropoffDisplay = formatDropoffDisplay(order);
   const fareMode = extractFareMode(order);
@@ -6084,8 +6106,16 @@ function buildOrderCardHtml(order, isAdmin) {
          <span class="booking-time-val">${escapeDriverHtml(bookingTimeVal)}</span>
        </div>`
     : '';
-  const manualTitleText = String(order.summary || order.pickup || '（無標題日曆預約）').trim();
-  const manualDescText = String(order.manualDescription || order.customerMessage || '').trim();
+  const stripContactForDriverDone = (txt) => String(txt || '')
+    .split(/\r?\n/)
+    .filter(line => !/^\s*(?:👤\s*(?:聯絡人|Contact)|📞\s*(?:電話|Phone)|聯絡人[：:]|電話[：:])/i.test(line))
+    .join('\n')
+    .replace(/(?:\+?852[\s-]?)?[456789]\d{3}[\s-]?\d{4}/g, '[已隱藏]')
+    .trim();
+  const rawManualTitle = String(order.summary || order.pickup || '（無標題日曆預約）').trim();
+  const rawManualDesc = String(order.manualDescription || order.customerMessage || '').trim();
+  const manualTitleText = (!isAdmin && visualStatus === 'completed') ? stripContactForDriverDone(rawManualTitle) : rawManualTitle;
+  const manualDescText = (!isAdmin && visualStatus === 'completed') ? stripContactForDriverDone(rawManualDesc) : rawManualDesc;
 
   const orderKey = getOrderUniqueKey(order);
   const hasOrderModifiedUnread = Boolean(order.modifiedUnread && !isCancelled && order.status !== 'completed');
