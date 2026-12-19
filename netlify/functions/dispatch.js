@@ -1674,9 +1674,33 @@ exports.handler = async function (event) {
         ? (baseRemarks ? `[預約單 ${schedTag}] ${baseRemarks}` : `[預約單 ${schedTag}]`)
         : (baseRemarks || '[預約單]');
 
+      const editHistoryList = Array.isArray(bk.editHistory) ? bk.editHistory : [];
+      let logsWithEdits = [...mergedLogs];
+      editHistoryList.forEach((eh) => {
+        if (!eh) return;
+        const eBy = String(eh.by || '自助修改').trim();
+        const eAt = eh.at || null;
+        logsWithEdits = appendBookingDispatchLog(logsWithEdits, {
+          kind: 'edit',
+          by: eBy,
+          from: null,
+          to: null,
+          at: eAt,
+          timeLabel: eAt ? formatTimeHK(eAt) : '',
+          text: eBy === '自助修改' ? '已修改 · 自助修改' : `已修改 · ${eBy}`
+        });
+      });
+      logsWithEdits.sort((a, b) => {
+        const am = a?.at ? Date.parse(a.at) : 0;
+        const bm = b?.at ? Date.parse(b.at) : 0;
+        return (Number.isFinite(am) ? am : 0) - (Number.isFinite(bm) ? bm : 0);
+      });
+
+      const originalCreatedIso = bk.createdAtIso || bk.created_at || null;
       const baseRow = {
         booking_id: cleanId,
         status: 'cancelled',
+        ...(originalCreatedIso ? { created_at: originalCreatedIso } : {}),
         pickup: String(bk.pickup || bk.summary || '').trim(),
         dropoff: String(bk.dropoff || (bk.isManualCalendarBooking ? '日曆手動單' : '')).trim(),
         stopovers: Array.isArray(bk.stopovers) ? bk.stopovers : [],
@@ -1697,6 +1721,7 @@ exports.handler = async function (event) {
         cancelled_at: nowIso
       };
 
+      const latestEditItem = editHistoryList.length > 0 ? editHistoryList[editHistoryList.length - 1] : null;
       const fullRow = {
         ...baseRow,
         claimed_by_profile_id: validDriverUuid,
@@ -1707,7 +1732,15 @@ exports.handler = async function (event) {
         assigned_by_admin: Boolean(bk.assignedByAdmin || bk.claimedByAdmin),
         shipped_by: shippedByVal,
         shipped_at: shippedAtIso,
-        reassignment_logs: mergedLogs
+        ...(latestEditItem ? {
+          last_edited_by: String(latestEditItem.by || bk.lastEditedBy || '').trim() || null,
+          last_edited_at: latestEditItem.at || bk.lastEditedAtIso || null,
+          edit_history: editHistoryList.map((eh) => ({ by: String(eh.by || '自助修改').trim(), at: eh.at || null }))
+        } : (bk.lastEditedBy || bk.lastEditedAtIso ? {
+          last_edited_by: String(bk.lastEditedBy || '').trim() || null,
+          last_edited_at: bk.lastEditedAtIso || null
+        } : {})),
+        reassignment_logs: logsWithEdits
       };
 
       let inserted = null;
@@ -1883,7 +1916,23 @@ exports.handler = async function (event) {
           const curTg = String(syncRow.telegram_message_id || '').trim();
           const nextPickup = String(existingBk.pickup || existingBk.summary || '').trim();
           const nextDropoff = String(existingBk.dropoff || (existingBk.isManualCalendarBooking ? '日曆手動單' : '')).trim();
-          const calLogs = Array.isArray(existingBk.dispatchLogs) ? existingBk.dispatchLogs : [];
+          const calLogs = Array.isArray(existingBk.dispatchLogs) ? [...existingBk.dispatchLogs] : [];
+          if (Array.isArray(existingBk.editHistory)) {
+            existingBk.editHistory.forEach((eh) => {
+              if (!eh) return;
+              const eBy = String(eh.by || '自助修改').trim();
+              const eAt = eh.at || null;
+              calLogs.push({
+                kind: 'edit',
+                by: eBy,
+                from: null,
+                to: null,
+                at: eAt,
+                timeLabel: eAt ? formatTimeHK(eAt) : '',
+                text: eBy === '自助修改' ? '已修改 · 自助修改' : `已修改 · ${eBy}`
+              });
+            });
+          }
           const dbLogs = Array.isArray(syncRow.dispatch_logs) ? syncRow.dispatch_logs : [];
           const mergedLogs = mergeBookingDispatchLogLists(dbLogs, calLogs);
           if (mergedLogs.length > 0) {
@@ -1995,6 +2044,7 @@ exports.handler = async function (event) {
       const isManualRow = String(syncRow.dropoff || '').trim() === '日曆手動單';
       const bkObj = {
         bookingId: bkId,
+        createdAtIso: syncRow.created_at || null,
         isManualCalendarBooking: isManualRow,
         summary: isManualRow ? (syncRow.pickup || '') : '',
         manualDescription: isManualRow ? (syncRow.customer_message || '') : '',
@@ -2084,6 +2134,7 @@ exports.handler = async function (event) {
   const LOG_STAGE_RANK = {
     follow: 1,
     claim: 1,
+    edit: 2,
     assign: 2,
     reassign: 2,
     release: 2,
@@ -2117,6 +2168,7 @@ exports.handler = async function (event) {
     if (k === 'shipped' || k === 'ship') return 'shipped';
     if (k === 'complete' || k === 'completed') return 'complete';
     if (k === 'cancel' || k === 'cancelled') return 'cancel';
+    if (k === 'edit' || k === 'edited' || /^已修改/.test(text)) return 'edit';
     if (/^已接手跟進/.test(text)) return 'follow';
     if (/^已接單/.test(text)) return 'claim';
     if (/^已放出/.test(text)) return 'release';
