@@ -971,14 +971,7 @@ function compareBookingsPriority(a, b) {
   const aStartVal = aStart !== null ? aStart : Number.MAX_SAFE_INTEGER;
   const bStartVal = bStart !== null ? bStart : Number.MAX_SAFE_INTEGER;
 
-  if (aInProg === 0) {
-    // 未接單排最頂：最新落單/建立優先，避免睇漏新單；建立時間相近（如固定重複單）則最快出發排前面
-    const placedDiff = getBookingPlacedTimeMs(b) - getBookingPlacedTimeMs(a);
-    if (Math.abs(placedDiff) > 60 * 1000) return placedDiff;
-    return aStartVal - bStartVal;
-  }
-
-  // 已接手／已派單／已出貨：按最快出發時間由近到遠排序
+  // 按預約出發時間由早到遲排序；同一出發時間則最新落單排前面
   if (aStartVal !== bStartVal) return aStartVal - bStartVal;
   return getBookingPlacedTimeMs(b) - getBookingPlacedTimeMs(a);
 }
@@ -5780,7 +5773,7 @@ function renderOrders() {
         return st !== 'completed' && st !== 'cancelled' && !isBookingInProgress(b);
       })
     : (Array.isArray(bookings) ? bookings : []).filter(b => isBookingRelevantToCurrentDriver(b) && !isBookingDriverContacted(b))
-  ).sort((a, b) => compareUnreadModifiedFirst(a, b, compareBookingsPriority));
+  ).sort((a, b) => compareUnreadModifiedFirst(a, b, compareBookingsSoonestStart));
 
   const activeBookingOrders = (isAdmin
     ? (Array.isArray(bookings) ? bookings : []).filter(b => {
