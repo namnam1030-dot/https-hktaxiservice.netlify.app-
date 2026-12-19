@@ -1763,11 +1763,96 @@ function updatePushStatusUI(message, tone = 'muted') {
   else el.style.color = 'var(--text-muted)';
 }
 
+function isNativeAndroidApp() {
+  try {
+    return Boolean(window.TaxiNative && typeof window.TaxiNative.isAndroidApp === 'function' && window.TaxiNative.isAndroidApp());
+  } catch (e) {
+    return false;
+  }
+}
+
+function syncNativeAndroidSoundSettings() {
+  if (!isNativeAndroidApp()) return;
+  try {
+    const adminMap = loadAdminCategorySoundSettings();
+    const singleChoice = getDefaultSingleRingtoneChoice();
+    const payload = {
+      soundEnabled: Boolean(soundEnabled),
+      isAdmin: isCurrentUserAdmin(),
+      instant: adminMap.instant,
+      booking: adminMap.booking,
+      unshipped: adminMap.unshipped,
+      modified: adminMap.modified,
+      singleChoice,
+      useAlarmStream: true
+    };
+    window.TaxiNative.syncSoundSettings(JSON.stringify(payload));
+  } catch (e) {}
+}
+
+async function saveNativeFcmTokenToServer(token) {
+  const cleanToken = String(token || '').trim();
+  if (!cleanToken || !currentUser || !currentUser.id) return false;
+  try {
+    const res = await fetch(DISPATCH_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'save_fcm_token',
+        userId: currentUser.id,
+        token: cleanToken,
+        platform: 'android'
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.success === false) {
+      updatePushStatusUI(`原生推播綁定失敗：${data.error || res.status}`, 'err');
+      return false;
+    }
+    updatePushStatusUI('已開啟 Android 原生背景粵語語音推播', 'ok');
+    return true;
+  } catch (e) {
+    updatePushStatusUI('原生推播綁定失敗，請檢查網絡後重試', 'err');
+    return false;
+  }
+}
+
+window.onNativeFcmToken = function(token) {
+  if (token && currentUser && currentUser.id) {
+    saveNativeFcmTokenToServer(token);
+  }
+};
+
+window.onNativeNotificationOpen = function(tab) {
+  if (!currentUser) return;
+  const targetTab = ['open', 'bookings', 'claimed', 'completed'].includes(tab) ? tab : 'open';
+  switchTab(targetTab);
+  refreshOrders();
+};
+
 async function syncPushSubscriptionForCurrentUser(isManual = false) {
   if (isSyncingPush) return false;
   if (!currentUser || !currentUser.id) {
     updatePushStatusUI('登入後即可啟用背景推播通知', 'muted');
     return false;
+  }
+  if (isNativeAndroidApp()) {
+    isSyncingPush = true;
+    try {
+      syncNativeAndroidSoundSettings();
+      const cached = typeof window.TaxiNative.getFcmToken === 'function' ? window.TaxiNative.getFcmToken() : '';
+      if (cached) {
+        await saveNativeFcmTokenToServer(cached);
+      } else {
+        updatePushStatusUI('正在向 Android 裝置取得原生推播權杖...', 'muted');
+      }
+      if (typeof window.TaxiNative.requestFcmToken === 'function') {
+        window.TaxiNative.requestFcmToken();
+      }
+      return true;
+    } finally {
+      isSyncingPush = false;
+    }
   }
   if (isIosNonStandalone()) {
     updatePushStatusUI('iPhone 請先於 Safari 按分享 →「加到主畫面」開啟 App，再啟用背景推播。', 'warn');
@@ -1849,6 +1934,17 @@ async function manualEnablePushSubscription() {
 
 async function testLocalNotification() {
   unlockOrderAlertAudio();
+  if (isNativeAndroidApp() && typeof window.TaxiNative.testNativeAlert === 'function') {
+    syncNativeAndroidSoundSettings();
+    window.TaxiNative.testNativeAlert(
+      'instant',
+      '🔔 測試 Android 原生背景語音',
+      '原生背景粵語語音及通知設定正常（鎖機或背景同樣會播聲）',
+      '有新即時訂單，請盡快接單'
+    );
+    updatePushStatusUI('已觸發 Android 原生通知與粵語語音測試', 'ok');
+    return;
+  }
   playNewOrderChime(true, 'instant');
   triggerNewOrderAlert();
   if (!('Notification' in window) || !('serviceWorker' in navigator)) return;
@@ -3693,6 +3789,7 @@ function syncAdminSoundSettingsVisibility() {
       if (el) el.value = saved[cat.key];
     });
   }
+  syncNativeAndroidSoundSettings();
 }
 
 function onAdminCategorySoundChange(categoryKey) {
@@ -3700,6 +3797,7 @@ function onAdminCategorySoundChange(categoryKey) {
   if (!el) return;
   const choice = normalizeRingtoneChoice(el.value, DEFAULT_ALERT_SOUND_CHOICE, true);
   saveAdminCategorySoundSettings({ [categoryKey]: choice });
+  syncNativeAndroidSoundSettings();
   if (CLASSIC_RINGTONE_FILES[choice]) {
     unlockedAudioKeys.delete(choice);
   }
@@ -3749,6 +3847,7 @@ function onRingtoneSelectChange() {
   try {
     localStorage.setItem(RINGTONE_CHOICE_KEY, choice);
   } catch (e) {}
+  syncNativeAndroidSoundSettings();
 
   unlockedAudioKeys.delete(choice);
   audioFilesUnlocked = false;
@@ -3776,6 +3875,7 @@ function toggleOrderAlertSound() {
   try {
     localStorage.setItem(SOUND_ENABLED_KEY, soundEnabled ? '1' : '0');
   } catch (e) {}
+  syncNativeAndroidSoundSettings();
   updateSoundButtonState();
   if (soundEnabled) {
     unlockOrderAlertAudio();
