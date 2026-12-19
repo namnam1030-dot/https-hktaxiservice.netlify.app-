@@ -1,7 +1,7 @@
 {
-  "versionCode": 3,
-  "versionName": "1.0.3",
+  "versionCode": 4,
+  "versionName": "1.0.4",
   "apkUrl": "https://hktaxiservice.netlify.app/hktaxi-driver.apk",
-  "notes": "正式站版本：專屬 icon.jpeg 圖示、內建粵語女聲 MP3、防語音重覆播報及 App 內一鍵更新",
+  "notes": "修正粵語語音「預約訂單」發音（解決「單」讀成「善」音問題）",
   "forceUpdate": false
 }
