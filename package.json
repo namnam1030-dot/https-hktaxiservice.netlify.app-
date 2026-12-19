@@ -7,7 +7,8 @@
     "build": "tailwindcss -i ./input.css -o ./tailwind-compiled.css --minify"
   },
   "dependencies": {
-    "googleapis": "^128.0.0"
+    "googleapis": "^128.0.0",
+    "web-push": "^3.6.7"
   },
   "devDependencies": {
     "tailwindcss": "^3.4.1"

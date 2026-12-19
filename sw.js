@@ -1,7 +1,7 @@
-// ✅ HTML：網絡優先（確保反閃黑邏輯最新）
-// ✅ CSS / JS：緩存優先（加快載入，靠 CACHE_NAME 把關更新）
-// ✅ 圖片 / 字體：緩存優先
-const CACHE_NAME = 'taxi-service-__BUILD_VERSION__';
+// ✅ HTML：網絡優先（確保反閃黑及最新頁面邏輯）
+// ✅ CSS / JS：網絡優先（確保主畫面 App 即時同步最新代碼，離線時 fallback cache）
+// ✅ 圖片 / 字體 / 鈴聲：緩存優先
+const CACHE_NAME = 'taxi-service-20261217-v2';
 const urlsToCache = [
   '/',
   '/index.html',
@@ -24,7 +24,15 @@ const urlsToCache = [
 self.addEventListener('install', event => {
   event.waitUntil(
     caches.open(CACHE_NAME)
-      .then(cache => cache.addAll(urlsToCache))
+      .then(cache =>
+        Promise.allSettled(
+          urlsToCache.map(url =>
+            cache.add(url).catch(err => {
+              console.warn('[SW] Precache skipped:', url, err && err.message);
+            })
+          )
+        )
+      )
       .then(() => self.skipWaiting())
   );
 });
@@ -59,7 +67,7 @@ function isCSSorJS(url) {
 }
 
 function isStaticAsset(url) {
-  return /\.(jpe?g|png|gif|webp|svg|ico|woff2?|ttf|otf)(\?.*)?$/i.test(url.pathname);
+  return /\.(jpe?g|png|gif|webp|svg|ico|woff2?|ttf|otf|mp3)(\?.*)?$/i.test(url.pathname);
 }
 
 // ⭐ 用 reload 模式繞過瀏覽器 HTTP 緩存
@@ -80,10 +88,13 @@ self.addEventListener('fetch', event => {
   // 只處理同源請求
   if (url.origin !== self.location.origin) return;
 
+  // 永不攔截或快取 Netlify Functions API 請求
+  if (url.pathname.startsWith('/.netlify/functions/')) return;
+
   // 只處理 GET
   if (event.request.method !== 'GET') return;
 
-  // ── 1) HTML：網絡優先（確保反閃黑邏輯最新）──
+  // ── 1) HTML：網絡優先（確保反閃黑及最新介面）──
   if (isHTML(event.request)) {
     event.respondWith(
       fetchFresh(event.request)
@@ -101,25 +112,23 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // ── 2) CSS / JS：緩存優先（加快載入）⭐ 改動位置 ──
-  //      靠 CACHE_NAME 每次 build 一變就清空，唔怕舊版
+  // ── 2) CSS / JS：網絡優先（確保主畫面 App 同步最新腳本與樣式）──
   if (isCSSorJS(url)) {
     event.respondWith(
-      caches.match(event.request).then(cached => {
-        if (cached) return cached;
-        return fetchFresh(event.request).then(response => {
+      fetchFresh(event.request)
+        .then(response => {
           if (response && response.ok) {
             const copy = response.clone();
             caches.open(CACHE_NAME).then(cache => cache.put(event.request, copy));
           }
           return response;
-        });
-      })
+        })
+        .catch(() => caches.match(event.request))
     );
     return;
   }
 
-  // ── 3) 圖片 / 字體：緩存優先（不變）──
+  // ── 3) 圖片 / 字體 / 鈴聲：緩存優先 ──
   if (isStaticAsset(url)) {
     event.respondWith(
       caches.match(event.request).then(cached => {
@@ -148,6 +157,117 @@ self.addEventListener('fetch', event => {
         return response;
       })
       .catch(() => caches.match(event.request))
+  );
+});
+
+// =========================================================
+// 背景推播通知：接收 Web Push 並彈出系統通知（支援即時單及預約單）
+// =========================================================
+self.addEventListener('push', event => {
+  event.waitUntil((async () => {
+    let payload = {
+      title: '🚨 新的士訂單',
+      body: '有新訂單待接，請盡快查看',
+      url: '/driver.html?tab=open',
+      tag: 'new-taxi-order',
+      orderType: 'instant',
+      tab: 'open'
+    };
+
+    if (event.data) {
+      try {
+        const parsed = event.data.json();
+        if (parsed && typeof parsed === 'object') {
+          payload = { ...payload, ...parsed };
+        }
+      } catch (e) {
+        try {
+          const text = await event.data.text();
+          if (text) payload.body = text;
+        } catch (_) {}
+      }
+    }
+
+    const title = String(payload.title || '🚨 新的士訂單');
+    const options = {
+      body: String(payload.body || '有新訂單待接，請盡快查看'),
+      icon: payload.icon || '/icon192.jpeg',
+      badge: payload.badge || '/icon.jpeg',
+      tag: payload.tag || 'new-taxi-order',
+      renotify: true,
+      requireInteraction: payload.requireInteraction !== false,
+      silent: false,
+      vibrate: Array.isArray(payload.vibrate) ? payload.vibrate : [200, 100, 200, 100, 300],
+      data: {
+        url: payload.url || '/driver.html',
+        tab: payload.tab || (payload.orderType === 'booking' ? 'bookings' : 'open'),
+        orderType: payload.orderType || 'instant',
+        bookingId: payload.bookingId || ''
+      }
+    };
+
+    try {
+      await self.registration.showNotification(title, options);
+    } catch (showErr) {
+      console.warn('[SW] showNotification fallback:', showErr && showErr.message);
+      await self.registration.showNotification(title, {
+        body: options.body,
+        icon: options.icon,
+        data: options.data
+      });
+    }
+
+    // 若接單頁面已開啟於前景，即時通知佢 refreshOrders()（唔會重複響聲）
+    const clientList = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of clientList) {
+      try {
+        if (new URL(client.url).pathname === '/driver.html') {
+          client.postMessage({
+            type: 'PUSH_RECEIVED',
+            orderType: options.data.orderType,
+            bookingId: options.data.bookingId,
+            tab: options.data.tab
+          });
+        }
+      } catch (_) {}
+    }
+  })());
+});
+
+// =========================================================
+// 點擊系統通知：開啟或聚焦接單頁面並切換至對應分頁（唔強制重載）
+// =========================================================
+self.addEventListener('notificationclick', event => {
+  event.notification.close();
+  const data = event.notification.data || {};
+  const targetUrl = data.url || '/driver.html';
+  let targetTab = data.tab || '';
+  if (!targetTab) {
+    try {
+      targetTab = new URL(targetUrl, self.location.origin).searchParams.get('tab') || '';
+    } catch (_) {}
+  }
+
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async clientList => {
+      for (const client of clientList) {
+        try {
+          if (new URL(client.url).pathname === '/driver.html') {
+            if ('focus' in client) {
+              await client.focus();
+            }
+            if (targetTab) {
+              client.postMessage({ type: 'OPEN_TAB', tab: targetTab });
+            }
+            return client;
+          }
+        } catch (_) {}
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
+      }
+      return null;
+    })
   );
 });
 

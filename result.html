@@ -398,6 +398,18 @@ function goBackToInput() {
     window.location.href = 'index.html';
 }
 
+function markRouteUpdatedIfEditing() {
+    try {
+        if (
+            sessionStorage.getItem('taxiEditingBookingId') ||
+            sessionStorage.getItem('taxiEditingInstantOrderId') ||
+            sessionStorage.getItem('taxiEditingRouteFromBooking') === '1'
+        ) {
+            sessionStorage.setItem('taxiRouteUpdatedInEdit', '1');
+        }
+    } catch(e) {}
+}
+
 function goToFleetPage() {
     if (!selectedCarName) {
         selectCar('豐田混能的士', '標準收費・無附加費', 0, 0, 'Toyota Hybrid Taxi', 'Standard Fare · No Surcharge', true);
@@ -408,6 +420,7 @@ function goToFleetPage() {
         if (normalCb) normalCb.checked = true;
     }
     saveBookingDataToLocalStorage();
+    markRouteUpdatedIfEditing();
     window.location.href = 'fleet.html';
 }
 
@@ -420,8 +433,12 @@ function goToBookingPage() {
         selectCar('豐田混能的士', '標準收費・無附加費', 0, 0, 'Toyota Hybrid Taxi', 'Standard Fare · No Surcharge', true);
     }
     saveBookingDataToLocalStorage();
+    markRouteUpdatedIfEditing();
+    const editInstantId = sessionStorage.getItem('taxiEditingInstantOrderId');
     const editId = sessionStorage.getItem('taxiEditingBookingId');
-    const suffix = editId ? `?edit=${encodeURIComponent(editId)}` : '';
+    let suffix = '';
+    if (editInstantId) suffix = `?editInstant=${encodeURIComponent(editInstantId)}`;
+    else if (editId) suffix = `?edit=${encodeURIComponent(editId)}`;
     window.location.href = 'booking.html' + suffix;
 }
 
@@ -1747,6 +1764,12 @@ function applyLanguage() {
 
 document.addEventListener('DOMContentLoaded', function() {
     applyLanguage();
+});
+
+window.addEventListener('pageshow', function(e) {
+    if (e && e.persisted) {
+        window.location.reload();
+    }
 });
 
 if ('serviceWorker' in navigator) {
