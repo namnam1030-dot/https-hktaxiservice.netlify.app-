@@ -1675,25 +1675,11 @@ exports.handler = async function (event) {
         : (baseRemarks || '[預約單]');
 
       const editHistoryList = Array.isArray(bk.editHistory) ? bk.editHistory : [];
-      let logsWithEdits = [...mergedLogs];
-      editHistoryList.forEach((eh) => {
-        if (!eh) return;
-        const eBy = String(eh.by || '自助修改').trim();
-        const eAt = eh.at || null;
-        logsWithEdits = appendBookingDispatchLog(logsWithEdits, {
-          kind: 'edit',
-          by: eBy,
-          from: null,
-          to: null,
-          at: eAt,
-          timeLabel: eAt ? formatTimeHK(eAt) : '',
-          text: eBy === '自助修改' ? '已修改 · 自助修改' : `已修改 · ${eBy}`
-        });
-      });
-      logsWithEdits.sort((a, b) => {
-        const am = a?.at ? Date.parse(a.at) : 0;
-        const bm = b?.at ? Date.parse(b.at) : 0;
-        return (Number.isFinite(am) ? am : 0) - (Number.isFinite(bm) ? bm : 0);
+      const logsWithoutEdits = mergedLogs.filter((entry) => {
+        if (!entry) return false;
+        const k = String(entry.kind || '').trim().toLowerCase();
+        const t = String(entry.text || entry.note || '').trim();
+        return k !== 'edit' && k !== 'edited' && !/^已修改/.test(t);
       });
 
       const originalCreatedIso = bk.createdAtIso || bk.created_at || null;
@@ -1740,7 +1726,7 @@ exports.handler = async function (event) {
           last_edited_by: String(bk.lastEditedBy || '').trim() || null,
           last_edited_at: bk.lastEditedAtIso || null
         } : {})),
-        reassignment_logs: logsWithEdits
+        reassignment_logs: logsWithoutEdits
       };
 
       let inserted = null;
@@ -1916,24 +1902,14 @@ exports.handler = async function (event) {
           const curTg = String(syncRow.telegram_message_id || '').trim();
           const nextPickup = String(existingBk.pickup || existingBk.summary || '').trim();
           const nextDropoff = String(existingBk.dropoff || (existingBk.isManualCalendarBooking ? '日曆手動單' : '')).trim();
-          const calLogs = Array.isArray(existingBk.dispatchLogs) ? [...existingBk.dispatchLogs] : [];
-          if (Array.isArray(existingBk.editHistory)) {
-            existingBk.editHistory.forEach((eh) => {
-              if (!eh) return;
-              const eBy = String(eh.by || '自助修改').trim();
-              const eAt = eh.at || null;
-              calLogs.push({
-                kind: 'edit',
-                by: eBy,
-                from: null,
-                to: null,
-                at: eAt,
-                timeLabel: eAt ? formatTimeHK(eAt) : '',
-                text: eBy === '自助修改' ? '已修改 · 自助修改' : `已修改 · ${eBy}`
-              });
-            });
-          }
-          const dbLogs = Array.isArray(syncRow.dispatch_logs) ? syncRow.dispatch_logs : [];
+          const filterOutEditLogs = (arr) => (Array.isArray(arr) ? arr : []).filter((entry) => {
+            if (!entry) return false;
+            const k = String(entry.kind || '').trim().toLowerCase();
+            const t = String(entry.text || entry.note || '').trim();
+            return k !== 'edit' && k !== 'edited' && !/^已修改/.test(t);
+          });
+          const calLogs = filterOutEditLogs(existingBk.dispatchLogs);
+          const dbLogs = filterOutEditLogs(syncRow.dispatch_logs);
           const mergedLogs = mergeBookingDispatchLogLists(dbLogs, calLogs);
           if (mergedLogs.length > 0) {
             existingBk.dispatchLogs = mergedLogs;
