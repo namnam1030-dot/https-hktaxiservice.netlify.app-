@@ -466,32 +466,15 @@ function extractHkPhoneFromText(text) {
 }
 
 function compareBookingsPriorityServer(a, b) {
-  const isInProg = (bk) => {
-    const st = String(bk?.dispatchStatus || '').trim().toLowerCase();
-    return Boolean(
-      st === 'assigned' || st === 'claimed' || st === 'shipped' || st === 'contacted' || st === 'in_progress' ||
-      String(bk?.assignedDriverName || '').trim() || bk?.shipped || bk?.contacted
-    );
-  };
-  const aInProg = isInProg(a) ? 1 : 0;
-  const bInProg = isInProg(b) ? 1 : 0;
-  if (aInProg !== bInProg) return aInProg - bInProg;
-
   const aStart = a?.startIso ? Date.parse(a.startIso) : NaN;
   const bStart = b?.startIso ? Date.parse(b.startIso) : NaN;
   const aStartVal = Number.isFinite(aStart) ? aStart : Number.MAX_SAFE_INTEGER;
   const bStartVal = Number.isFinite(bStart) ? bStart : Number.MAX_SAFE_INTEGER;
 
+  if (aStartVal !== bStartVal) return aStartVal - bStartVal;
+
   const aCreated = Date.parse(a?.createdAtIso || a?.startIso || '') || 0;
   const bCreated = Date.parse(b?.createdAtIso || b?.startIso || '') || 0;
-
-  if (aInProg === 0) {
-    const placedDiff = bCreated - aCreated;
-    if (Math.abs(placedDiff) > 60 * 1000) return placedDiff;
-    return aStartVal - bStartVal;
-  }
-
-  if (aStartVal !== bStartVal) return aStartVal - bStartVal;
   return bCreated - aCreated;
 }
 
