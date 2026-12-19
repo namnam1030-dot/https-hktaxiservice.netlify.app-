@@ -597,11 +597,23 @@ export default async function handler() {
       return true;
     }
 
-    const hasFcm = Boolean(process.env.FIREBASE_SERVICE_ACCOUNT);
+    let firebaseSaRaw = String(process.env.FIREBASE_SERVICE_ACCOUNT || '').trim();
+    if (!firebaseSaRaw) {
+      try {
+        const secretRows = await sbRequest(
+          'app_secrets?key=eq.FIREBASE_SERVICE_ACCOUNT&select=value&limit=1'
+        );
+        if (Array.isArray(secretRows) && secretRows[0] && secretRows[0].value) {
+          firebaseSaRaw = String(secretRows[0].value).trim();
+        }
+      } catch {}
+    }
+
+    const hasFcm = Boolean(firebaseSaRaw);
     let fcmAuthCtx = null;
     if (hasFcm) {
       try {
-        const fcmCreds = parseServiceAccountJson(process.env.FIREBASE_SERVICE_ACCOUNT);
+        const fcmCreds = parseServiceAccountJson(firebaseSaRaw);
         if (fcmCreds && fcmCreds.project_id && fcmCreds.private_key) {
           const fcmAuth = new google.auth.GoogleAuth({
             credentials: fcmCreds,
