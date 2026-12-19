@@ -21,6 +21,8 @@ if (hasVapidPublic && hasVapidPrivate) {
 const MAX_PIN_ATTEMPTS = 3;
 const PIN_LOCK_DURATION_MS = 15 * 60 * 1000;
 const memoryRateLimitStore = new Map();
+let cachedFirebaseSaRaw = undefined;
+let cachedFirebaseSaFetchedAtMs = 0;
 
 function getClientIp(event) {
   const h = (event && event.headers) || {};
@@ -2523,10 +2525,38 @@ exports.handler = async function (event) {
     };
   }
 
-  async function getFcmAuthContext() {
-    if (!googleApi || !process.env.FIREBASE_SERVICE_ACCOUNT) return null;
+  async function resolveFirebaseServiceAccountRaw() {
+    if (process.env.FIREBASE_SERVICE_ACCOUNT && String(process.env.FIREBASE_SERVICE_ACCOUNT).trim()) {
+      return String(process.env.FIREBASE_SERVICE_ACCOUNT).trim();
+    }
+    const nowMs = Date.now();
+    const ttlMs = cachedFirebaseSaRaw ? 10 * 60 * 1000 : 60 * 1000;
+    if (cachedFirebaseSaRaw !== undefined && nowMs - cachedFirebaseSaFetchedAtMs < ttlMs) {
+      return cachedFirebaseSaRaw;
+    }
     try {
-      const credentials = parseServiceAccountJson(process.env.FIREBASE_SERVICE_ACCOUNT);
+      const rows = await sbRequest(
+        'app_secrets?key=eq.FIREBASE_SERVICE_ACCOUNT&select=value&limit=1'
+      );
+      const val = Array.isArray(rows) && rows[0] && rows[0].value
+        ? String(rows[0].value).trim()
+        : '';
+      cachedFirebaseSaRaw = val || null;
+      cachedFirebaseSaFetchedAtMs = nowMs;
+      return cachedFirebaseSaRaw;
+    } catch (e) {
+      cachedFirebaseSaRaw = null;
+      cachedFirebaseSaFetchedAtMs = nowMs;
+      return null;
+    }
+  }
+
+  async function getFcmAuthContext() {
+    if (!googleApi) return null;
+    const rawSa = await resolveFirebaseServiceAccountRaw();
+    if (!rawSa) return null;
+    try {
+      const credentials = parseServiceAccountJson(rawSa);
       if (!credentials || !credentials.project_id || !credentials.private_key) return null;
       const auth = new googleApi.auth.GoogleAuth({
         credentials,
@@ -2544,7 +2574,7 @@ exports.handler = async function (event) {
   }
 
   async function sendFcmDataPushToUsers(eligibleUserIds, dataPayload, ttlSeconds = 1800) {
-    if (!eligibleUserIds || eligibleUserIds.size === 0 || !process.env.FIREBASE_SERVICE_ACCOUNT) {
+    if (!eligibleUserIds || eligibleUserIds.size === 0) {
       return { sentCount: 0, failedCount: 0, expiredCount: 0 };
     }
     const fcmCtx = await getFcmAuthContext();
@@ -2620,7 +2650,8 @@ exports.handler = async function (event) {
 
   async function broadcastNewOrderPush(order, options = {}) {
     const hasWebPush = Boolean(process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY);
-    const hasFcm = Boolean(googleApi && process.env.FIREBASE_SERVICE_ACCOUNT);
+    const firebaseSaRaw = googleApi ? await resolveFirebaseServiceAccountRaw() : null;
+    const hasFcm = Boolean(googleApi && firebaseSaRaw);
     if ((!hasWebPush && !hasFcm) || !order) {
       return { sentCount: 0, failedCount: 0, skipped: 'missing_config' };
     }
