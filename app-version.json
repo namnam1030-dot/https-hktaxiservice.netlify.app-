@@ -1,0 +1,7 @@
+{
+  "versionCode": 2,
+  "versionName": "1.0.2",
+  "apkUrl": "https://hktaxiservice-test.netlify.app/hktaxi-driver.apk",
+  "notes": "換上專屬 icon.jpeg 圖示、修正新單語音重覆播報、新增 App 內檢查更新功能",
+  "forceUpdate": false
+}

@@ -1699,6 +1699,13 @@ let swListenersBound = false;
 
 async function registerAppServiceWorker() {
   if (!('serviceWorker' in navigator)) return null;
+  if (isNativeAndroidApp()) {
+    try {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      regs.forEach(r => r.unregister().catch(() => {}));
+    } catch (e) {}
+    return null;
+  }
   if (!swListenersBound) {
     swListenersBound = true;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -1770,6 +1777,203 @@ function isNativeAndroidApp() {
     return false;
   }
 }
+
+let cachedNativeAppVersion = null;
+let latestRemoteAppRelease = null;
+let hasAutoCheckedAppUpdate = false;
+
+function getNativeAppVersionInfo() {
+  if (!isNativeAndroidApp()) return null;
+  if (cachedNativeAppVersion) return cachedNativeAppVersion;
+  try {
+    if (typeof window.TaxiNative.getAppVersionInfo === 'function') {
+      const parsed = JSON.parse(window.TaxiNative.getAppVersionInfo() || '{}');
+      cachedNativeAppVersion = {
+        versionCode: Number(parsed.versionCode || 1) || 1,
+        versionName: String(parsed.versionName || '1.0.0').trim(),
+        packageName: String(parsed.packageName || '').trim()
+      };
+      return cachedNativeAppVersion;
+    }
+  } catch (e) {}
+  cachedNativeAppVersion = { versionCode: 1, versionName: '1.0.0', packageName: '' };
+  return cachedNativeAppVersion;
+}
+
+function setNativeUpdateStatusText(msg, tone = 'muted') {
+  const el = document.getElementById('native-app-update-status');
+  if (!el) return;
+  el.textContent = msg || '';
+  if (tone === 'ok') el.style.color = 'var(--green)';
+  else if (tone === 'err') el.style.color = 'var(--red)';
+  else if (tone === 'warn') el.style.color = 'var(--fare-color)';
+  else el.style.color = 'var(--text-muted)';
+}
+
+function ensureNativeAppUpdateUI() {
+  if (!isNativeAndroidApp()) return;
+  const drawer = document.getElementById('settings-drawer');
+  if (drawer && !document.getElementById('native-app-update-section')) {
+    const ver = getNativeAppVersionInfo();
+    const sec = document.createElement('div');
+    sec.id = 'native-app-update-section';
+    sec.style.cssText = 'margin-top:12px; padding-top:12px; border-top:1px solid rgba(148,163,184,0.25);';
+    sec.innerHTML = `
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px;">
+        <span style="font-size:0.86rem; font-weight:800;"><i class="fa-solid fa-arrows-rotate"></i> App 版本與更新</span>
+        <span id="native-app-version-label" style="font-size:0.8rem; opacity:0.8;">v${escapeDriverHtml(ver.versionName)} (Build ${ver.versionCode})</span>
+      </div>
+      <div id="native-app-update-status" style="font-size:0.8rem; margin-bottom:8px; color:var(--text-muted);">如有原生功能或圖示更新，可在此一鍵檢查</div>
+      <div style="display:flex; gap:8px;">
+        <button type="button" id="check-native-update-btn" class="btn-secondary" style="flex:1; padding:9px 12px; border-radius:10px; font-weight:800; font-size:0.88rem;" onclick="checkNativeAppUpdate(true)">
+          <i class="fa-solid fa-cloud-arrow-down"></i> 檢查 App 更新
+        </button>
+        <button type="button" id="start-native-update-btn" class="btn-accept hidden" style="flex:1; padding:9px 12px; border-radius:10px; font-weight:800; font-size:0.88rem;" onclick="triggerNativeApkDownload()">
+          <i class="fa-solid fa-download"></i> 立即更新
+        </button>
+      </div>
+    `;
+    const changePinSec = document.getElementById('change-pin-settings-section');
+    if (changePinSec && changePinSec.parentNode === drawer) {
+      drawer.insertBefore(sec, changePinSec);
+    } else {
+      drawer.appendChild(sec);
+    }
+  }
+}
+
+function showNativeUpdateBanner(releaseInfo) {
+  if (!releaseInfo || !document.body) return;
+  let banner = document.getElementById('native-app-update-banner');
+  if (!banner) {
+    banner = document.createElement('div');
+    banner.id = 'native-app-update-banner';
+    banner.style.cssText = [
+      'position:fixed', 'bottom:14px', 'left:12px', 'right:12px',
+      'z-index:9997', 'background:#18181B', 'color:#FFFFFF',
+      'border:2px solid #FACC15', 'border-radius:14px',
+      'padding:12px 14px', 'box-shadow:0 12px 30px rgba(0,0,0,0.45)',
+      'display:flex', 'align-items:center', 'justify-content:space-between', 'gap:10px'
+    ].join(';');
+    document.body.appendChild(banner);
+  }
+  const notesHtml = releaseInfo.notes
+    ? `<div style="font-size:0.78rem; opacity:0.85; margin-top:2px;">${escapeDriverHtml(releaseInfo.notes)}</div>`
+    : '';
+  banner.innerHTML = `
+    <div style="min-width:0; flex:1;">
+      <div style="font-weight:900; font-size:0.9rem; color:#FACC15;">
+        <i class="fa-solid fa-circle-arrow-up"></i> 發現新版 App v${escapeDriverHtml(releaseInfo.versionName)}
+      </div>
+      ${notesHtml}
+    </div>
+    <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+      <button type="button" onclick="triggerNativeApkDownload()" style="background:#FACC15; color:#111827; border:none; border-radius:9px; padding:8px 12px; font-weight:900; font-size:0.84rem; cursor:pointer;">立即更新</button>
+      ${releaseInfo.forceUpdate ? '' : '<button type="button" onclick="dismissNativeUpdateBanner()" style="background:transparent; color:#9CA3AF; border:none; font-size:1.2rem; padding:4px 6px; cursor:pointer;" aria-label="稍後">&times;</button>'}
+    </div>
+  `;
+  banner.style.display = 'flex';
+}
+
+function dismissNativeUpdateBanner() {
+  const banner = document.getElementById('native-app-update-banner');
+  if (banner) banner.style.display = 'none';
+}
+
+async function checkNativeAppUpdate(isManual = false) {
+  if (!isNativeAndroidApp()) return;
+  ensureNativeAppUpdateUI();
+  const localVer = getNativeAppVersionInfo();
+  const checkBtn = document.getElementById('check-native-update-btn');
+  const installBtn = document.getElementById('start-native-update-btn');
+
+  if (isManual) {
+    if (checkBtn) checkBtn.disabled = true;
+    setNativeUpdateStatusText('正在檢查最新版本...', 'muted');
+  }
+
+  try {
+    const res = await fetch(`/app-version.json?_t=${Date.now()}`, { cache: 'no-store' });
+    if (!res.ok) {
+      if (isManual) {
+        setNativeUpdateStatusText(`目前已是最新版本（v${localVer.versionName}）`, 'ok');
+      }
+      return;
+    }
+    const remote = await res.json();
+    const remoteCode = Number(remote?.versionCode || 0);
+    const remoteName = String(remote?.versionName || '').trim() || `Build ${remoteCode}`;
+    const apkUrl = String(remote?.apkUrl || '').trim();
+
+    if (remoteCode > localVer.versionCode && apkUrl) {
+      latestRemoteAppRelease = {
+        versionCode: remoteCode,
+        versionName: remoteName,
+        apkUrl,
+        notes: String(remote?.notes || '').trim(),
+        forceUpdate: Boolean(remote?.forceUpdate)
+      };
+      setNativeUpdateStatusText(
+        `發現新版本 v${remoteName}${latestRemoteAppRelease.notes ? `：${latestRemoteAppRelease.notes}` : ''}`,
+        'warn'
+      );
+      if (installBtn) installBtn.classList.remove('hidden');
+      showNativeUpdateBanner(latestRemoteAppRelease);
+    } else {
+      latestRemoteAppRelease = null;
+      if (installBtn) installBtn.classList.add('hidden');
+      dismissNativeUpdateBanner();
+      if (isManual) {
+        setNativeUpdateStatusText(`目前已是最新版本（v${localVer.versionName}）`, 'ok');
+      }
+    }
+  } catch (e) {
+    if (isManual) {
+      setNativeUpdateStatusText('檢查更新失敗，請稍後再試', 'err');
+    }
+  } finally {
+    if (checkBtn) checkBtn.disabled = false;
+  }
+}
+
+function triggerNativeApkDownload() {
+  if (!latestRemoteAppRelease || !latestRemoteAppRelease.apkUrl) {
+    checkNativeAppUpdate(true);
+    return;
+  }
+  const url = latestRemoteAppRelease.apkUrl;
+  setNativeUpdateStatusText('正在準備下載新版 APK...', 'warn');
+  if (isNativeAndroidApp() && typeof window.TaxiNative.downloadAndInstallApk === 'function') {
+    window.TaxiNative.downloadAndInstallApk(url);
+  } else if (isNativeAndroidApp() && typeof window.TaxiNative.openExternalUrl === 'function') {
+    window.TaxiNative.openExternalUrl(url);
+  } else {
+    window.open(url, '_blank');
+  }
+}
+
+window.onNativeUpdateProgress = function(percent, message) {
+  setNativeUpdateStatusText(message || `正在下載更新 (${percent}%)...`, 'warn');
+  const banner = document.getElementById('native-app-update-banner');
+  if (banner && banner.style.display !== 'none') {
+    const btn = banner.querySelector('button');
+    if (btn) btn.textContent = percent >= 100 ? '啟動安裝...' : `${percent}%`;
+  }
+};
+
+window.onNativeUpdateStatus = function(status, message) {
+  const tone = (status === 'error') ? 'err' : (status === 'installing' ? 'ok' : 'warn');
+  setNativeUpdateStatusText(message || '', tone);
+  if (status === 'need_permission') {
+    alert(message || '請先開啟「允許安裝未知應用程式」權限，返回後再按一次「立即更新」');
+  } else if (status === 'installing') {
+    dismissNativeUpdateBanner();
+  }
+};
+
+window.checkNativeAppUpdate = checkNativeAppUpdate;
+window.triggerNativeApkDownload = triggerNativeApkDownload;
+window.dismissNativeUpdateBanner = dismissNativeUpdateBanner;
 
 function syncNativeAndroidSoundSettings() {
   if (!isNativeAndroidApp()) return;
@@ -3048,6 +3252,7 @@ async function selectDriverToAssign(targetDriverLoginCode) {
 function toggleSettingsDrawer() {
   ensureAdminSoundSettingsUI();
   syncAdminSoundSettingsVisibility();
+  ensureNativeAppUpdateUI();
   ensureChangePinUI();
   syncChangePinSettingsVisibility();
   const drawer = document.getElementById('settings-drawer');
@@ -4045,10 +4250,16 @@ function dismissPendingVoiceAlertBanner() {
 
 function speakCantoneseText(text, options = {}) {
   if (!text) return false;
-  if (isNativeAndroidApp() && typeof window.TaxiNative.speakCantonese === 'function') {
+  if (isNativeAndroidApp()) {
     try {
-      window.TaxiNative.speakCantonese(String(text));
-      return true;
+      if (options.forcePreview && typeof window.TaxiNative.previewCantonese === 'function') {
+        window.TaxiNative.previewCantonese(String(text));
+        return true;
+      }
+      if (typeof window.TaxiNative.speakCantonese === 'function') {
+        window.TaxiNative.speakCantonese(String(text));
+        return true;
+      }
     } catch (e) {}
   }
   if (!('speechSynthesis' in window)) return false;
@@ -4199,7 +4410,8 @@ function playSingleAlertSound(choice, voiceType = 'instant', options = {}) {
       cancelExisting,
       rate: 1.02,
       targetTab: options.targetTab || '',
-      allowBlockedBanner: !forcePreview
+      allowBlockedBanner: !forcePreview,
+      forcePreview
     })) {
       return { played: true, isVoice: true, delayMs: 1800 };
     }
@@ -4833,6 +5045,11 @@ function enterDashboard() {
   switchTab(currentTab);
   updateAdminStatusBadges();
   syncPushSubscriptionForCurrentUser(false);
+  if (isNativeAndroidApp() && !hasAutoCheckedAppUpdate) {
+    hasAutoCheckedAppUpdate = true;
+    ensureNativeAppUpdateUI();
+    setTimeout(() => checkNativeAppUpdate(false), 2500);
+  }
   refreshOrders();
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = setInterval(refreshOrders, 3000);
@@ -4940,7 +5157,8 @@ async function refreshOrders() {
       if (liveModifiedCount > 0) {
         alertEvents.push({ category: 'modified', voiceType: 'modified' });
       }
-      if (alertEvents.length > 0) {
+      const suppressBackgroundWebAudioInNativeApk = isNativeAndroidApp() && document.visibilityState !== 'visible';
+      if (alertEvents.length > 0 && !suppressBackgroundWebAudioInNativeApk) {
         playAlertEventsQueue(alertEvents, false);
         triggerNewOrderAlert();
       }
