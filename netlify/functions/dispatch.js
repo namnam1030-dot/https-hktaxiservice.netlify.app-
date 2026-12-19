@@ -2488,8 +2488,140 @@ exports.handler = async function (event) {
     };
   }
 
+  async function handleSaveFcmToken(body) {
+    const userId = String(body.userId || '').trim();
+    const token = String(body.token || body.fcmToken || '').trim();
+    const platform = String(body.platform || 'android').trim().toLowerCase() || 'android';
+
+    if (!userId || !isUuid(userId) || !token) {
+      return {
+        statusCode: 400,
+        headers,
+        body: JSON.stringify({ success: false, error: '缺少必要嘅 FCM Token 或 userId' })
+      };
+    }
+
+    const savedRows = await sbRequest('fcm_tokens?on_conflict=token', {
+      method: 'POST',
+      headers: {
+        Prefer: 'resolution=merge-duplicates,return=representation'
+      },
+      body: JSON.stringify([
+        {
+          user_id: userId,
+          token,
+          platform,
+          updated_at: new Date().toISOString()
+        }
+      ])
+    });
+
+    return {
+      statusCode: 200,
+      headers,
+      body: JSON.stringify({ success: true, count: Array.isArray(savedRows) ? savedRows.length : 0 })
+    };
+  }
+
+  async function getFcmAuthContext() {
+    if (!googleApi || !process.env.FIREBASE_SERVICE_ACCOUNT) return null;
+    try {
+      const credentials = parseServiceAccountJson(process.env.FIREBASE_SERVICE_ACCOUNT);
+      if (!credentials || !credentials.project_id || !credentials.private_key) return null;
+      const auth = new googleApi.auth.GoogleAuth({
+        credentials,
+        scopes: ['https://www.googleapis.com/auth/firebase.messaging']
+      });
+      const client = await auth.getClient();
+      const tokenRes = await client.getAccessToken();
+      const accessToken = typeof tokenRes === 'string' ? tokenRes : tokenRes?.token;
+      if (!accessToken) return null;
+      return { projectId: credentials.project_id, accessToken };
+    } catch (e) {
+      console.warn('[FCM AUTH ERR]', e?.message || e);
+      return null;
+    }
+  }
+
+  async function sendFcmDataPushToUsers(eligibleUserIds, dataPayload, ttlSeconds = 1800) {
+    if (!eligibleUserIds || eligibleUserIds.size === 0 || !process.env.FIREBASE_SERVICE_ACCOUNT) {
+      return { sentCount: 0, failedCount: 0, expiredCount: 0 };
+    }
+    const fcmCtx = await getFcmAuthContext();
+    if (!fcmCtx) return { sentCount: 0, failedCount: 0, expiredCount: 0 };
+
+    const tokenRows = await sbRequest('fcm_tokens?select=id,user_id,token&limit=500').catch(() => []);
+    const targetTokens = (Array.isArray(tokenRows) ? tokenRows : []).filter((r) =>
+      r && r.token && eligibleUserIds.has(String(r.user_id))
+    );
+    if (targetTokens.length === 0) {
+      return { sentCount: 0, failedCount: 0, expiredCount: 0 };
+    }
+
+    const endpointUrl = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(fcmCtx.projectId)}/messages:send`;
+    const stringData = {};
+    Object.entries(dataPayload || {}).forEach(([k, v]) => {
+      stringData[String(k)] = v === undefined || v === null ? '' : String(v);
+    });
+
+    let sentCount = 0;
+    let failedCount = 0;
+    const expiredTokens = [];
+
+    await Promise.all(
+      targetTokens.map(async (row) => {
+        try {
+          const res = await fetch(endpointUrl, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${fcmCtx.accessToken}`,
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+              message: {
+                token: row.token,
+                android: {
+                  priority: 'HIGH',
+                  ttl: `${Math.max(60, Number(ttlSeconds) || 1800)}s`
+                },
+                data: stringData
+              }
+            })
+          });
+          if (res.ok) {
+            sentCount += 1;
+          } else {
+            failedCount += 1;
+            const errBody = await res.text().catch(() => '');
+            if (res.status === 404 || /UNREGISTERED|NOT_FOUND|INVALID_ARGUMENT/i.test(errBody)) {
+              expiredTokens.push(row.token);
+            }
+          }
+        } catch (err) {
+          failedCount += 1;
+          console.warn('[FCM SEND FAIL]', err?.message || err);
+        }
+      })
+    );
+
+    if (expiredTokens.length > 0) {
+      const uniqueExpired = [...new Set(expiredTokens)];
+      await Promise.all(
+        uniqueExpired.map((tk) =>
+          sbRequest(`fcm_tokens?token=eq.${encodeURIComponent(tk)}`, {
+            method: 'DELETE'
+          }).catch(() => {})
+        )
+      );
+    }
+
+    return { sentCount, failedCount, expiredCount: expiredTokens.length };
+  }
+
   async function broadcastNewOrderPush(order, options = {}) {
-    if (!process.env.VAPID_PUBLIC_KEY || !process.env.VAPID_PRIVATE_KEY || !order) {
+    const hasWebPush = Boolean(process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY);
+    const hasFcm = Boolean(googleApi && process.env.FIREBASE_SERVICE_ACCOUNT);
+    if ((!hasWebPush && !hasFcm) || !order) {
       return { sentCount: 0, failedCount: 0, skipped: 'missing_config' };
     }
 
@@ -2532,17 +2664,13 @@ exports.handler = async function (event) {
       return { sentCount: 0, failedCount: 0, skipped: 'no_eligible_users' };
     }
 
-    const subs = await sbRequest(
-      'push_subscriptions?select=id,user_id,endpoint,p256dh,auth&limit=500'
-    ).catch(() => []);
+    const subs = hasWebPush
+      ? await sbRequest('push_subscriptions?select=id,user_id,endpoint,p256dh,auth&limit=500').catch(() => [])
+      : [];
 
     const targetSubs = (Array.isArray(subs) ? subs : []).filter((s) =>
       eligibleUserIds.has(String(s.user_id))
     );
-
-    if (targetSubs.length === 0) {
-      return { sentCount: 0, failedCount: 0, skipped: 'no_subscriptions' };
-    }
 
     const rawPickup = String(order.pickup || '').trim();
     const rawDropoff = String(order.dropoff || '').trim();
@@ -2605,41 +2733,77 @@ exports.handler = async function (event) {
       url: `/driver.html?tab=${targetTab}`
     });
 
+    const fcmCategory = isDriverContactReminder
+      ? 'driver_contact'
+      : (isReminder30 ? 'unshipped' : (options.isModified ? 'modified' : (isBooking ? 'booking' : 'instant')));
+    let ttsText = '有新即時訂單，請盡快接單';
+    if (fcmCategory === 'driver_contact') {
+      ttsText = '有預約單將於三十分鐘內出發，尚未聯絡客人，請盡快聯絡';
+    } else if (fcmCategory === 'unshipped') {
+      ttsText = isReminder30Repeat
+        ? '有未出貨預約單即將出發，請盡快出貨'
+        : '有預約單將於三十分鐘內出發，請盡快跟進';
+    } else if (fcmCategory === 'modified') {
+      ttsText = '有訂單修改，請留意';
+    } else if (fcmCategory === 'booking') {
+      ttsText = '有新預約訂單，請盡快查看';
+    }
+
     const expiredEndpoints = [];
     let sentCount = 0;
     let failedCount = 0;
 
-    await Promise.all(
-      targetSubs.map(async (row) => {
-        try {
-          await webpush.sendNotification(
-            {
-              endpoint: row.endpoint,
-              keys: {
-                p256dh: row.p256dh,
-                auth: row.auth
+    const webPushTask = hasWebPush && targetSubs.length > 0
+      ? Promise.all(
+          targetSubs.map(async (row) => {
+            try {
+              await webpush.sendNotification(
+                {
+                  endpoint: row.endpoint,
+                  keys: {
+                    p256dh: row.p256dh,
+                    auth: row.auth
+                  }
+                },
+                payload,
+                {
+                  TTL: isBooking ? 3600 : 1800,
+                  headers: { Urgency: 'high' }
+                }
+              );
+              sentCount += 1;
+            } catch (err) {
+              failedCount += 1;
+              console.warn('[WEB PUSH SEND FAIL]', {
+                userId: row.user_id,
+                statusCode: err && err.statusCode,
+                message: err && err.message
+              });
+              if (err && (err.statusCode === 404 || err.statusCode === 410)) {
+                expiredEndpoints.push(row.endpoint);
               }
-            },
-            payload,
-            {
-              TTL: isBooking ? 3600 : 1800,
-              headers: { Urgency: 'high' }
             }
-          );
-          sentCount += 1;
-        } catch (err) {
-          failedCount += 1;
-          console.warn('[WEB PUSH SEND FAIL]', {
-            userId: row.user_id,
-            statusCode: err && err.statusCode,
-            message: err && err.message
-          });
-          if (err && (err.statusCode === 404 || err.statusCode === 410)) {
-            expiredEndpoints.push(row.endpoint);
-          }
-        }
-      })
-    );
+          })
+        )
+      : Promise.resolve();
+
+    const fcmTask = hasFcm
+      ? sendFcmDataPushToUsers(
+          eligibleUserIds,
+          {
+            category: fcmCategory,
+            title: titleText,
+            body: bodyText,
+            ttsText,
+            bookingId: String(bookingId),
+            tab: targetTab,
+            tag: `${pushTagPrefix}-${bookingId}`
+          },
+          isBooking ? 3600 : 1800
+        )
+      : Promise.resolve({ sentCount: 0, failedCount: 0, expiredCount: 0 });
+
+    const [, fcmRes] = await Promise.all([webPushTask, fcmTask]);
 
     if (expiredEndpoints.length > 0) {
       const uniqueExpired = [...new Set(expiredEndpoints)];
@@ -2656,7 +2820,8 @@ exports.handler = async function (event) {
       orderType: isBooking ? 'booking' : 'instant',
       sentCount,
       failedCount,
-      expiredCount: expiredEndpoints.length
+      expiredCount: expiredEndpoints.length,
+      fcm: fcmRes
     };
   }
 
@@ -3523,6 +3688,10 @@ exports.handler = async function (event) {
 
       if (action === 'save_push_subscription') {
         return await handleSavePushSubscription(body);
+      }
+
+      if (action === 'save_fcm_token') {
+        return await handleSaveFcmToken(body);
       }
 
       if (action === 'notify_new_order') {
