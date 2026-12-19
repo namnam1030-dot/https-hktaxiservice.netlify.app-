@@ -4352,14 +4352,14 @@ function getCantoneseVoiceTextForAlert(alertType) {
     instant: '有新即時訂單，請盡快接單',
     booking: '有新預約訂單，請盡快查看',
     both: '有新即時及預約訂單，請盡快查看',
-    unshipped: '有未出貨預約單即將出發，請盡快出貨',
-    reminder30: '有預約單將於三十分鐘內出發，請盡快跟進',
-    reminder30_repeat: '有未出貨預約單即將出發，請盡快出貨',
-    instant_reminder30: '有新即時訂單，同埋有未出貨預約單將於三十分鐘內出發，請盡快查看',
-    booking_reminder30: '有新預約訂單，同埋有未出貨預約單將於三十分鐘內出發，請盡快查看',
-    all: '有新即時及預約訂單，同埋有未出貨預約單將於三十分鐘內出發，請盡快查看',
+    unshipped: '有未出貨預約訂單即將出發，請盡快出貨',
+    reminder30: '有預約訂單將於三十分鐘內出發，請盡快跟進',
+    reminder30_repeat: '有未出貨預約訂單即將出發，請盡快出貨',
+    instant_reminder30: '有新即時訂單，同埋有未出貨預約訂單將於三十分鐘內出發，請盡快查看',
+    booking_reminder30: '有新預約訂單，同埋有未出貨預約訂單將於三十分鐘內出發，請盡快查看',
+    all: '有新即時及預約訂單，同埋有未出貨預約訂單將於三十分鐘內出發，請盡快查看',
     modified: '有訂單修改，請留意',
-    driver_contact: '有預約單將於三十分鐘內出發，尚未聯絡客人，請盡快聯絡'
+    driver_contact: '有預約訂單將於三十分鐘內出發，尚未聯絡客人，請盡快聯絡'
   };
   return voiceMap[alertType] || voiceMap.instant;
 }
