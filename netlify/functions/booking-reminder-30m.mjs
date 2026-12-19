@@ -198,7 +198,7 @@ async function sbRequest(path, options = {}) {
   return data;
 }
 
-const COMPACT_CODE_TO_KIND = { f: 'follow', c: 'claim', a: 'assign', r: 'reassign', x: 'release', s: 'shipped', d: 'complete', k: 'cancel' };
+const COMPACT_CODE_TO_KIND = { f: 'follow', c: 'claim', a: 'assign', r: 'reassign', x: 'release', s: 'shipped', t: 'contacted', d: 'complete', k: 'cancel' };
 
 function decodeCalendarDispatchLogs(rawStr) {
   let parsed = [];
@@ -220,6 +220,7 @@ function decodeCalendarDispatchLogs(rawStr) {
       else if (kind === 'reassign') text = target ? `已改派 · ${by} → ${target}` : `已改派 · ${by}`;
       else if (kind === 'release') text = target ? `已放出 · ${by}（${target}）` : `已放出 · ${by}`;
       else if (kind === 'shipped') text = `已出貨 · ${by || '管理員'}`;
+      else if (kind === 'contacted') text = `已成功聯絡 · ${by || '司機'}`;
       else if (kind === 'complete') text = `已完成 · ${by || '同事'}`;
       else if (kind === 'cancel') text = `已取消 · ${by || '同事'}`;
       return { kind, by: by || null, from: kind === 'release' ? (target || null) : null, to: (kind === 'assign' || kind === 'reassign') ? (target || null) : null, at, timeLabel, text };
@@ -373,7 +374,7 @@ async function syncManuallyDeletedCalendarBookings(calendar, calendarItems, nowM
     .filter((ev) => {
       const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
       const ds = String(priv.dispatchStatus || '').trim().toLowerCase();
-      if (ds === 'completed' || ds === 'contacted' || ds === 'cancelled' || ds === 'canceled' || Boolean(priv.contactedAt || priv.completedAt)) {
+      if (ds === 'completed' || ds === 'cancelled' || ds === 'canceled' || Boolean(priv.completedAt)) {
         return false;
       }
       return !activeSyncIdSet.has(String(ev.id).trim());
@@ -448,7 +449,7 @@ async function syncManuallyDeletedCalendarBookings(calendar, calendarItems, nowM
     if (existingEv) {
       const priv = (existingEv.extendedProperties && existingEv.extendedProperties.private) || {};
       const ds = String(priv.dispatchStatus || '').trim().toLowerCase();
-      if (ds === 'completed' || ds === 'contacted' || Boolean(priv.contactedAt || priv.completedAt)) {
+      if (ds === 'completed' || Boolean(priv.completedAt)) {
         await sbRequest(`booking_calendar_sync?calendar_event_id=eq.${encodeURIComponent(evId)}`, {
           method: 'PATCH',
           body: JSON.stringify({ status: 'completed', updated_at: nowIso })
@@ -575,30 +576,61 @@ export default async function handler() {
     // 1. 檢查並同步日曆手動刪除嘅預約單（歸檔至已取消 + 刪除 TG / Discord 訊息）
     const manualDeletedSynced = await syncManuallyDeletedCalendarBookings(calendar, items, nowMs).catch(() => 0);
 
-    // 2. 檢查「的士預約」日曆內 30 分鐘內出發且尚未「已出貨」嘅預約單：每 5 分鐘繼續提醒管理員直至按下已出貨
+    // 2. 檢查「的士預約」日曆內 30 分鐘內出發嘅預約單：
+    //    (a) 未指派司機且尚未「已出貨」→ 每 5 分鐘提醒管理員直至已出貨（已指派司機則唔再響管理員）
+    //    (b) 已指派司機但司機尚未按「已成功聯絡」→ 每 5 分鐘提醒該司機直至按下已成功聯絡
     const REMINDER30_COOLDOWN_MS = 4.5 * 60 * 1000;
-    const dueBookings = items.filter((ev) => {
+
+    function isPrivAssignedToDriver(priv, adminIdSet) {
+      const st = String(priv.dispatchStatus || '').trim().toLowerCase();
+      if (st === 'pending' || st === 'open' || st === 'released' || st === 'completed' || st === 'cancelled' || st === 'canceled') {
+        return false;
+      }
+      if (priv.claimedByAdmin === 'true') return false;
+      const hasAssigned = Boolean(
+        String(priv.assignedDriverId || priv.assignedDriverLoginCode || priv.assignedDriverName || '').trim()
+      );
+      if (!hasAssigned) return false;
+      if (priv.claimedByAdmin !== 'false' && priv.assignedDriverId && adminIdSet.has(String(priv.assignedDriverId))) {
+        return false;
+      }
+      return true;
+    }
+
+    let profilesList = [];
+    let subsList = [];
+    if (hasVapid) {
+      const [activeProfiles, allSubs] = await Promise.all([
+        sbRequest('profiles?select=id,login_code,display_name,role,is_active,is_approved&limit=200').catch(() => []),
+        sbRequest('push_subscriptions?select=id,user_id,endpoint,p256dh,auth&limit=500').catch(() => [])
+      ]);
+      profilesList = Array.isArray(activeProfiles) ? activeProfiles : [];
+      subsList = Array.isArray(allSubs) ? allSubs : [];
+    }
+
+    const adminIdSet = new Set(
+      profilesList
+        .filter((p) => p && p.is_active !== false && String(p.role || '').toLowerCase() === 'admin')
+        .map((p) => String(p.id))
+    );
+
+    const dueAdminBookings = items.filter((ev) => {
       if (!isCalendarTaxiBookingEvent(ev)) return false;
       const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
       const desc = String(ev.description || '');
-
       const st = String(priv.dispatchStatus || '').trim().toLowerCase();
+
+      if (st === 'completed' || st === 'cancelled' || st === 'canceled' || st === 'cancelled_by_customer' || Boolean(priv.completedAt)) {
+        return false;
+      }
+      // 已指派俾司機嘅預約單，管理員唔再收未出貨提示
+      if (isPrivAssignedToDriver(priv, adminIdSet)) return false;
+
       const isShipped =
         st === 'shipped' ||
         Boolean(priv.shippedAt || priv.shippedByName) ||
         /\[已出貨/.test(desc);
       if (isShipped) return false;
-
-      if (
-        st === 'completed' ||
-        st === 'contacted' ||
-        st === 'cancelled' ||
-        st === 'canceled' ||
-        st === 'cancelled_by_customer' ||
-        Boolean(priv.contactedAt || priv.completedAt)
-      ) {
-        return false;
-      }
 
       const startMs = parseBookingStartMs(ev, priv);
       if (startMs === null) return false;
@@ -612,20 +644,65 @@ export default async function handler() {
       return true;
     });
 
+    const dueDriverContactBookings = items.filter((ev) => {
+      if (!isCalendarTaxiBookingEvent(ev)) return false;
+      const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
+      const st = String(priv.dispatchStatus || '').trim().toLowerCase();
+
+      if (st === 'completed' || st === 'cancelled' || st === 'canceled' || st === 'cancelled_by_customer' || Boolean(priv.completedAt)) {
+        return false;
+      }
+      if (!isPrivAssignedToDriver(priv, adminIdSet)) return false;
+
+      const rawContactedBy = String(priv.contactedByName || '').trim();
+      const hasDriverContacted =
+        st === 'contacted' ||
+        (Boolean(priv.contactedAt || rawContactedBy) && rawContactedBy !== '系統自動完成');
+      if (hasDriverContacted) return false;
+
+      const startMs = parseBookingStartMs(ev, priv);
+      if (startMs === null) return false;
+      const diffMs = startMs - nowMs;
+      if (!(diffMs > 0 && diffMs <= 30 * 60 * 1000)) return false;
+
+      const lastSentMs = priv.driverContactRemLastSentAt ? Date.parse(priv.driverContactRemLastSentAt) : NaN;
+      if (Number.isFinite(lastSentMs) && nowMs - lastSentMs < REMINDER30_COOLDOWN_MS) {
+        return false;
+      }
+      return true;
+    });
+
     let totalSent = 0;
     let totalFailed = 0;
     const expiredEndpoints = new Set();
 
-    if (hasVapid && dueBookings.length > 0) {
-      const [activeProfiles, allSubs] = await Promise.all([
-        sbRequest('profiles?select=id,role,is_active,is_approved&limit=200').catch(() => []),
-        sbRequest('push_subscriptions?select=id,user_id,endpoint,p256dh,auth&limit=500').catch(() => [])
-      ]);
+    async function sendPushToSubs(targetSubs, payload) {
+      await Promise.all(
+        targetSubs.map(async (row) => {
+          try {
+            await webpush.sendNotification(
+              {
+                endpoint: row.endpoint,
+                keys: { p256dh: row.p256dh, auth: row.auth }
+              },
+              payload,
+              { TTL: 1800, headers: { Urgency: 'high' } }
+            );
+            totalSent += 1;
+          } catch (err) {
+            totalFailed += 1;
+            if (err && (err.statusCode === 404 || err.statusCode === 410)) {
+              expiredEndpoints.add(row.endpoint);
+            }
+          }
+        })
+      );
+    }
 
-      const profilesList = Array.isArray(activeProfiles) ? activeProfiles : [];
-      const subsList = Array.isArray(allSubs) ? allSubs : [];
+    if (hasVapid && (dueAdminBookings.length > 0 || dueDriverContactBookings.length > 0)) {
+      const nowIso = new Date(nowMs).toISOString();
 
-      for (const ev of dueBookings) {
+      for (const ev of dueAdminBookings) {
         const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
         const bookingId = String(priv.bookingId || buildManualCalendarCode(ev.id) || '').trim();
         const rawPickup = String(priv.pickup || '').trim();
@@ -641,7 +718,6 @@ export default async function handler() {
         const minutesLeft = startMs !== null ? Math.max(1, Math.ceil((startMs - nowMs) / 60000)) : 0;
         const prevCount = Number(priv.reminder30Count || 0) || (priv.reminder30Sent === 'true' ? 1 : 0);
         const nextCount = prevCount + 1;
-        const nowIso = new Date(nowMs).toISOString();
 
         try {
           await calendar.events.patch({
@@ -663,13 +739,7 @@ export default async function handler() {
           console.warn('[REMINDER-30M] 標記 reminder30LastSentAt 失敗：', bookingId, patchErr?.message || patchErr);
         }
 
-        const eligibleUserIds = new Set(
-          profilesList
-            .filter((p) => p && p.is_active !== false && String(p.role || '').toLowerCase() === 'admin')
-            .map((p) => String(p.id))
-        );
-
-        const targetSubs = subsList.filter((s) => eligibleUserIds.has(String(s.user_id)));
+        const targetSubs = subsList.filter((s) => adminIdSet.has(String(s.user_id)));
         if (targetSubs.length === 0) continue;
 
         const pushTitle = prevCount >= 1
@@ -692,32 +762,81 @@ export default async function handler() {
           url: (String(priv.dispatchStatus || '').trim().toLowerCase() === 'assigned' || Boolean(priv.assignedDriverName || priv.followedByName)) ? '/driver.html?tab=claimed' : '/driver.html?tab=bookings'
         });
 
-        await Promise.all(
-          targetSubs.map(async (row) => {
-            try {
-              await webpush.sendNotification(
-                {
-                  endpoint: row.endpoint,
-                  keys: {
-                    p256dh: row.p256dh,
-                    auth: row.auth
-                  }
-                },
-                payload,
-                {
-                  TTL: 1800,
-                  headers: { Urgency: 'high' }
+        await sendPushToSubs(targetSubs, payload);
+      }
+
+      for (const ev of dueDriverContactBookings) {
+        const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
+        const bookingId = String(priv.bookingId || buildManualCalendarCode(ev.id) || '').trim();
+        const drvIdDirect = String(priv.assignedDriverId || '').trim();
+        const drvCode = String(priv.assignedDriverLoginCode || '').trim().toLowerCase();
+        const drvName = String(priv.assignedDriverName || '').trim().toLowerCase();
+        const matchedProfile = profilesList.find((p) => {
+          if (!p || p.is_active === false) return false;
+          return (
+            (drvIdDirect && String(p.id) === drvIdDirect) ||
+            (drvCode && String(p.login_code || '').trim().toLowerCase() === drvCode) ||
+            (drvName && String(p.display_name || '').trim().toLowerCase() === drvName)
+          );
+        });
+        const targetDriverId = matchedProfile ? String(matchedProfile.id) : drvIdDirect;
+        if (!targetDriverId) continue;
+
+        const rawPickup = String(priv.pickup || '').trim();
+        const rawDropoff = String(priv.dropoff || '').trim();
+        const rawSummary = String(ev.summary || '').trim();
+        const routeSummary = (!rawPickup && !rawDropoff && rawSummary)
+          ? rawSummary
+          : `${rawPickup || '未填起點'} → ${rawDropoff || '未填終點'}`;
+        const fareVal = priv.estimatedFare || priv.totalFare || '';
+        const fareText = fareVal && Number(fareVal) > 0 ? ` · 預計 $${fareVal}` : '';
+        const schedTime = formatStartDisplayHK(ev.start?.dateTime || ev.start?.date || '', priv);
+        const startMs = parseBookingStartMs(ev, priv);
+        const minutesLeft = startMs !== null ? Math.max(1, Math.ceil((startMs - nowMs) / 60000)) : 0;
+        const prevCount = Number(priv.driverContactRemCount || 0) || (priv.driverContactRemSent === 'true' ? 1 : 0);
+        const nextCount = prevCount + 1;
+
+        try {
+          await calendar.events.patch({
+            calendarId: process.env.GOOGLE_CALENDAR_ID,
+            eventId: ev.id,
+            resource: {
+              extendedProperties: {
+                private: {
+                  ...priv,
+                  driverContactRemSent: 'true',
+                  driverContactRemLastSentAt: nowIso,
+                  driverContactRemCount: String(nextCount)
                 }
-              );
-              totalSent += 1;
-            } catch (err) {
-              totalFailed += 1;
-              if (err && (err.statusCode === 404 || err.statusCode === 410)) {
-                expiredEndpoints.add(row.endpoint);
               }
-            }
-          })
-        );
+            },
+            sendUpdates: 'none'
+          });
+        } catch (patchErr) {
+          console.warn('[REMINDER-30M] 標記 driverContactRemLastSentAt 失敗：', bookingId, patchErr?.message || patchErr);
+        }
+
+        const targetSubs = subsList.filter((s) => String(s.user_id) === targetDriverId);
+        if (targetSubs.length === 0) continue;
+
+        const pushTitle = `⏰ 請盡快聯絡預約客人${minutesLeft > 0 ? `（剩餘 ${minutesLeft} 分鐘）` : ''} #${bookingId}`;
+        const payload = JSON.stringify({
+          title: pushTitle,
+          body: `${schedTime ? `${schedTime}｜` : ''}${routeSummary}${fareText}`,
+          icon: '/icon192.jpeg',
+          badge: '/icon.jpeg',
+          tag: `driver-contact-rem-${bookingId}`,
+          renotify: true,
+          requireInteraction: true,
+          silent: false,
+          vibrate: [200, 100, 200, 100, 300],
+          orderType: 'booking',
+          bookingId,
+          tab: 'bookings',
+          url: '/driver.html?tab=bookings'
+        });
+
+        await sendPushToSubs(targetSubs, payload);
       }
 
       if (expiredEndpoints.size > 0) {
@@ -734,7 +853,8 @@ export default async function handler() {
     console.log('[REMINDER-30M] 完成', {
       checkedEvents: items.length,
       manualDeletedSynced,
-      remindedBookings: dueBookings.length,
+      remindedAdminBookings: dueAdminBookings.length,
+      remindedDriverContactBookings: dueDriverContactBookings.length,
       totalSent,
       totalFailed,
       expiredCleaned: expiredEndpoints.size
@@ -744,7 +864,8 @@ export default async function handler() {
       JSON.stringify({
         ok: true,
         manualDeletedSynced,
-        remindedBookings: dueBookings.length,
+        remindedBookings: dueAdminBookings.length,
+        remindedDriverContactBookings: dueDriverContactBookings.length,
         totalSent,
         totalFailed
       }),
