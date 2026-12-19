@@ -300,6 +300,7 @@ async function archiveManualDeletedBooking(syncRow, nowIso) {
     const baseRow = {
       booking_id: cleanId,
       status: 'cancelled',
+      ...(syncRow.created_at ? { created_at: syncRow.created_at } : {}),
       pickup: String(syncRow.pickup || '').trim(),
       dropoff: String(syncRow.dropoff || '').trim(),
       stopovers: Array.isArray(syncRow.stopovers) ? syncRow.stopovers : [],
