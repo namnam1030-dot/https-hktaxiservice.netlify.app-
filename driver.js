@@ -2710,11 +2710,14 @@ function getOrderAuditEntries(order) {
     }
   });
 
-  if (!entries.some(e => e.label === '已指派' || e.label === '已改派' || e.label === '已接單' || e.label === '已接手跟進')) {
+  if (entries.length === 0 && !entries.some(e => e.label === '已指派' || e.label === '已改派' || e.label === '已接單' || e.label === '已接手跟進')) {
     const reassignedTime = formatAnyTimestamp(order.reassignedAt || order.reassigned_at || '');
     const reassignedActor = order.reassignedBy || order.reassigned_by || '';
     const reassignedTarget = order.reassignedTo || order.reassigned_to || '';
-    if (reassignedTime || reassignedActor) {
+    const reassignedNote = String(order.reassignmentNote || order.reassignment_note || '').trim();
+    const isNonAssignFallback = /^(?:已取消|已完成|已出貨|已放出|已修改)/.test(reassignedNote) ||
+      /^(?:客人自行取消|日曆手動刪除|系統自動取消|系統自動完成|即時單轉預約單)/.test(String(reassignedActor).trim());
+    if ((reassignedTime || reassignedActor) && !isNonAssignFallback) {
       pushLogEntry(
         order.assignedByAdmin ? '已指派' : '已改派',
         reassignedActor + (reassignedTarget ? ` → ${reassignedTarget}` : ''),
