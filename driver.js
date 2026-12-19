@@ -4044,7 +4044,14 @@ function dismissPendingVoiceAlertBanner() {
 }
 
 function speakCantoneseText(text, options = {}) {
-  if (!('speechSynthesis' in window) || !text) return false;
+  if (!text) return false;
+  if (isNativeAndroidApp() && typeof window.TaxiNative.speakCantonese === 'function') {
+    try {
+      window.TaxiNative.speakCantonese(String(text));
+      return true;
+    } catch (e) {}
+  }
+  if (!('speechSynthesis' in window)) return false;
   try {
     const synth = window.speechSynthesis;
     const cleanText = String(text);
