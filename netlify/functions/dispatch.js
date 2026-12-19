@@ -316,8 +316,20 @@ function mapCancelledBookingToOrderItem(bk) {
   };
 }
 
-function mapCompletedBookingToOrderItem(bk) {
+function stripPassengerContactLinesForDriver(text) {
+  const raw = String(text || '');
+  if (!raw) return '';
+  return raw
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*(?:👤\s*(?:聯絡人|Contact)|📞\s*(?:電話|Phone)|聯絡人[：:]|電話[：:])/i.test(line))
+    .join('\n')
+    .replace(/(?:\+?852[\s-]?)?[456789]\d{3}[\s-]?\d{4}/g, '[已隱藏]')
+    .trim();
+}
+
+function mapCompletedBookingToOrderItem(bk, isAdmin = true) {
   const doneAtIso = bk.completedAtIso || bk.contactedAtIso || bk.assignedAtIso || bk.startIso || bk.createdAtIso || null;
+  const hideContact = !isAdmin;
   return {
     id: bk.id,
     bookingId: bk.bookingId,
@@ -325,8 +337,8 @@ function mapCompletedBookingToOrderItem(bk) {
     orderType: 'booking',
     isManualCalendarBooking: Boolean(bk.isManualCalendarBooking),
     bookingSource: bk.bookingSource || (bk.isManualCalendarBooking ? 'calendar_manual' : 'website'),
-    summary: bk.summary || '',
-    manualDescription: bk.manualDescription || '',
+    summary: hideContact ? stripPassengerContactLinesForDriver(bk.summary || '') : (bk.summary || ''),
+    manualDescription: hideContact ? stripPassengerContactLinesForDriver(bk.manualDescription || '') : (bk.manualDescription || ''),
     date: bk.date || '',
     time: bk.time || '',
     startDisplay: bk.startDisplay || '',
@@ -341,21 +353,21 @@ function mapCompletedBookingToOrderItem(bk) {
     eventAtIso: doneAtIso,
     createdAt: bk.createdAt || '剛剛',
     createdAtIso: bk.createdAtIso || null,
-    pickup: bk.pickup || bk.summary || '',
+    pickup: bk.pickup || (hideContact ? stripPassengerContactLinesForDriver(bk.summary || '') : (bk.summary || '')),
     dropoff: bk.dropoff || '',
     stopovers: bk.stopovers || [],
     carType: bk.carType || '',
     fareMode: bk.fareMode || '',
     discountMode: bk.discountMode || bk.fareMode || '',
     selectedFareMode: bk.selectedFareMode || bk.fareMode || '',
-    customerMessage: bk.customerMessage || '',
+    customerMessage: hideContact ? stripPassengerContactLinesForDriver(bk.customerMessage || '') : (bk.customerMessage || ''),
     estimatedFare: bk.estimatedFare ?? '',
     tunnelNote: bk.tunnelNote || '無',
     passengers: bk.passengers || '-',
     luggages: bk.luggages || '-',
     remarks: bk.remarks || '',
-    customerName: bk.customerName || (bk.isManualCalendarBooking ? '' : '客人'),
-    customerPhone: bk.customerPhone || '',
+    customerName: hideContact ? '' : (bk.customerName || (bk.isManualCalendarBooking ? '' : '客人')),
+    customerPhone: hideContact ? '' : (bk.customerPhone || ''),
     claimedBy: bk.claimedByAdmin ? null : (bk.claimedBy || null),
     claimedAt: bk.claimedAt || null,
     claimedAtIso: bk.claimedAtIso || null,
@@ -733,6 +745,9 @@ function appendBookingDispatchLog(existingLogs, newEntry) {
 }
 
 function formatCalendarBookingEvent(ev) {
+  if (ev && ev.isBookingOrder === true && !ev.extendedProperties && !ev.start) {
+    return ev;
+  }
   const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
   const startRaw = ev.start?.dateTime || ev.start?.date || '';
   let dateStr = String(priv.date || '').trim();
@@ -1006,6 +1021,7 @@ async function autoCompleteExpiredCalendarBookings(items, nowMs = Date.now()) {
         const doneIso = new Date(nowMs).toISOString();
         const updatedEv = await updateCalendarBookingDispatch({
           eventId: ev.id,
+          returnRawEvent: true,
           patch: {
             dispatchStatus: 'completed',
             completedAt: doneIso,
@@ -1177,7 +1193,7 @@ async function getSingleCalendarBooking({ eventId, bookingId }) {
   return formatCalendarBookingEvent(syncedEvent || targetEvent);
 }
 
-async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {} }) {
+async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {}, returnRawEvent = false }) {
   const calendar = getCalendarClientSafe();
   const targetEvent = await findCalendarBookingEvent({ eventId, bookingId });
 
@@ -1306,6 +1322,15 @@ async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {} })
 
   targetEvent.description = patchRes.data?.description ?? nextDescription;
   targetEvent.extendedProperties = patchRes.data?.extendedProperties ?? { private: mergedPriv };
+
+  if (returnRawEvent) {
+    return {
+      ...targetEvent,
+      ...(patchRes.data || {}),
+      description: patchRes.data?.description ?? nextDescription,
+      extendedProperties: patchRes.data?.extendedProperties ?? { private: mergedPriv }
+    };
+  }
 
   const formatted = formatCalendarBookingEvent(patchRes.data);
   if (nextDispatchLogs.length > 0) {
@@ -3007,14 +3032,14 @@ exports.handler = async function (event) {
       fareMode,
       discountMode: fareMode,
       selectedFareMode: fareMode,
-      customerMessage,
+      customerMessage: (!isAdmin && statusBucket === 'completed') ? stripPassengerContactLinesForDriver(customerMessage) : customerMessage,
       estimatedFare: row.estimated_fare,
       tunnelNote: row.tunnel_note || '無',
       passengers: row.passengers || '-',
       luggages: row.luggages || '-',
       remarks: stripReassignmentTag(row.remarks || ''),
-      customerName: row.customer_name || '客人',
-      customerPhone: isAdmin || row.status !== 'open' ? row.customer_phone : null,
+      customerName: (!isAdmin && statusBucket === 'completed') ? '' : (row.customer_name || '客人'),
+      customerPhone: (!isAdmin && statusBucket === 'completed') ? null : (isAdmin || row.status !== 'open' ? row.customer_phone : null),
       isStaffOrder: Boolean(row.is_staff_order),
       staffName: row.staff_name || '',
       lastEditedBy: isAdmin ? (row.last_edited_by || '') : '',
@@ -3384,7 +3409,7 @@ exports.handler = async function (event) {
       const activeBookings = filteredProfileBookings.filter((bk) => !isBookingCompletedOrContacted(bk) && !isBookingCancelled(bk));
       const completedBookingOrders = filteredProfileBookings
         .filter((bk) => isBookingCompletedOrContacted(bk))
-        .map(mapCompletedBookingToOrderItem);
+        .map((bk) => mapCompletedBookingToOrderItem(bk, isAdmin));
       const cancelledBookingOrders = filteredProfileBookings
         .filter((bk) => isBookingCancelled(bk))
         .map(mapCancelledBookingToOrderItem);
