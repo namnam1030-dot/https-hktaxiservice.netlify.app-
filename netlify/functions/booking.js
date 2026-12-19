@@ -806,8 +806,7 @@ exports.handler = async (event) => {
           const ensureDropoffTunnelInMsg = (msg) => {
             if (!msg) return msg;
             return String(msg).replace(
-              /(🏁\s*(?:終點|Dropoff)[:：]\s*[^
-]+)/,
+              /(🏁\s*(?:終點|Dropoff)[:：]\s*[^\n]+)/,
               (line) => (line.includes(prevTunnelNote) ? line : `${line} （${prevTunnelNote}）`)
             );
           };
