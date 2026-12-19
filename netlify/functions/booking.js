@@ -786,6 +786,35 @@ exports.handler = async (event) => {
     if (incomingBookingId && !isInstantOrder) {
       const existing = await findExistingBooking(incomingBookingId);
       if (existing) {
+        const origPrivForTunnel = existing.existingPrivateProps || {};
+        const prevTunnelNote = String(origPrivForTunnel.tunnelNote || '').trim();
+        const incomingTunnelNote = String(bookingData.tunnelNote || '').trim();
+        const samePickup = stripTunnelSuffix(bookingData.pickup || '') === stripTunnelSuffix(origPrivForTunnel.pickup || '');
+        const sameDropoff = stripTunnelSuffix(bookingData.dropoff || '') === stripTunnelSuffix(origPrivForTunnel.dropoff || '');
+        const isIncomingTunnelEmpty = !incomingTunnelNote || /^(?:無|沒有|冇|none|nil|na|n\/a|-)$/i.test(incomingTunnelNote);
+        const hasValidPrevTunnel = Boolean(prevTunnelNote && !/^(?:無|沒有|冇|none|nil|na|n\/a|-)$/i.test(prevTunnelNote));
+
+        if (samePickup && sameDropoff && isIncomingTunnelEmpty && hasValidPrevTunnel) {
+          bookingData.tunnelNote = prevTunnelNote;
+          if ((!bookingData.currentTunnelFee || Number(bookingData.currentTunnelFee) <= 0) && Number(origPrivForTunnel.tunnelFee) > 0) {
+            bookingData.currentTunnelFee = Number(origPrivForTunnel.tunnelFee);
+          }
+          if (changedFields && typeof changedFields === 'object') {
+            delete changedFields.tunnelNote;
+            delete changedFields.tunnel;
+          }
+          const ensureDropoffTunnelInMsg = (msg) => {
+            if (!msg) return msg;
+            return String(msg).replace(
+              /(🏁\s*(?:終點|Dropoff)[:：]\s*[^
+]+)/,
+              (line) => (line.includes(prevTunnelNote) ? line : `${line} （${prevTunnelNote}）`)
+            );
+          };
+          if (bookingData.fullMessage) bookingData.fullMessage = ensureDropoffTunnelInMsg(bookingData.fullMessage);
+          if (bookingData.customerMessage) bookingData.customerMessage = ensureDropoffTunnelInMsg(bookingData.customerMessage);
+        }
+
         const oldDiscordId = existing.discordMessageId || (bookingData.oldDiscordMessageId ? String(bookingData.oldDiscordMessageId) : null);
         const oldTelegramId = existing.telegramMessageId || (bookingData.oldTelegramMessageId ? String(bookingData.oldTelegramMessageId) : null);
         const updatedCalEvent = await updateGoogleCalendar(existing, bookingData);
