@@ -509,11 +509,8 @@
                 <i class="fa-solid fa-xmark"></i>
             </button>
             <div class="text-brand-yellow text-3xl mb-2"><i class="fa-solid fa-user-shield"></i></div>
-            <h3 class="text-lg font-extrabold text-white mb-1">內部專用</h3>
-            <p class="text-xs text-gray-300 mb-3 leading-relaxed">
-                請輸入密碼：
-            </p>
-            <input type="password" id="internal-pin-input" inputmode="numeric" maxlength="4" placeholder="請輸入 4 位數字密碼"
+            <h3 class="text-lg font-extrabold text-white mb-4">內部專用</h3>
+            <input type="password" id="internal-pin-input" inputmode="numeric" maxlength="4" placeholder="請輸入密碼："
                 onkeydown="if(event.key==='Enter'){event.preventDefault();verifyInternalPinAndSubmit();}"
                 class="w-full bg-brand-dark border border-gray-700 rounded-xl py-2.5 px-3 text-white text-center tracking-widest text-base focus:outline-none focus:border-brand-yellow mb-2">
             <p id="internal-pin-status" class="text-xs text-red-400 min-h-[1.5rem] mb-3"></p>
