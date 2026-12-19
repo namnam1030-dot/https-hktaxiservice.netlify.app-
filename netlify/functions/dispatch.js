@@ -2330,7 +2330,8 @@ exports.handler = async function (event) {
 
   function parseReassignmentInfoFromRow(row) {
     const logs = parseReassignmentLogsFromRow(row);
-    const latest = logs.length > 0 ? logs[logs.length - 1] : null;
+    const assignLogs = logs.filter((l) => l && ['assign', 'reassign', 'claim', 'follow', 'release'].includes(String(l.kind || '').toLowerCase()));
+    const latest = assignLogs.length > 0 ? assignLogs[assignLogs.length - 1] : null;
     if (!latest) {
       return {
         reassignedBy: null,
@@ -2338,7 +2339,7 @@ exports.handler = async function (event) {
         reassignedTo: null,
         reassignedAt: null,
         reassignmentNote: null,
-        reassignmentLogs: []
+        reassignmentLogs: logs
       };
     }
 
