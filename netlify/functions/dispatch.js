@@ -786,11 +786,14 @@ function formatCalendarBookingEvent(ev) {
         ''
       ).trim();
   const assignedDriverPhone = isReleasedPending ? '' : String(priv.assignedDriverPhone || '').trim();
+  const descPlateCandidate = descAssignMatch && descAssignMatch[2]
+    ? descAssignMatch[2].trim().replace(/\s*[·•]\s*\d{2}\/\d{2}\s+\d{2}:\d{2}$/, '').replace(/^\d{2}\/\d{2}\s+\d{2}:\d{2}$/, '').trim()
+    : '';
   const assignedDriverPlate = isReleasedPending
     ? ''
     : String(
         priv.assignedDriverPlate ||
-        (descAssignMatch && descAssignMatch[2] ? descAssignMatch[2].trim() : '') ||
+        descPlateCandidate ||
         ''
       ).trim();
   const assignedDriverLoginCode = isReleasedPending ? '' : String(priv.assignedDriverLoginCode || '').trim();
@@ -873,7 +876,7 @@ function formatCalendarBookingEvent(ev) {
   let stopovers = priv.stopovers || [];
   if (typeof stopovers === 'string') {
     stopovers = stopovers
-      .split(/[、,，;；]+/)
+      .split(/[、;；\n|]+/)
       .map((s) => s.trim())
       .filter(Boolean);
   }
@@ -1284,9 +1287,12 @@ async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {}, r
   const assignTagRegex = /\n?[\[［](?:已指派司機|已指派|已接手跟進)[^\]］]*[\]］]/g;
   if (patch.dispatchStatus === 'assigned' && patch.assignedDriverName) {
     const isAdminFollow = patch.claimedByAdmin === 'true' || patch.claimedByAdmin === true;
+    const timeLabel = formatTimeHK(
+      (isAdminFollow ? (patch.followedAt || patch.assignedAt) : (patch.assignedAt || patch.followedAt)) || nowIso
+    ) || '';
     const noteLine = isAdminFollow
-      ? `[已接手跟進 • ${patch.followedByName || patch.assignedDriverName}]`
-      : `[已指派：${patch.assignedDriverName}${patch.assignedDriverPlate ? ' · ' + patch.assignedDriverPlate : ''}]`;
+      ? `[已接手跟進：${patch.followedByName || patch.assignedDriverName}${timeLabel ? ' · ' + timeLabel : ''}]`
+      : `[已指派：${patch.assignedDriverName}${patch.assignedDriverPlate ? ' · ' + patch.assignedDriverPlate : ''}${timeLabel ? ' · ' + timeLabel : ''}]`;
     nextDescription = nextDescription.replace(assignTagRegex, '') + `\n${noteLine}`;
   } else if (isRelease) {
     nextDescription = nextDescription
