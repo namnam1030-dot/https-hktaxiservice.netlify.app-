@@ -172,6 +172,7 @@ let directionsService = null;
 let routesData = [];
 let currentBaseFare = 0;
 let currentTunnelFee = 0;
+let currentDiscountTunnelFee = 0;
 let routeData = null;
 let isShenzhenBay = false;
 let selectedForcedTunnels = [];
@@ -382,6 +383,7 @@ function saveBookingDataToLocalStorage() {
         selectedFareMode: selectedFareMode,
         currentBaseFare: currentBaseFare,
         currentTunnelFee: currentTunnelFee,
+        currentDiscountTunnelFee: currentDiscountTunnelFee,
         selectedForcedTunnels: selectedForcedTunnels,
         detectedTunnels: detectedTunnels,
         pickup: routeData ? routeData.pickup : '',
@@ -896,34 +898,75 @@ function hasPassedOrderedPair(pathPoints, pair) {
 
 function checkTunnelsForRoute(route, isDiscount = false) {
     let matchedTunnels = [];
-    let totalTunnelFee = 0;
-    if (!window.google || !google.maps.geometry) return { matchedTunnels, totalTunnelFee };
-    let allPoints = [];
-    if (route.overview_path) allPoints = allPoints.concat(route.overview_path);
-    if (route.legs) {
+    let normalTunnelFee = 0;
+    let discountTunnelFee = 0;
+    let harbourCrossingCount = 0;
+    if (!window.google || !google.maps.geometry) {
+        return { matchedTunnels, totalTunnelFee: 0, normalTunnelFee: 0, discountTunnelFee: 0, harbourCrossingCount: 0 };
+    }
+
+    // 逐段 (每個 leg) 獨立偵測隧道，避免中途站來回經過同一條隧道時被去重漏計
+    let legPointSets = [];
+    if (route.legs && route.legs.length > 0) {
         route.legs.forEach(leg => {
-            if (leg.start_location) allPoints.push(leg.start_location);
-            if (leg.end_location) allPoints.push(leg.end_location);
-            if (leg.steps) leg.steps.forEach(step => { if (step.path) allPoints = allPoints.concat(step.path); });
+            let pts = [];
+            if (leg.start_location) pts.push(leg.start_location);
+            if (leg.steps) {
+                leg.steps.forEach(step => {
+                    if (step.path) pts = pts.concat(step.path);
+                });
+            }
+            if (leg.end_location) pts.push(leg.end_location);
+            if (pts.length > 0) legPointSets.push(pts);
         });
     }
+    if (legPointSets.length === 0 && route.overview_path && route.overview_path.length > 0) {
+        legPointSets.push(route.overview_path);
+    }
+
+    const tunnelCounts = new Map();
+    legPointSets.forEach(pts => {
+        tunnelDatabase.forEach(tunnel => {
+            let triggered = false;
+            if (Array.isArray(tunnel.directionalPairs) && tunnel.directionalPairs.length > 0) {
+                triggered = tunnel.directionalPairs.some(pair => hasPassedOrderedPair(pts, pair));
+            } else {
+                let tunnelLatLng = new google.maps.LatLng(tunnel.lat, tunnel.lng);
+                for (let i = 0; i < pts.length; i++) {
+                    let distance = google.maps.geometry.spherical.computeDistanceBetween(pts[i], tunnelLatLng);
+                    if (distance <= tunnel.radius) { triggered = true; break; }
+                }
+            }
+            if (triggered) {
+                tunnelCounts.set(tunnel.shortName, (tunnelCounts.get(tunnel.shortName) || 0) + 1);
+            }
+        });
+    });
+
     tunnelDatabase.forEach(tunnel => {
-        let triggered = false;
-        if (Array.isArray(tunnel.directionalPairs) && tunnel.directionalPairs.length > 0) {
-            triggered = tunnel.directionalPairs.some(pair => hasPassedOrderedPair(allPoints, pair));
-        } else {
-            let tunnelLatLng = new google.maps.LatLng(tunnel.lat, tunnel.lng);
-            for (let i = 0; i < allPoints.length; i++) {
-                let distance = google.maps.geometry.spherical.computeDistanceBetween(allPoints[i], tunnelLatLng);
-                if (distance <= tunnel.radius) { triggered = true; break; }
+        const count = tunnelCounts.get(tunnel.shortName) || 0;
+        if (count > 0) {
+            matchedTunnels.push(Object.assign({}, tunnel, { count }));
+            const isHarbour = HARBOUR_TUNNEL_NAMES.indexOf(tunnel.shortName) >= 0;
+            if (isHarbour) {
+                harbourCrossingCount += count;
+            } else {
+                normalTunnelFee += tunnel.fee * count;
+                discountTunnelFee += (tunnel.discountFee !== undefined ? tunnel.discountFee : tunnel.fee) * count;
             }
         }
-        if (triggered) {
-            matchedTunnels.push(tunnel);
-            totalTunnelFee += isDiscount ? (tunnel.discountFee !== undefined ? tunnel.discountFee : tunnel.fee) : tunnel.fee;
-        }
     });
-    return { matchedTunnels, totalTunnelFee };
+
+    // 過海隧道（紅隧／東隧／西隧）：
+    // 正價：去程 $25 + 回程 $25 = $50（來回行 2 次回原區實收 $50，行 3 次收 $100，即 Math.ceil(N/2) * 50）
+    // 八五折／九折：每次過海收單程 $25（行 2 次實收 $50，行 3 次實收 $75）
+    if (harbourCrossingCount > 0) {
+        normalTunnelFee += Math.ceil(harbourCrossingCount / 2) * 50;
+        discountTunnelFee += harbourCrossingCount * 25;
+    }
+
+    const totalTunnelFee = isDiscount ? discountTunnelFee : normalTunnelFee;
+    return { matchedTunnels, totalTunnelFee, normalTunnelFee, discountTunnelFee, harbourCrossingCount };
 }
 
 function calculateFareWithGoogle() {
@@ -1488,22 +1531,33 @@ function displaySelectedRoute(directionsResult, routeIndex, isShenzhenBayRoute, 
     let durationMinutes = Math.round(totalSeconds / 60);
     let baseMeterFare = calculateTaxiBaseFare(finalKm);
     let tunnelResult = checkTunnelsForRoute(selectedRoute, false);
-    let tunnelFee = tunnelResult.totalTunnelFee;
+    let tunnelFee = tunnelResult.normalTunnelFee;
 
-    detectedTunnels = tunnelResult.matchedTunnels.map(function(t) { return t.shortName; });
+    detectedTunnels = tunnelResult.matchedTunnels.map(function(t) {
+        return (t.count && t.count > 1) ? `${t.shortName}×${t.count}` : t.shortName;
+    });
 
     currentBaseFare = baseMeterFare;
-    currentTunnelFee = tunnelFee;
+    currentTunnelFee = tunnelResult.normalTunnelFee;
+    currentDiscountTunnelFee = tunnelResult.discountTunnelFee;
 
     const detectedContainer = document.getElementById('detected-tunnels-container');
     const detectedList = document.getElementById('detected-tunnels-list');
     if (tunnelResult.matchedTunnels.length > 0) {
         detectedContainer.classList.remove('hidden');
         let tunnelNames = tunnelResult.matchedTunnels.map(t => {
+            const cnt = t.count || 1;
+            const isHarbour = HARBOUR_TUNNEL_NAMES.indexOf(t.shortName) >= 0;
             let tName = (currentLang === 'en' && t.nameEn) ? t.nameEn : t.name;
             if (currentLang === 'en') tName = tName.replace(' (Round Trip)', '');
-            if (t.fee === 0) return currentLang === 'en' ? `${tName} (Free)` : `${tName} (免費)`;
-            return `${tName} ($${t.fee})`;
+            if (isHarbour && tunnelResult.harbourCrossingCount >= 2) {
+                tName = tName.replace(/\s*\(連回程\)/, '');
+                const labelWithCnt = cnt > 1 ? `${tName}×${cnt}` : tName;
+                return `${labelWithCnt} ($${cnt * 25})`;
+            }
+            const labelWithCnt = cnt > 1 ? `${tName}×${cnt}` : tName;
+            if (t.fee === 0) return currentLang === 'en' ? `${labelWithCnt} (Free)` : `${labelWithCnt} (免費)`;
+            return `${labelWithCnt} ($${t.fee * cnt})`;
         }).join(currentLang === 'en' ? ', ' : '、');
         detectedList.innerText = tunnelNames;
     } else {
@@ -1587,7 +1641,9 @@ function updateFareModeDisplay() {
     let discountedBaseFare = Math.round(currentBaseFare * rate);
     let discountEligible = discountedBaseFare > 100;
     let discountTunnelFee = 0;
-    if (currentTunnelFee > 0) {
+    if (currentDiscountTunnelFee > 0) {
+        discountTunnelFee = currentDiscountTunnelFee;
+    } else if (currentTunnelFee > 0) {
         const harborTunnelCount = Math.floor(currentTunnelFee / 50);
         discountTunnelFee = harborTunnelCount * 25 + (currentTunnelFee % 50);
     }
@@ -1705,6 +1761,7 @@ function initMap() {
         selectedFareMode = bookingData.selectedFareMode || '';
         currentBaseFare = bookingData.currentBaseFare || 0;
         currentTunnelFee = bookingData.currentTunnelFee || 0;
+        currentDiscountTunnelFee = bookingData.currentDiscountTunnelFee || 0;
     }
     applyLanguage();
     renderTunnelButtons();
