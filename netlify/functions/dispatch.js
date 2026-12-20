@@ -1110,25 +1110,40 @@ async function findCalendarBookingEvent({ eventId, bookingId }) {
     } catch {}
   }
 
+  const pickLatestCalendarEvent = (events) => {
+    const valid = (Array.isArray(events) ? events : []).filter((ev) => ev && ev.status !== 'cancelled');
+    if (valid.length === 0) return null;
+    if (valid.length === 1) return valid[0];
+    valid.sort((a, b) => {
+      const aPriv = (a.extendedProperties && a.extendedProperties.private) || {};
+      const bPriv = (b.extendedProperties && b.extendedProperties.private) || {};
+      const aCreated = Date.parse(a.created || aPriv.createdAt || a.start?.dateTime || '') || 0;
+      const bCreated = Date.parse(b.created || bPriv.createdAt || b.start?.dateTime || '') || 0;
+      if (bCreated !== aCreated) return bCreated - aCreated;
+      const aStart = Date.parse(a.start?.dateTime || a.start?.date || '') || 0;
+      const bStart = Date.parse(b.start?.dateTime || b.start?.date || '') || 0;
+      return bStart - aStart;
+    });
+    return valid[0];
+  };
+
   const targetId = cleanBookingId || cleanEventId;
   if (targetId) {
     const listRes = await calendar.events.list({
       calendarId: process.env.GOOGLE_CALENDAR_ID,
       privateExtendedProperty: [`bookingId=${targetId}`],
-      maxResults: 5
+      maxResults: 50
     });
-    const matched = (Array.isArray(listRes.data?.items) ? listRes.data.items : []).find(
-      (ev) => ev && ev.status !== 'cancelled'
-    );
+    const matched = pickLatestCalendarEvent(listRes.data?.items);
     if (matched) return matched;
 
     const searchRes = await calendar.events.list({
       calendarId: process.env.GOOGLE_CALENDAR_ID,
       q: targetId,
       singleEvents: true,
-      maxResults: 15
+      maxResults: 50
     });
-    const fallbackMatched = (Array.isArray(searchRes.data?.items) ? searchRes.data.items : []).find((ev) => {
+    const fallbackCandidates = (Array.isArray(searchRes.data?.items) ? searchRes.data.items : []).filter((ev) => {
       if (!ev || ev.status === 'cancelled') return false;
       const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
       return (
@@ -1137,6 +1152,7 @@ async function findCalendarBookingEvent({ eventId, bookingId }) {
         String(ev.summary || '').includes(targetId)
       );
     });
+    const fallbackMatched = pickLatestCalendarEvent(fallbackCandidates);
     if (fallbackMatched) return fallbackMatched;
   }
 
@@ -2075,7 +2091,7 @@ exports.handler = async function (event) {
     if (!cleanId) return null;
     try {
       const rows = await sbRequest(
-        `instant_orders?booking_id=eq.${encodeURIComponent(cleanId)}&limit=1`
+        `instant_orders?booking_id=eq.${encodeURIComponent(cleanId)}&order=created_at.desc&limit=1`
       );
       const row = Array.isArray(rows) ? rows[0] : null;
       if (!row) return null;
