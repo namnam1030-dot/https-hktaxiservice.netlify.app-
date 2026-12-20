@@ -28,6 +28,83 @@ function generateBookingId() {
   return Math.floor(1000 + Math.random() * 9000).toString();
 }
 
+const BOOKING_ID_NO_REUSE_DAYS = 180;
+
+async function isBookingIdUsedRecently(candidateId, lookbackDays = BOOKING_ID_NO_REUSE_DAYS) {
+  const cleanId = String(candidateId || '').trim().replace(/^#/, '');
+  if (!cleanId) return false;
+  const cutoffIso = new Date(Date.now() - Math.max(1, Number(lookbackDays) || 180) * 24 * 60 * 60 * 1000).toISOString();
+
+  const checks = [];
+
+  // 1. 檢查 Google Calendar 過去半年內（及未來）有冇用過同一個編號
+  if (process.env.GOOGLE_SERVICE_ACCOUNT && process.env.GOOGLE_CALENDAR_ID) {
+    checks.push(
+      (async () => {
+        try {
+          const calendar = getCalendarClient();
+          const res = await calendar.events.list({
+            calendarId: process.env.GOOGLE_CALENDAR_ID,
+            privateExtendedProperty: ['bookingId=' + cleanId],
+            timeMin: cutoffIso,
+            singleEvents: true,
+            maxResults: 1
+          });
+          return Array.isArray(res.data?.items) && res.data.items.length > 0;
+        } catch (e) {
+          console.warn('[UniqueId] Calendar 檢查失敗（不阻斷落單）：', e.message || e);
+          return false;
+        }
+      })()
+    );
+  }
+
+  // 2. 檢查 Supabase instant_orders 有冇撞號（覆蓋即時單及最近歸檔紀錄）
+  if (SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY) {
+    checks.push(
+      (async () => {
+        try {
+          const cleanUrl = SUPABASE_URL.replace(/\/+$/, '');
+          const res = await fetch(
+            `${cleanUrl}/rest/v1/instant_orders?booking_id=eq.${encodeURIComponent(cleanId)}&select=booking_id&limit=1`,
+            {
+              headers: {
+                apikey: SUPABASE_SERVICE_ROLE_KEY,
+                Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`
+              }
+            }
+          );
+          if (!res.ok) return false;
+          const rows = await res.json().catch(() => []);
+          return Array.isArray(rows) && rows.length > 0;
+        } catch (e) {
+          console.warn('[UniqueId] Supabase 檢查失敗（不阻斷落單）：', e.message || e);
+          return false;
+        }
+      })()
+    );
+  }
+
+  if (checks.length === 0) return false;
+  const results = await Promise.all(checks);
+  return results.some(Boolean);
+}
+
+async function generateUniqueBookingId(maxAttempts = 8) {
+  const tried = new Set();
+  for (let i = 0; i < maxAttempts; i++) {
+    let candidate = generateBookingId();
+    while (tried.has(candidate)) {
+      candidate = generateBookingId();
+    }
+    tried.add(candidate);
+    const used = await isBookingIdUsedRecently(candidate, BOOKING_ID_NO_REUSE_DAYS);
+    if (!used) return candidate;
+    console.log(`[UniqueId] 編號 #${candidate} 於近 ${BOOKING_ID_NO_REUSE_DAYS} 日內已用過，自動重抽 (${i + 1}/${maxAttempts})`);
+  }
+  return generateBookingId();
+}
+
 function stripTunnelSuffix(text) {
   return String(text || '')
     .replace(/\s*[\(（]\s*(?:[^\)）]*(?:隧|橋|道|線|隧道|大橋|海底隧道|西隧|東隧|紅隧|青馬|大欖|城門|獅子山|將軍澳|中環灣仔|屯門赤鱲角|港珠澳|香園圍|落馬洲|皇崗|深圳灣)[^\)）]*)\s*[\)）]/gi, '')
@@ -846,7 +923,7 @@ exports.handler = async (event) => {
     }
 
     if (isInstantOrder) {
-      const instantBookingId = incomingBookingId || generateBookingId();
+      const instantBookingId = incomingBookingId || (await generateUniqueBookingId());
       console.log('即時訂單，跳過 Calendar。bookingId:', instantBookingId);
 
       const isStaffEdit = Boolean(bookingData.isStaffOrder || bookingData.isInternalBooking);
@@ -907,7 +984,7 @@ exports.handler = async (event) => {
       return ok({ success: true, bookingId: instantBookingId, updated: isEdit });
     }
 
-    const newBookingId = incomingBookingId || generateBookingId();
+    const newBookingId = incomingBookingId || (await generateUniqueBookingId());
 
     const calendarEvent = await addToGoogleCalendar(bookingData, newBookingId, null);
 
@@ -1161,22 +1238,35 @@ async function findExistingBooking(bookingId) {
     calendarId: process.env.GOOGLE_CALENDAR_ID,
     privateExtendedProperty: ['bookingId=' + cleanId],
     singleEvents: true,
-    maxResults: 5
+    maxResults: 50
   });
-  let items = res.data.items || [];
+  let items = (res.data.items || []).filter(function(ev) {
+    return ev && ev.status !== 'cancelled';
+  });
   if (items.length === 0) {
     const fallback = await calendar.events.list({
       calendarId: process.env.GOOGLE_CALENDAR_ID,
       q: cleanId,
       singleEvents: true,
-      maxResults: 10
+      maxResults: 50
     });
     items = (fallback.data.items || []).filter(function(ev) {
+      if (!ev || ev.status === 'cancelled') return false;
       const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
       return String(priv.bookingId || '').trim() === cleanId;
     });
   }
   if (items.length === 0) return null;
+  items.sort(function(a, b) {
+    const aPriv = (a.extendedProperties && a.extendedProperties.private) || {};
+    const bPriv = (b.extendedProperties && b.extendedProperties.private) || {};
+    const aCreated = Date.parse(a.created || aPriv.createdAt || (a.start && a.start.dateTime) || '') || 0;
+    const bCreated = Date.parse(b.created || bPriv.createdAt || (b.start && b.start.dateTime) || '') || 0;
+    if (bCreated !== aCreated) return bCreated - aCreated;
+    const aStart = Date.parse((a.start && (a.start.dateTime || a.start.date)) || '') || 0;
+    const bStart = Date.parse((b.start && (b.start.dateTime || b.start.date)) || '') || 0;
+    return bStart - aStart;
+  });
   const ev = items[0];
   const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
   let editHistory = [];
