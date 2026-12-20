@@ -1,7 +1,7 @@
 // ✅ HTML：網絡優先（確保反閃黑及最新頁面邏輯）
 // ✅ CSS / JS：網絡優先（確保主畫面 App 即時同步最新代碼，離線時 fallback cache）
 // ✅ 圖片 / 字體 / 鈴聲：緩存優先
-const CACHE_NAME = 'taxi-service-20261217-v2';
+const CACHE_NAME = 'taxi-service-20261221-v1';
 const urlsToCache = [
   '/',
   '/index.html',
@@ -205,6 +205,16 @@ self.addEventListener('push', event => {
         bookingId: payload.bookingId || ''
       }
     };
+
+    // iOS PWA 修復：顯示新通知前先關閉同 tag 嘅舊通知，避免系統重複疊加提示
+    try {
+      if (options.tag && self.registration.getNotifications) {
+        const existing = await self.registration.getNotifications({ tag: options.tag });
+        existing.forEach(n => {
+          try { n.close(); } catch (_) {}
+        });
+      }
+    } catch (_) {}
 
     try {
       await self.registration.showNotification(title, options);
