@@ -3761,7 +3761,226 @@ function updateFontScaleButtons(scale) {
   });
 }
 
+function ensureLargeFontLayoutStyles() {
+  if (document.getElementById('large-font-overflow-fix-styles')) return;
+  const style = document.createElement('style');
+  style.id = 'large-font-overflow-fix-styles';
+  style.textContent = `
+    html, body {
+      max-width: 100% !important;
+      overflow-x: hidden !important;
+      box-sizing: border-box;
+    }
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    /* 防止長文字、地址、按鈕喺大字體（126% / 140%）爆格 */
+    .order-card,
+    .order-header,
+    .order-header-top,
+    .route-box,
+    .info-list,
+    .extra-details-box,
+    .status-audit-box,
+    .driver-track-box,
+    .customer-box,
+    .booking-time-box,
+    .booking-modified-box {
+      max-width: 100%;
+      min-width: 0;
+    }
+
+    .order-header-top {
+      flex-wrap: wrap !important;
+      gap: 6px 8px !important;
+      align-items: center;
+    }
+    .order-header-left,
+    .order-header-right {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      max-width: 100%;
+    }
+    .order-header-sub,
+    .order-time-meta,
+    .route-row,
+    .route-row > span,
+    .info-row,
+    .info-val,
+    .extra-detail-item,
+    .extra-detail-val,
+    .status-audit-line,
+    .booking-modified-list,
+    .driver-track-box,
+    .customer-box {
+      overflow-wrap: anywhere;
+      word-break: break-word;
+      min-width: 0;
+    }
+
+    .status-audit-line {
+      flex-wrap: wrap !important;
+      gap: 2px 8px !important;
+    }
+    .status-audit-time {
+      margin-left: auto;
+      white-space: nowrap;
+    }
+
+    .booking-time-box {
+      flex-wrap: wrap !important;
+      gap: 4px 8px !important;
+    }
+    .booking-time-val {
+      margin-left: auto;
+      text-align: right;
+    }
+
+    .info-row {
+      flex-wrap: wrap !important;
+      gap: 4px 10px !important;
+    }
+    .info-row .info-val {
+      margin-left: auto;
+      text-align: right;
+    }
+    .info-row-split {
+      flex-wrap: wrap !important;
+      gap: 6px 12px !important;
+    }
+    .info-row-split .split-part {
+      min-width: 0;
+      flex: 1 1 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 2px 4px;
+    }
+
+    .extra-details-row {
+      flex-wrap: wrap !important;
+      gap: 6px !important;
+    }
+    .extra-detail-item {
+      min-width: 0 !important;
+      max-width: 100% !important;
+      flex-wrap: wrap;
+      gap: 2px 6px;
+    }
+
+    .booking-modified-header {
+      flex-wrap: wrap !important;
+      gap: 6px 8px !important;
+    }
+
+    .action-row {
+      flex-wrap: wrap !important;
+      gap: 8px !important;
+    }
+    .action-row > a,
+    .action-row > button {
+      min-width: 0;
+      flex: 1 1 120px;
+      white-space: normal;
+      text-align: center;
+    }
+
+    /* 126% / 140% 大字體專用佈局防爆格 */
+    html[data-font-scale="126%"] header,
+    html[data-font-scale="140%"] header,
+    html[data-font-scale="126%"] .top-bar,
+    html[data-font-scale="140%"] .top-bar,
+    html[data-font-scale="126%"] .app-header,
+    html[data-font-scale="140%"] .app-header {
+      flex-wrap: wrap !important;
+      gap: 6px !important;
+      height: auto !important;
+      min-height: 0 !important;
+      padding-top: 8px !important;
+      padding-bottom: 8px !important;
+    }
+
+    html[data-font-scale="126%"] header button,
+    html[data-font-scale="140%"] header button,
+    html[data-font-scale="126%"] .top-bar button,
+    html[data-font-scale="140%"] .top-bar button,
+    html[data-font-scale="126%"] .app-header button,
+    html[data-font-scale="140%"] .app-header button {
+      font-size: 0.78rem !important;
+      padding: 5px 8px !important;
+      white-space: nowrap;
+    }
+
+    /* 4 個主分頁（即時單／預約單／進行中／已完成）喺大字體自動改為 2x2 格，唔會擠爆橫向 */
+    html[data-font-scale="126%"] .tabs,
+    html[data-font-scale="140%"] .tabs,
+    html[data-font-scale="126%"] .tab-bar,
+    html[data-font-scale="140%"] .tab-bar,
+    html[data-font-scale="126%"] .nav-tabs,
+    html[data-font-scale="140%"] .nav-tabs {
+      display: grid !important;
+      grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+      gap: 6px !important;
+    }
+    html[data-font-scale="126%"] #tab-open,
+    html[data-font-scale="126%"] #tab-bookings,
+    html[data-font-scale="126%"] #tab-claimed,
+    html[data-font-scale="126%"] #tab-completed,
+    html[data-font-scale="140%"] #tab-open,
+    html[data-font-scale="140%"] #tab-bookings,
+    html[data-font-scale="140%"] #tab-claimed,
+    html[data-font-scale="140%"] #tab-completed {
+      width: 100% !important;
+      min-width: 0 !important;
+      font-size: 0.86rem !important;
+      padding: 8px 6px !important;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* 140% 最大字體時：雙欄欄位改為上下排，避免文字擠壓爆出卡片 */
+    html[data-font-scale="140%"] .info-row-split {
+      flex-direction: column !important;
+      align-items: stretch !important;
+    }
+    html[data-font-scale="140%"] .info-row-split .split-part {
+      justify-content: space-between;
+    }
+    html[data-font-scale="140%"] .extra-detail-item {
+      flex: 1 1 100% !important;
+      width: 100% !important;
+    }
+    html[data-font-scale="140%"] .btn-header-mini,
+    html[data-font-scale="140%"] .status-pill,
+    html[data-font-scale="140%"] .booking-modified-badge {
+      font-size: 0.8rem !important;
+      padding: 4px 8px !important;
+    }
+
+    /* 一週數據篩選列與統計卡大字體防爆格 */
+    html[data-font-scale="126%"] #weekly-stats-section .weekly-filter-btn,
+    html[data-font-scale="140%"] #weekly-stats-section .weekly-filter-btn {
+      font-size: 0.84rem !important;
+      padding: 7px 6px !important;
+      min-width: 0;
+    }
+    html[data-font-scale="140%"] .admin-sound-row {
+      flex-wrap: wrap;
+    }
+    html[data-font-scale="140%"] .admin-sound-label {
+      flex: 1 1 100%;
+    }
+  `;
+  document.head.appendChild(style);
+}
+
 function setDriverFontScale(scale) {
+  ensureLargeFontLayoutStyles();
   const targetScale = VALID_FONT_SCALES.includes(scale) ? scale : '112%';
   document.documentElement.style.fontSize = targetScale;
   document.documentElement.setAttribute('data-font-scale', targetScale);
@@ -4880,6 +5099,7 @@ function toggleDriverTheme() {
 }
 
 function loadState() {
+  ensureLargeFontLayoutStyles();
   applyThemeState(document.documentElement.classList.contains('light-theme'));
   const activeScale = VALID_FONT_SCALES.includes(document.documentElement.style.fontSize)
     ? document.documentElement.style.fontSize
