@@ -634,28 +634,57 @@ function processBookingsCustomerModifications(rawBookings) {
       !isBookingFinished &&
       (isAdmin ? !isBookingInProgress(bk) : (isBookingRelevantToCurrentDriver(bk) && !isBookingDriverContacted(bk)))
     );
+    const latestReleaseStamp = isPendingNewCandidate ? getLatestReleaseStampForRecord(bk) : '';
     let newAckRecord = key ? newAckMap[key] : null;
     if (key && !newAckRecord) {
       if (!isNewAckInitialized) {
-        newAckRecord = { unread: false, detectedAtIso: new Date().toISOString() };
+        newAckRecord = {
+          unread: false,
+          isReleasedPin: false,
+          seenReleaseStamp: latestReleaseStamp || '',
+          ackedReleaseStamp: latestReleaseStamp || '',
+          detectedAtIso: new Date().toISOString()
+        };
       } else if (isPendingNewCandidate) {
-        newAckRecord = { unread: true, detectedAtIso: bk?.createdAtIso || new Date().toISOString() };
+        newAckRecord = {
+          unread: true,
+          isReleasedPin: Boolean(latestReleaseStamp),
+          seenReleaseStamp: latestReleaseStamp || '',
+          ackedReleaseStamp: '',
+          detectedAtIso: bk?.releasedAtIso || bk?.createdAtIso || new Date().toISOString()
+        };
       } else {
-        newAckRecord = { unread: false, detectedAtIso: new Date().toISOString() };
+        newAckRecord = { unread: false, isReleasedPin: false, detectedAtIso: new Date().toISOString() };
       }
       newAckMap[key] = newAckRecord;
+    } else if (
+      key &&
+      isPendingNewCandidate &&
+      latestReleaseStamp &&
+      String(newAckRecord.ackedReleaseStamp || '') !== latestReleaseStamp &&
+      String(newAckRecord.seenReleaseStamp || '') !== latestReleaseStamp
+    ) {
+      newAckRecord = Object.assign({}, newAckRecord, {
+        unread: true,
+        isReleasedPin: true,
+        seenReleaseStamp: latestReleaseStamp,
+        detectedAtIso: bk?.releasedAtIso || new Date().toISOString()
+      });
+      newAckMap[key] = newAckRecord;
     } else if (key && newAckRecord && newAckRecord.unread && !isPendingNewCandidate) {
-      newAckRecord = Object.assign({}, newAckRecord, { unread: false });
+      newAckRecord = Object.assign({}, newAckRecord, { unread: false, isReleasedPin: false });
       newAckMap[key] = newAckRecord;
     }
 
+    const isNewBookingUnreadFlag = Boolean(isPendingNewCandidate && newAckRecord && newAckRecord.unread === true);
     return Object.assign({}, bk, {
       modifiedAtIso: modRecord?.modifiedAtIso || '',
       modifiedTimeText: modRecord?.modifiedTimeText || '',
       modifiedBy: modRecord?.modifiedBy || '',
       modifiedSummary: Array.isArray(modRecord?.modifiedSummary) ? modRecord.modifiedSummary : [],
       modifiedUnread: Boolean(modRecord && modRecord.unread === true),
-      newBookingUnread: Boolean(isPendingNewCandidate && newAckRecord && newAckRecord.unread === true),
+      newBookingUnread: isNewBookingUnreadFlag,
+      releasedPinUnread: Boolean(isNewBookingUnreadFlag && newAckRecord && newAckRecord.isReleasedPin === true),
       newBookingDetectedAtIso: newAckRecord?.detectedAtIso || ''
     });
   });
@@ -705,16 +734,22 @@ function acknowledgeBookingModified(bookingKey) {
 function acknowledgeNewBooking(bookingKey, silent = false) {
   const key = String(bookingKey || '').trim();
   if (!key) return;
+  const targetBk = (Array.isArray(bookings) ? bookings : []).find(bk => getBookingIdentityKey(bk) === key);
+  const latestRel = targetBk ? getLatestReleaseStampForRecord(targetBk) : '';
   const newAckMap = readUserScopedStorageJsonMap(BOOKING_NEW_ACK_STORAGE_KEY);
   const prev = newAckMap[key] || {};
+  const resolvedRel = latestRel || String(prev.seenReleaseStamp || '');
   newAckMap[key] = Object.assign({}, prev, {
     unread: false,
+    isReleasedPin: false,
+    seenReleaseStamp: resolvedRel,
+    ackedReleaseStamp: resolvedRel,
     ackedAtIso: new Date().toISOString()
   });
   writeUserScopedStorageJsonMap(BOOKING_NEW_ACK_STORAGE_KEY, newAckMap);
   bookings = bookings.map(bk => {
     if (getBookingIdentityKey(bk) === key) {
-      return Object.assign({}, bk, { newBookingUnread: false });
+      return Object.assign({}, bk, { newBookingUnread: false, releasedPinUnread: false });
     }
     return bk;
   });
@@ -1083,12 +1118,25 @@ function getBookingModifiedTimeMs(bk) {
 }
 
 function compareUnreadModifiedFirst(a, b, fallbackComparator) {
-  const aUnread = (a?.modifiedUnread || a?.newBookingUnread) ? 1 : 0;
-  const bUnread = (b?.modifiedUnread || b?.newBookingUnread) ? 1 : 0;
+  const aUnread = (a?.modifiedUnread || a?.newBookingUnread || a?.releasedPinUnread) ? 1 : 0;
+  const bUnread = (b?.modifiedUnread || b?.newBookingUnread || b?.releasedPinUnread) ? 1 : 0;
   if (aUnread !== bUnread) return bUnread - aUnread;
   if (aUnread === 1) {
-    const aTime = Math.max(getBookingModifiedTimeMs(a), getBookingPlacedTimeMs(a));
-    const bTime = Math.max(getBookingModifiedTimeMs(b), getBookingPlacedTimeMs(b));
+    const parseIsoSafe = (v) => {
+      if (!v) return 0;
+      const ms = Date.parse(normalize24HourTimeStr(String(v)));
+      return Number.isNaN(ms) ? 0 : ms;
+    };
+    const aTime = Math.max(
+      getBookingModifiedTimeMs(a),
+      parseIsoSafe(a?.releasedAtIso || a?.newBookingDetectedAtIso),
+      getBookingPlacedTimeMs(a)
+    );
+    const bTime = Math.max(
+      getBookingModifiedTimeMs(b),
+      parseIsoSafe(b?.releasedAtIso || b?.newBookingDetectedAtIso),
+      getBookingPlacedTimeMs(b)
+    );
     if (aTime !== bTime) return bTime - aTime;
   }
   return fallbackComparator(a, b);
@@ -3791,6 +3839,13 @@ function ensureLargeFontLayoutStyles() {
       min-width: 0;
     }
 
+    .dot-start,
+    .dot-end,
+    .dot-stop {
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
     .order-header-top {
       flex-wrap: wrap !important;
       gap: 6px 8px !important;
@@ -6467,10 +6522,13 @@ function buildBookingCardHtml(bk) {
   const modBadgeLabel = isStaffMod ? `由 ${modByName} 修改` : '客人已修改';
   const modTitleLabel = isStaffMod ? `訂單已修改 · 由 ${modByName} 修改` : '客人已修改預約內容';
 
+  const isReleasedPin = Boolean(bk.releasedPinUnread);
   const modifiedBadgeHtml = hasModifiedUnread
     ? `<span class="booking-modified-badge"><i class="fa-solid fa-pen-to-square"></i> ${escapeDriverHtml(modBadgeLabel)}</span>`
     : (hasNewBookingUnread
-        ? `<span class="booking-modified-badge" style="background:rgba(16,185,129,0.16); color:#059669; border-color:rgba(16,185,129,0.45);"><i class="fa-solid fa-sparkles"></i> 新預約</span>`
+        ? (isReleasedPin
+            ? `<span class="booking-modified-badge" style="background:rgba(245,158,11,0.18); color:#D97706; border-color:rgba(245,158,11,0.5);"><i class="fa-solid fa-rotate-left"></i> 剛放出</span>`
+            : `<span class="booking-modified-badge" style="background:rgba(16,185,129,0.16); color:#059669; border-color:rgba(16,185,129,0.45);"><i class="fa-solid fa-sparkles"></i> 新預約</span>`)
         : '');
 
   const modifiedBoxHtml = hasModifiedUnread
@@ -6488,16 +6546,27 @@ function buildBookingCardHtml(bk) {
          </div>
        </div>`
     : (hasNewBookingUnread
-        ? `<div class="booking-modified-box" style="background:rgba(16,185,129,0.10); border-color:rgba(16,185,129,0.45);">
-             <div class="booking-modified-header" style="margin-bottom:0;">
-               <span class="booking-modified-title" style="color:#059669;">
-                 <i class="fa-solid fa-bell"></i> 新預約訂單（已暫時置頂）
-               </span>
-               <button type="button" class="btn-secondary" style="padding:3px 9px;" onclick="acknowledgeNewBooking('${escapeDriverHtml(bookingKey)}')">
-                 已知悉
-               </button>
-             </div>
-           </div>`
+        ? (isReleasedPin
+            ? `<div class="booking-modified-box" style="background:rgba(245,158,11,0.12); border-color:rgba(245,158,11,0.5);">
+                 <div class="booking-modified-header" style="margin-bottom:0;">
+                   <span class="booking-modified-title" style="color:#D97706;">
+                     <i class="fa-solid fa-rotate-left"></i> 剛放出預約訂單（已暫時置頂）
+                   </span>
+                   <button type="button" class="btn-secondary" style="padding:3px 9px;" onclick="acknowledgeNewBooking('${escapeDriverHtml(bookingKey)}')">
+                     已知悉
+                   </button>
+                 </div>
+               </div>`
+            : `<div class="booking-modified-box" style="background:rgba(16,185,129,0.10); border-color:rgba(16,185,129,0.45);">
+                 <div class="booking-modified-header" style="margin-bottom:0;">
+                   <span class="booking-modified-title" style="color:#059669;">
+                     <i class="fa-solid fa-bell"></i> 新預約訂單（已暫時置頂）
+                   </span>
+                   <button type="button" class="btn-secondary" style="padding:3px 9px;" onclick="acknowledgeNewBooking('${escapeDriverHtml(bookingKey)}')">
+                     已知悉
+                   </button>
+                 </div>
+               </div>`)
         : '');
 
   const contactedLine = (isContacted && (contactedByName || contactedAt))
@@ -6583,8 +6652,8 @@ function buildBookingCardHtml(bk) {
   const pickupText = bk.pickup || bk.summary || '（請查看日曆行程詳情）';
   const dropoffDisplay = formatDropoffDisplay(Object.assign({}, bk, { dropoff: bk.dropoff || '-' }));
   const stops = extractStops(Object.assign({}, bk, { stopovers: bk.stopovers }));
-  const stopsHtml = stops.map(st =>
-    `<div class="route-row"><span class="dot-stop">途</span><span>${escapeDriverHtml(st)}</span></div>`
+  const stopsHtml = stops.map((st, idx) =>
+    `<div class="route-row"><span class="dot-stop">途${idx + 1}</span><span>${escapeDriverHtml(st)}</span></div>`
   ).join('');
 
   const fareMode = extractFareMode(bk);
@@ -6927,8 +6996,8 @@ function buildOrderCardHtml(order, isAdmin) {
        </div>`
     : '';
 
-  const stopsHtml = stops.map(st =>
-    `<div class="route-row"><span class="dot-stop">途</span><span>${escapeDriverHtml(st)}</span></div>`
+  const stopsHtml = stops.map((st, idx) =>
+    `<div class="route-row"><span class="dot-stop">途${idx + 1}</span><span>${escapeDriverHtml(st)}</span></div>`
   ).join('');
 
   const remarksRowHtml = remarks
