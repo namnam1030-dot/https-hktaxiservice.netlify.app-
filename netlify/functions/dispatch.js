@@ -2720,6 +2720,7 @@ exports.handler = async function (event) {
     const isReminder30 = Boolean(options.isReminder30 || order.isReminder30);
     const isReminder30Repeat = Boolean(options.reminder30Repeat || order.reminder30Repeat);
     const isDriverContactReminder = Boolean(options.isDriverContactReminder || order.isDriverContactReminder);
+    const isDriverAssigned = Boolean(options.isDriverAssigned || order.isDriverAssigned);
     const reminderMinutesLeft = Number(options.minutesLeft || order.minutesLeft || 0);
     const explicitTargetIds = Array.isArray(options.targetUserIds)
       ? new Set(options.targetUserIds.map((id) => String(id || '').trim()).filter(Boolean))
@@ -2779,6 +2780,7 @@ exports.handler = async function (event) {
           ? `⏰ 未出貨催促${reminderMinutesLeft > 0 ? `（剩餘 ${reminderMinutesLeft} 分鐘）` : ''} #${bookingId}`
           : `⏰ 預約單30分鐘內出發 #${bookingId}`;
       }
+      else if (isDriverAssigned) titleText = `📅 新指派預約單 #${bookingId}`;
       else if (isReleased) titleText = `🔄 放出預約單 #${bookingId}`;
       else if (isConvertedFromInstant) titleText = `🔄 即時轉預約 #${bookingId}`;
       else titleText = `📅 新預約單 #${bookingId}`;
@@ -2794,12 +2796,12 @@ exports.handler = async function (event) {
       bkStatusLower === 'contacted' ||
       Boolean(order.assignedDriverName || order.followedByName || order.shipped || order.contacted)
     );
-    const targetTab = isDriverContactReminder
+    const targetTab = (isDriverContactReminder || isDriverAssigned)
       ? 'bookings'
       : (isBooking ? (isBookingInProg ? 'claimed' : 'bookings') : 'open');
     const pushTagPrefix = isDriverContactReminder
       ? 'driver-contact-rem'
-      : (isReminder30 ? 'reminder30' : (isBooking ? 'booking' : 'instant'));
+      : (isDriverAssigned ? 'booking-assigned' : (isReminder30 ? 'reminder30' : (isBooking ? 'booking' : 'instant')));
     const payload = JSON.stringify({
       title: titleText,
       body: bodyText,
@@ -5004,6 +5006,7 @@ exports.handler = async function (event) {
         const subAction = String(body.subAction || 'assign').trim();
         const actorName = adminAuth.adminUser?.display_name || adminAuth.adminUser?.login_code || '同事';
         let patch = {};
+        let assignedTargetUserId = '';
 
         if (subAction === 'claim' || subAction === 'self_claim') {
           const me = adminAuth.adminUser;
@@ -5091,6 +5094,7 @@ exports.handler = async function (event) {
             const prevPriv = (prevEv && prevEv.extendedProperties && prevEv.extendedProperties.private) || {};
             prevDriverName = String(prevPriv.assignedDriverName || prevPriv.followedByName || '').trim() || null;
           }
+          assignedTargetUserId = String(dUser.id || '').trim();
           const targetName = dUser.display_name || dUser.login_code || '司機';
           const prefixTxt = isReassignSub ? '已改派' : '已指派';
           patch = {
@@ -5271,6 +5275,14 @@ exports.handler = async function (event) {
             bookingId: updatedBooking.bookingId || bookingId,
             status: 'completed'
           });
+        }
+
+        if ((subAction === 'assign' || subAction === 'reassign') && updatedBooking && assignedTargetUserId) {
+          await broadcastNewOrderPush(updatedBooking, {
+            orderType: 'booking',
+            isDriverAssigned: true,
+            targetUserIds: [assignedTargetUserId]
+          }).catch(() => {});
         }
 
         if (subAction === 'release' && updatedBooking) {
