@@ -2907,16 +2907,30 @@ function ensureWeeklyBookingsFilterBtn() {
   const allBtn = document.querySelector('#weekly-stats-section .weekly-filter-btn[data-wk="all"]');
   if (!allBtn || !allBtn.parentElement) return;
   const parent = allBtn.parentElement;
-  if (parent.querySelector('.weekly-filter-btn[data-wk="bookings"]')) return;
 
-  parent.style.flexWrap = 'wrap';
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = 'weekly-filter-btn' + (weeklyFilter === 'bookings' ? ' active' : '');
-  btn.setAttribute('data-wk', 'bookings');
-  btn.textContent = '預約單';
-  btn.onclick = function() { setWeeklyFilter('bookings'); };
-  allBtn.insertAdjacentElement('afterend', btn);
+  parent.style.display = 'grid';
+  parent.style.gridTemplateColumns = 'repeat(4, minmax(0, 1fr))';
+  parent.style.gap = '6px';
+  allBtn.style.gridColumn = '1 / -1';
+  allBtn.style.width = '100%';
+
+  if (!parent.querySelector('.weekly-filter-btn[data-wk="bookings"]')) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'weekly-filter-btn' + (weeklyFilter === 'bookings' ? ' active' : '');
+    btn.setAttribute('data-wk', 'bookings');
+    btn.textContent = '預約單';
+    btn.onclick = function() { setWeeklyFilter('bookings'); };
+    allBtn.insertAdjacentElement('afterend', btn);
+  }
+
+  parent.querySelectorAll('.weekly-filter-btn').forEach(b => {
+    b.style.minWidth = '0';
+    b.style.width = '100%';
+    b.style.whiteSpace = 'nowrap';
+    b.style.paddingLeft = '4px';
+    b.style.paddingRight = '4px';
+  });
 }
 
 function matchesWeeklyOrderQuery(order, rawQuery) {
