@@ -780,8 +780,91 @@ export default async function handler() {
       );
     }
 
-    if ((hasVapid || fcmAuthCtx) && (dueAdminBookings.length > 0 || dueDriverContactBookings.length > 0)) {
+    // 3. 檢查最近 1 小時內新建立嘅「日曆手動單」，如尚未發送背景推播，即刻向管理員發送 Web Push + FCM 粵語語音提示
+    const NEW_MANUAL_WINDOW_MS = 60 * 60 * 1000;
+    const newManualBookings = items.filter((ev) => {
+      if (!isCalendarTaxiBookingEvent(ev)) return false;
+      const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
+      const desc = String(ev.description || '');
+      const isWebsite =
+        priv.orderType === 'booking' ||
+        Boolean(priv.bookingId) ||
+        desc.includes('[網站預約]') ||
+        String(ev.summary || '').startsWith('🚕');
+      if (isWebsite) return false;
+      if (priv.manualPushSent === 'true') return false;
+      const st = String(priv.dispatchStatus || '').trim().toLowerCase();
+      if (st && st !== 'pending' && st !== 'open') return false;
+      const startMs = parseBookingStartMs(ev, priv);
+      if (startMs === null || startMs <= nowMs) return false;
+      const createdMs = ev.created ? Date.parse(ev.created) : NaN;
+      if (!Number.isFinite(createdMs) || nowMs - createdMs > NEW_MANUAL_WINDOW_MS) return false;
+      return true;
+    });
+
+    if ((hasVapid || fcmAuthCtx) && (newManualBookings.length > 0 || dueAdminBookings.length > 0 || dueDriverContactBookings.length > 0)) {
       const nowIso = new Date(nowMs).toISOString();
+
+      for (const ev of newManualBookings) {
+        const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
+        const bookingId = String(buildManualCalendarCode(ev.id) || '').trim();
+        const rawSummary = String(ev.summary || '').trim() || '新日曆手動預約單';
+        const schedTime = formatStartDisplayHK(ev.start?.dateTime || ev.start?.date || '', priv);
+
+        try {
+          await calendar.events.patch({
+            calendarId: process.env.GOOGLE_CALENDAR_ID,
+            eventId: ev.id,
+            resource: {
+              extendedProperties: {
+                private: {
+                  ...priv,
+                  manualPushSent: 'true',
+                  manualPushSentAt: nowIso
+                }
+              }
+            },
+            sendUpdates: 'none'
+          });
+        } catch (patchErr) {
+          console.warn('[REMINDER-30M] 標記 manualPushSent 失敗：', bookingId, patchErr?.message || patchErr);
+        }
+
+        const targetSubs = subsList.filter((s) => adminIdSet.has(String(s.user_id)));
+        const targetFcm = fcmTokensList.filter((t) => adminIdSet.has(String(t.user_id)));
+        if (targetSubs.length === 0 && targetFcm.length === 0) continue;
+
+        const pushTitle = `📅 新日曆預約單 #${bookingId}`;
+        const pushBody = `${schedTime ? `${schedTime}｜` : ''}${rawSummary}`;
+        const payload = JSON.stringify({
+          title: pushTitle,
+          body: pushBody,
+          icon: '/icon192.jpeg',
+          badge: '/icon.jpeg',
+          tag: `booking-${bookingId}`,
+          renotify: true,
+          requireInteraction: true,
+          silent: false,
+          vibrate: [200, 100, 200, 100, 300],
+          orderType: 'booking',
+          bookingId,
+          tab: 'bookings',
+          url: '/driver.html?tab=bookings'
+        });
+
+        await Promise.all([
+          sendPushToSubs(targetSubs, payload),
+          sendFcmToTokens(targetFcm, {
+            category: 'booking',
+            title: pushTitle,
+            body: pushBody,
+            ttsText: '有新預約訂單，請盡快查看',
+            bookingId,
+            tab: 'bookings',
+            tag: `booking-${bookingId}`
+          })
+        ]);
+      }
 
       for (const ev of dueAdminBookings) {
         const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};

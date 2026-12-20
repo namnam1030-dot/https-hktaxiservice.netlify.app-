@@ -1440,8 +1440,10 @@ function buildCalendarEvent(data, bookingId, discordMessageId) {
   };
   if (discordMessageId) privateProps.discordMessageId = String(discordMessageId);
 
+  const routeArrow = stopoversStr ? ' →（有中途站）→ ' : ' → ';
+
   return {
-    summary: '🚕 ' + cleanPickup + ' → ' + cleanDropoff + ' - ' + (data.carType || '的士預約'),
+    summary: '🚕 ' + cleanPickup + routeArrow + cleanDropoff + ' - ' + (data.carType || '的士預約'),
     description: description + bookingSourceMark,
     start: { dateTime: startTime.toISOString(), timeZone: 'Asia/Hong_Kong' },
     end: { dateTime: endTime.toISOString(), timeZone: 'Asia/Hong_Kong' },

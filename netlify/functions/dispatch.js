@@ -21,6 +21,7 @@ if (hasVapidPublic && hasVapidPrivate) {
 const MAX_PIN_ATTEMPTS = 3;
 const PIN_LOCK_DURATION_MS = 15 * 60 * 1000;
 const memoryRateLimitStore = new Map();
+const bookingClaimLockMap = new Map();
 let cachedFirebaseSaRaw = undefined;
 let cachedFirebaseSaFetchedAtMs = 0;
 
@@ -5002,6 +5003,41 @@ exports.handler = async function (event) {
           const me = adminAuth.adminUser;
           const nowFollowIso = new Date().toISOString();
           const followActor = me.display_name || actorName;
+          const lockKey = String(body.eventId || bookingId || '').trim();
+          const nowLockMs = Date.now();
+          const existingLock = lockKey ? bookingClaimLockMap.get(lockKey) : null;
+          if (existingLock && nowLockMs - existingLock.ts < 15000 && existingLock.by !== followActor) {
+            return {
+              statusCode: 409,
+              headers,
+              body: JSON.stringify({
+                success: false,
+                error: `手慢一步！此預約單已被 ${existingLock.by} 接手跟進`
+              })
+            };
+          }
+          const curEvCheck = await findCalendarBookingEvent({ eventId: body.eventId, bookingId }).catch(() => null);
+          if (curEvCheck) {
+            const curPriv = (curEvCheck.extendedProperties && curEvCheck.extendedProperties.private) || {};
+            const curSt = String(curPriv.dispatchStatus || '').trim().toLowerCase();
+            const curHolder = String(curPriv.assignedDriverName || curPriv.followedByName || '').trim();
+            const alreadyTaken =
+              (curSt && curSt !== 'pending' && curSt !== 'open' && curSt !== 'released') ||
+              Boolean(curHolder);
+            if (alreadyTaken) {
+              return {
+                statusCode: 409,
+                headers,
+                body: JSON.stringify({
+                  success: false,
+                  error: `手慢一步！此預約單已被 ${curHolder || '其他同事'} 接手跟進或指派`
+                })
+              };
+            }
+          }
+          if (lockKey) {
+            bookingClaimLockMap.set(lockKey, { by: followActor, ts: nowLockMs });
+          }
           patch = {
             dispatchStatus: 'assigned',
             claimedByAdmin: 'true',
