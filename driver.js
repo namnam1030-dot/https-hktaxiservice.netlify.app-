@@ -2903,6 +2903,22 @@ function clearWeeklySearch() {
   renderOrders();
 }
 
+function ensureWeeklyBookingsFilterBtn() {
+  const allBtn = document.querySelector('#weekly-stats-section .weekly-filter-btn[data-wk="all"]');
+  if (!allBtn || !allBtn.parentElement) return;
+  const parent = allBtn.parentElement;
+  if (parent.querySelector('.weekly-filter-btn[data-wk="bookings"]')) return;
+
+  parent.style.flexWrap = 'wrap';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'weekly-filter-btn' + (weeklyFilter === 'bookings' ? ' active' : '');
+  btn.setAttribute('data-wk', 'bookings');
+  btn.textContent = '預約單';
+  btn.onclick = function() { setWeeklyFilter('bookings'); };
+  allBtn.insertAdjacentElement('afterend', btn);
+}
+
 function matchesWeeklyOrderQuery(order, rawQuery) {
   const query = String(rawQuery || '').trim();
   if (!query) return true;
@@ -2910,18 +2926,21 @@ function matchesWeeklyOrderQuery(order, rawQuery) {
   const qLower = query.toLowerCase();
   const qDigits = query.replace(/\D/g, '');
 
-  const driverName = String(order?.claimedBy?.name || '').trim();
-  const driverLoginCode = String(order?.claimedBy?.loginCode || '').trim();
-  const driverPlate = String(order?.claimedBy?.plate || '').trim();
-  const driverPhoneDigits = cleanHkPhoneDigits(order?.claimedBy?.phone);
+  const driverName = String(order?.claimedBy?.name || order?.assignedDriverName || '').trim();
+  const driverLoginCode = String(order?.claimedBy?.loginCode || order?.assignedDriverLoginCode || '').trim();
+  const driverPlate = String(order?.claimedBy?.plate || order?.assignedDriverPlate || '').trim();
+  const driverPhoneRaw = order?.claimedBy?.phone || order?.assignedDriverPhone || '';
+  const driverPhoneDigits = cleanHkPhoneDigits(driverPhoneRaw);
 
   const customerName = String(
     extractCustomerDisplayName(order) || order?.customerName || order?.customer_name || ''
   ).trim();
-  const customerPhoneDigits = cleanHkPhoneDigits(order?.customerPhone || order?.customer_phone);
+  const customerPhoneRaw = order?.customerPhone || order?.customer_phone || order?.phone || '';
+  const customerPhoneDigits = cleanHkPhoneDigits(customerPhoneRaw);
 
   const auditEntries = getOrderAuditEntries(order);
   const auditActors = auditEntries.map(e => e.actor).join(' ');
+  const stopoversStr = Array.isArray(order?.stopovers) ? order.stopovers.join(' ') : String(order?.stopovers || '');
 
   if (qDigits) {
     const bookingDigits = String(order?.bookingId || order?.booking_id || '').replace(/\D/g, '');
@@ -2937,16 +2956,21 @@ function matchesWeeklyOrderQuery(order, rawQuery) {
   const hay = [
     order?.bookingId,
     order?.booking_id,
+    order?.summary,
+    order?.manualDescription,
     order?.pickup,
+    stopoversStr,
     order?.dropoff,
+    order?.date,
+    order?.time,
     order?.carType,
+    order?.remarks,
     driverName,
     driverLoginCode,
     driverPlate,
-    order?.claimedBy?.phone,
+    driverPhoneRaw,
     customerName,
-    order?.customerPhone,
-    order?.customer_phone,
+    customerPhoneRaw,
     auditActors
   ]
     .filter(Boolean)
@@ -5415,6 +5439,7 @@ function switchTab(tab) {
   } else if (tab === 'completed') {
     markAdminBadgeSeen('completed');
   } else if (tab === 'weekly' && adminOk) {
+    ensureWeeklyBookingsFilterBtn();
     markAdminBadgeSeen('weekly_data');
   }
 
@@ -6902,14 +6927,47 @@ function renderOrders() {
   } else if (currentTab === 'completed') {
     listToRender = completedRecentOrders;
   } else if (currentTab === 'weekly' && isAdmin) {
-    if (weeklyFilter === 'claimed') {
-      listToRender = weeklyAllOrders.filter(o => isInstantOrderActiveInProgress(o));
+    ensureWeeklyBookingsFilterBtn();
+    const liveBookingsForWeekly = (Array.isArray(bookings) ? bookings : [])
+      .filter(b => {
+        const st = String(b?.dispatchStatus || '').toLowerCase();
+        return st !== 'completed' && st !== 'cancelled' && st !== 'canceled';
+      })
+      .map(b => Object.assign({}, b, { _isLiveBooking: true }));
+
+    const mergeUniqueByBookingKey = (primaryList, secondaryList) => {
+      const seen = new Set();
+      const out = [];
+      [...primaryList, ...secondaryList].forEach(item => {
+        const k = String(item?.bookingId || item?.booking_id || item?.id || '').trim().toLowerCase();
+        if (k && seen.has(k)) return;
+        if (k) seen.add(k);
+        out.push(item);
+      });
+      return out;
+    };
+
+    if (weeklyFilter === 'bookings') {
+      const archivedBookings = weeklyAllOrders.filter(o => Boolean(o.isBookingOrder || o.orderType === 'booking'));
+      listToRender = mergeUniqueByBookingKey(
+        liveBookingsForWeekly.slice().sort(compareBookingsSoonestStart),
+        archivedBookings
+      );
+    } else if (weeklyFilter === 'claimed') {
+      const activeLiveBookings = liveBookingsForWeekly.filter(bk => isBookingInProgress(bk));
+      listToRender = mergeUniqueByBookingKey(
+        weeklyAllOrders.filter(o => isInstantOrderActiveInProgress(o)),
+        activeLiveBookings
+      );
     } else if (weeklyFilter === 'completed') {
       listToRender = weeklyAllOrders.filter(o => !isOrderCancelled(o) && o.status === 'completed');
     } else if (weeklyFilter === 'cancelled') {
       listToRender = weeklyAllOrders.filter(o => isOrderCancelled(o));
     } else {
-      listToRender = weeklyAllOrders;
+      listToRender = mergeUniqueByBookingKey(
+        liveBookingsForWeekly.slice().sort(compareBookingsSoonestStart),
+        weeklyAllOrders
+      );
     }
 
     if (String(weeklyQuery || '').trim()) {
@@ -6928,7 +6986,9 @@ function renderOrders() {
     return;
   }
 
-  container.innerHTML = listToRender.map(order => buildOrderCardHtml(order, isAdmin)).join('');
+  container.innerHTML = listToRender.map(item =>
+    item && item._isLiveBooking ? buildBookingCardHtml(item) : buildOrderCardHtml(item, isAdmin)
+  ).join('');
 }
 
 function buildOrderCardHtml(order, isAdmin) {
