@@ -22,6 +22,8 @@ const MAX_PIN_ATTEMPTS = 3;
 const PIN_LOCK_DURATION_MS = 15 * 60 * 1000;
 const memoryRateLimitStore = new Map();
 const bookingClaimLockMap = new Map();
+const reminder30LockMap = new Map();
+const driverContactRemLockMap = new Map();
 let cachedFirebaseSaRaw = undefined;
 let cachedFirebaseSaFetchedAtMs = 0;
 
@@ -2439,6 +2441,23 @@ exports.handler = async function (event) {
     return { ok: true, adminUser };
   }
 
+  async function hasDuplicateAdminPin(pin4, excludeId = '', excludeLoginCode = '') {
+    const cleanPin = normalizeDigits(pin4).slice(0, 4);
+    if (!/^\d{4}$/.test(cleanPin)) return false;
+    const exId = String(excludeId || '').trim().toLowerCase();
+    const exCode = String(excludeLoginCode || '').trim().toLowerCase();
+    const adminRows = await sbRequest('profiles?role=eq.admin&limit=300').catch(() => []);
+    const list = Array.isArray(adminRows) ? adminRows : [];
+    return list.some((p) => {
+      if (!p) return false;
+      const pId = String(p.id || '').trim().toLowerCase();
+      const pCode = String(p.login_code || '').trim().toLowerCase();
+      if (exId && pId && pId === exId) return false;
+      if (exCode && pCode && pCode === exCode) return false;
+      return extractFourDigitPin(p) === cleanPin;
+    });
+  }
+
   async function resolveShippedActor(adminAuth, body = {}) {
     const explicitId = String(
       body.shippedByUserId || body.shippedById || body.operatorId || body.actorId || ''
@@ -2534,6 +2553,12 @@ exports.handler = async function (event) {
         }
       ])
     });
+
+    // 自動清走同一帳號嘅舊推播訂閱，只保留最新 1 條（避免 iOS 重裝主畫面圖示後重複響聲）
+    await sbRequest(
+      `push_subscriptions?user_id=eq.${encodeURIComponent(userId)}&endpoint=neq.${encodeURIComponent(endpoint)}`,
+      { method: 'DELETE' }
+    ).catch(() => {});
 
     return {
       statusCode: 200,
@@ -3532,111 +3557,7 @@ exports.handler = async function (event) {
         }
       }
 
-      // 1. 檢查 30 分鐘內即將出發、未指派司機且尚未「已出貨」嘅預約單：每 5 分鐘發送 Web Push 提醒管理員
-      const nowForRem = Date.now();
-      const nowForRemIso = new Date(nowForRem).toISOString();
-      const REMINDER30_REPEAT_MS = 5 * 60 * 1000;
-      const dueSoonBookings = (Array.isArray(allCalendarBookings) ? allCalendarBookings : []).filter((bk) => {
-        if (!bk || isBookingCompletedOrContacted(bk) || isBookingCancelled(bk)) return false;
-        // 已指派俾司機嘅預約單，管理員唔再收未出貨提示
-        if (isBookingAssignedToDriver(bk)) return false;
-        const st = String(bk.dispatchStatus || bk.status || '').trim().toLowerCase();
-        const isShipped = st === 'shipped' || Boolean(bk.shipped || bk.shippedAt || bk.shippedByName);
-        if (isShipped) return false;
-        const startMs = bk.startIso ? Date.parse(bk.startIso) : NaN;
-        if (!Number.isFinite(startMs)) return false;
-        const diffMs = startMs - nowForRem;
-        if (!(diffMs > 0 && diffMs <= 30 * 60 * 1000)) return false;
-        const lastSentMs = bk.reminder30LastSentAt ? Date.parse(bk.reminder30LastSentAt) : NaN;
-        if (Number.isFinite(lastSentMs) && nowForRem - lastSentMs < REMINDER30_REPEAT_MS) {
-          return false;
-        }
-        return true;
-      });
-      if (dueSoonBookings.length > 0) {
-        await Promise.allSettled(
-          dueSoonBookings.map(async (bk) => {
-            const prevCount = Number(bk.reminder30Count || 0) || (bk.reminder30Sent ? 1 : 0);
-            const nextCount = prevCount + 1;
-            const startMs = bk.startIso ? Date.parse(bk.startIso) : NaN;
-            const minutesLeft = Number.isFinite(startMs) ? Math.max(1, Math.ceil((startMs - nowForRem) / 60000)) : 0;
-            await updateCalendarBookingDispatch({
-              eventId: bk.id,
-              bookingId: bk.bookingId,
-              patch: {
-                reminder30Sent: 'true',
-                reminder30LastSentAt: nowForRemIso,
-                reminder30Count: String(nextCount)
-              }
-            }).catch(() => {});
-            bk.reminder30Sent = true;
-            bk.reminder30LastSentAt = nowForRemIso;
-            bk.reminder30Count = nextCount;
-            await broadcastNewOrderPush(bk, {
-              orderType: 'booking',
-              isReminder30: true,
-              reminder30Repeat: prevCount >= 1,
-              minutesLeft
-            }).catch(() => {});
-          })
-        );
-      }
-
-      // 2. 檢查 30 分鐘內即將出發、已指派俾司機但司機尚未按「已成功聯絡」嘅預約單：每 5 分鐘推播提醒該司機
-      const dueDriverContactBookings = (Array.isArray(allCalendarBookings) ? allCalendarBookings : []).filter((bk) => {
-        if (!bk || isBookingCompletedOrContacted(bk) || isBookingCancelled(bk)) return false;
-        if (!isBookingAssignedToDriver(bk)) return false;
-        const st = String(bk.dispatchStatus || bk.status || '').trim().toLowerCase();
-        if (st === 'contacted' || Boolean(bk.contacted || bk.contactedAtIso || bk.contactedByName)) return false;
-        const startMs = bk.startIso ? Date.parse(bk.startIso) : NaN;
-        if (!Number.isFinite(startMs)) return false;
-        const diffMs = startMs - nowForRem;
-        if (!(diffMs > 0 && diffMs <= 30 * 60 * 1000)) return false;
-        const lastSentMs = bk.driverContactRemLastSentAt ? Date.parse(bk.driverContactRemLastSentAt) : NaN;
-        if (Number.isFinite(lastSentMs) && nowForRem - lastSentMs < REMINDER30_REPEAT_MS) {
-          return false;
-        }
-        return true;
-      });
-      if (dueDriverContactBookings.length > 0) {
-        await Promise.allSettled(
-          dueDriverContactBookings.map(async (bk) => {
-            const drvIdDirect = String(bk.assignedDriverId || bk.claimedBy?.id || '').trim();
-            const drvCode = String(bk.assignedDriverLoginCode || bk.claimedBy?.loginCode || '').trim().toLowerCase();
-            const drvName = String(bk.assignedDriverName || bk.claimedBy?.name || '').trim().toLowerCase();
-            const matchedDrv = (Array.isArray(drivers) ? drivers : []).find((d) =>
-              (drvIdDirect && String(d.id || '') === drvIdDirect) ||
-              (drvCode && String(d.loginCode || '').trim().toLowerCase() === drvCode) ||
-              (drvName && String(d.name || '').trim().toLowerCase() === drvName)
-            );
-            const targetUserId = drvIdDirect || String(matchedDrv?.id || '').trim();
-            if (!targetUserId) return;
-
-            const prevCount = Number(bk.driverContactRemCount || 0) || (bk.driverContactRemSent ? 1 : 0);
-            const nextCount = prevCount + 1;
-            const startMs = bk.startIso ? Date.parse(bk.startIso) : NaN;
-            const minutesLeft = Number.isFinite(startMs) ? Math.max(1, Math.ceil((startMs - nowForRem) / 60000)) : 0;
-            await updateCalendarBookingDispatch({
-              eventId: bk.id,
-              bookingId: bk.bookingId,
-              patch: {
-                driverContactRemSent: 'true',
-                driverContactRemLastSentAt: nowForRemIso,
-                driverContactRemCount: String(nextCount)
-              }
-            }).catch(() => {});
-            bk.driverContactRemSent = true;
-            bk.driverContactRemLastSentAt = nowForRemIso;
-            bk.driverContactRemCount = nextCount;
-            await broadcastNewOrderPush(bk, {
-              orderType: 'booking',
-              isDriverContactReminder: true,
-              targetUserIds: [targetUserId],
-              minutesLeft
-            }).catch(() => {});
-          })
-        );
-      }
+      // 30 分鐘未出貨及司機未聯絡每 5 分鐘推播統一由排程 booking-reminder-30m.mjs 發送，避免與輪詢重複觸發
 
       const filteredProfileBookings = filterBookingsForProfile(allCalendarBookings, profile);
       const activeBookings = filteredProfileBookings.filter((bk) => !isBookingCompletedOrContacted(bk) && !isBookingCancelled(bk));
@@ -4195,6 +4116,17 @@ exports.handler = async function (event) {
 
         await clearRateLimit(rateKey);
 
+        if (String(targetUser.role || '').toLowerCase() === 'admin') {
+          const isDupAdminPin = await hasDuplicateAdminPin(newPin, targetUser.id, targetUser.login_code);
+          if (isDupAdminPin) {
+            return {
+              statusCode: 409,
+              headers,
+              body: JSON.stringify({ success: false, error: '新密碼不適用，請更改' })
+            };
+          }
+        }
+
         const updatedRows = await sbRequest(`profiles?id=eq.${encodeURIComponent(targetUser.id)}`, {
           method: 'PATCH',
           body: JSON.stringify({ login_pin: newPin })
@@ -4239,6 +4171,24 @@ exports.handler = async function (event) {
             headers,
             body: JSON.stringify({ success: false, error: '缺少目標帳號 ID 或登入編號' })
           };
+        }
+
+        if (nextRole === 'admin') {
+          const existingRows = await sbRequest(`profiles?${filterQuery}&limit=1`).catch(() => []);
+          const existingUser = Array.isArray(existingRows) ? existingRows[0] : null;
+          if (existingUser) {
+            const existingPin = extractFourDigitPin(existingUser);
+            if (existingPin) {
+              const isDupAdminPin = await hasDuplicateAdminPin(existingPin, existingUser.id, existingUser.login_code);
+              if (isDupAdminPin) {
+                return {
+                  statusCode: 409,
+                  headers,
+                  body: JSON.stringify({ success: false, error: '新密碼不適用，請更改' })
+                };
+              }
+            }
+          }
         }
 
         const updated = await sbRequest(`profiles?${filterQuery}`, {
@@ -4395,6 +4345,17 @@ exports.handler = async function (event) {
 
         try {
           if (action === 'create_driver') {
+            if (d.role === 'admin' && /^\d{4}$/.test(normalizedPin)) {
+              const isDupAdminPin = await hasDuplicateAdminPin(normalizedPin, d.id, loginCode);
+              if (isDupAdminPin) {
+                return {
+                  statusCode: 409,
+                  headers,
+                  body: JSON.stringify({ success: false, error: '新密碼不適用，請更改' })
+                };
+              }
+            }
+
             const insertPayload = {
               login_code: loginCode,
               display_name: name,
@@ -4436,6 +4397,31 @@ exports.handler = async function (event) {
               headers,
               body: JSON.stringify({ success: false, error: '缺少要更新嘅司機 ID 或登入編號' })
             };
+          }
+
+          if (d.role === 'admin') {
+            let effectivePin = /^\d{4}$/.test(normalizedPin) ? normalizedPin : '';
+            let excludeIdVal = String(d.id || '').trim();
+            let excludeCodeVal = loginCode;
+            if (!effectivePin || !isUuid(excludeIdVal)) {
+              const existingRows = await sbRequest(`profiles?${filterQuery}&limit=1`).catch(() => []);
+              const existingUser = Array.isArray(existingRows) ? existingRows[0] : null;
+              if (existingUser) {
+                if (!effectivePin) effectivePin = extractFourDigitPin(existingUser);
+                if (!isUuid(excludeIdVal) && existingUser.id) excludeIdVal = String(existingUser.id).trim();
+                if (!excludeCodeVal && existingUser.login_code) excludeCodeVal = String(existingUser.login_code).trim();
+              }
+            }
+            if (/^\d{4}$/.test(effectivePin)) {
+              const isDupAdminPin = await hasDuplicateAdminPin(effectivePin, excludeIdVal, excludeCodeVal);
+              if (isDupAdminPin) {
+                return {
+                  statusCode: 409,
+                  headers,
+                  body: JSON.stringify({ success: false, error: '新密碼不適用，請更改' })
+                };
+              }
+            }
           }
 
           const updatePayload = {
