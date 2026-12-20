@@ -918,6 +918,7 @@ var selectedFeeModeEn = '';
 var selectedFareMode = '';
 var currentBaseFare = 0;
 var currentTunnelFee = 0;
+var currentDiscountTunnelFee = 0;
 var orderType = 'instant';
 var isShenzhenBay = false;
 var upgradeChoice = null;
@@ -966,7 +967,9 @@ function calculateTotalFare() {
         if (selectedFareMode === 'discount') {
             var discountedBase = Math.max(Math.round(currentBaseFare * rate), 100);
             var discountTunnelFee = 0;
-            if (currentTunnelFee > 0) {
+            if (currentDiscountTunnelFee > 0) {
+                discountTunnelFee = currentDiscountTunnelFee;
+            } else if (currentTunnelFee > 0) {
                 var harborTunnelCount = Math.floor(currentTunnelFee / 50);
                 discountTunnelFee = harborTunnelCount * 25 + (currentTunnelFee % 50);
             }
@@ -1205,7 +1208,8 @@ function saveFormSnapshot(carDisplayText) {
             selectedFeeModeEn: selectedFeeModeEn || existingBd.selectedFeeModeEn || '',
             selectedFareMode: selectedFareMode || existingBd.selectedFareMode || '',
             currentBaseFare: currentBaseFare || existingBd.currentBaseFare || 0,
-            currentTunnelFee: currentTunnelFee || 0
+            currentTunnelFee: currentTunnelFee || 0,
+            currentDiscountTunnelFee: currentDiscountTunnelFee || 0
         })));
     } catch(e) { console.error('[Snapshot] 保存失敗：', e); }
 }
@@ -3045,6 +3049,7 @@ window.addEventListener('DOMContentLoaded', function() {
         selectedFareMode = bookingData.selectedFareMode || '';
         currentBaseFare = bookingData.currentBaseFare || 0;
         currentTunnelFee = bookingData.currentTunnelFee || 0;
+        currentDiscountTunnelFee = bookingData.currentDiscountTunnelFee || 0;
         selectedForcedTunnels = bookingData.selectedForcedTunnels || [];
         detectedTunnels = bookingData.detectedTunnels || [];
     }
