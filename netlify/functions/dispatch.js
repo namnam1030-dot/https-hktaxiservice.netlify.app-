@@ -295,6 +295,9 @@ function mapCancelledBookingToOrderItem(bk) {
     payments: bk.payments || '',
     paymentMethod: bk.payments || '',
     flightNo: bk.flightNo || '',
+    flightLastStatus: bk.flightLastStatus || '',
+    flightAtGateTime: bk.flightAtGateTime || '',
+    flightAtGateAt: bk.flightAtGateAt || '',
     isWechatCustomer: Boolean(bk.isWechatCustomer),
     remarks: bk.remarks || '',
     customerName: bk.customerName || (bk.isManualCalendarBooking ? '' : '客人'),
@@ -370,6 +373,10 @@ function mapCompletedBookingToOrderItem(bk, isAdmin = true) {
     tunnelNote: bk.tunnelNote || '無',
     passengers: bk.passengers || '-',
     luggages: bk.luggages || '-',
+    flightNo: bk.flightNo || '',
+    flightLastStatus: bk.flightLastStatus || '',
+    flightAtGateTime: bk.flightAtGateTime || '',
+    flightAtGateAt: bk.flightAtGateAt || '',
     remarks: bk.remarks || '',
     customerName: hideContact ? '' : (bk.customerName || (bk.isManualCalendarBooking ? '' : '客人')),
     customerPhone: hideContact ? '' : (bk.customerPhone || ''),
@@ -1704,10 +1711,12 @@ exports.handler = async function (event) {
       }
 
       const schedTag = [bk.date, bk.time].filter(Boolean).join(' ');
+      const flightTag = String(bk.flightNo || '').trim() ? ` [航班 ${String(bk.flightNo).trim().toUpperCase()}]` : '';
+      const gateTagVal = String(bk.flightAtGateTime || '').trim();
+      const gateTag = gateTagVal ? ` [埋閘 ${gateTagVal}]` : '';
       const baseRemarks = String(bk.remarks || '').trim();
-      const remarksWithTag = schedTag
-        ? (baseRemarks ? `[預約單 ${schedTag}] ${baseRemarks}` : `[預約單 ${schedTag}]`)
-        : (baseRemarks || '[預約單]');
+      const headerTags = (schedTag ? `[預約單 ${schedTag}]` : '[預約單]') + flightTag + gateTag;
+      const remarksWithTag = baseRemarks ? `${headerTags} ${baseRemarks}` : headerTags;
 
       const editHistoryList = Array.isArray(bk.editHistory) ? bk.editHistory : [];
       const logsWithoutEdits = mergedLogs.filter((entry) => {
@@ -3268,8 +3277,13 @@ exports.handler = async function (event) {
             : '狀態：正在配對的士';
 
     const isArchivedManualBooking = String(row.dropoff || '').trim() === '日曆手動單';
-    const schedFromRemarks = String(row.remarks || '').match(/^\[預約單\s+([^\]]+)\]/);
+    const rawRemarksStr = String(row.remarks || '');
+    const schedFromRemarks = rawRemarksStr.match(/^\[預約單\s+([^\]]+)\]/);
     const archivedSchedDisplay = schedFromRemarks && schedFromRemarks[1] ? schedFromRemarks[1].trim() : '';
+    const flightFromRemarks = rawRemarksStr.match(/\[航班\s+([^\]]+)\]/);
+    const archivedFlightNo = flightFromRemarks && flightFromRemarks[1] ? flightFromRemarks[1].trim().toUpperCase() : '';
+    const gateFromRemarks = rawRemarksStr.match(/\[埋閘\s+([^\]]+)\]/);
+    const archivedAtGateTime = gateFromRemarks && gateFromRemarks[1] ? gateFromRemarks[1].trim() : '';
 
     return {
       id: row.id,
@@ -3312,7 +3326,9 @@ exports.handler = async function (event) {
       tunnelNote: row.tunnel_note || '無',
       passengers: row.passengers || '-',
       luggages: row.luggages || '-',
-      remarks: stripReassignmentTag(row.remarks || ''),
+      ...(archivedFlightNo ? { flightNo: archivedFlightNo } : {}),
+      ...(archivedAtGateTime ? { flightAtGateTime: archivedAtGateTime } : {}),
+      remarks: stripReassignmentTag(rawRemarksStr.replace(/\s*\[(?:航班|埋閘)\s+[^\]]*\]/g, '')),
       customerName: (!isAdmin && statusBucket === 'completed') ? '' : (row.customer_name || '客人'),
       customerPhone: (!isAdmin && statusBucket === 'completed') ? null : (isAdmin || row.status !== 'open' ? row.customer_phone : null),
       isStaffOrder: Boolean(row.is_staff_order),
