@@ -994,6 +994,22 @@ function isBookingAssignedToExternalDriver(bk) {
   return true;
 }
 
+function isAirportFlightBookingClient(bk) {
+  if (!bk || typeof bk !== 'object') return false;
+  const pickupText = String(bk.pickup || '').trim();
+  const flightNoText = String(bk.flightNo || bk.flight_no || '').trim();
+  if (!pickupText || !flightNoText) return false;
+  return /機場|机场|airport|hkia/i.test(pickupText);
+}
+
+function isFlightAtGateClient(bk) {
+  if (!bk || typeof bk !== 'object') return false;
+  const statusStr = String(bk.flightLastStatus || bk.flight_last_status || '').trim();
+  const gateTime = String(bk.flightAtGateTime || bk.flight_at_gate_time || '').trim();
+  const gateAt = String(bk.flightAtGateAt || bk.flight_at_gate_at || '').trim();
+  return /^At gate\b/i.test(statusStr) || Boolean(gateTime || gateAt);
+}
+
 function isBookingDueUnshippedForAdmin(bk, nowMs = Date.now()) {
   if (!bk || !isCurrentUserAdmin()) return false;
   const st = String(bk.dispatchStatus || bk.status || '').trim().toLowerCase();
@@ -1004,6 +1020,11 @@ function isBookingDueUnshippedForAdmin(bk, nowMs = Date.now()) {
   if (isBookingAssignedToExternalDriver(bk)) return false;
   const startMs = getBookingScheduledStartMs(bk);
   if (startMs === null) return false;
+  if (isAirportFlightBookingClient(bk)) {
+    if (!isFlightAtGateClient(bk)) return false;
+    const elapsedMs = nowMs - startMs;
+    return elapsedMs <= 60 * 60 * 1000;
+  }
   const diffMs = startMs - nowMs;
   return diffMs > 0 && diffMs <= 30 * 60 * 1000;
 }
@@ -1017,8 +1038,56 @@ function isBookingDueUncontactedForDriver(bk, nowMs = Date.now()) {
   }
   const startMs = getBookingScheduledStartMs(bk);
   if (startMs === null) return false;
+  if (isAirportFlightBookingClient(bk)) {
+    if (!isFlightAtGateClient(bk)) return false;
+    const elapsedMs = nowMs - startMs;
+    return elapsedMs <= 60 * 60 * 1000;
+  }
   const diffMs = startMs - nowMs;
   return diffMs > 0 && diffMs <= 30 * 60 * 1000;
+}
+
+function getBookingDueAlertInfo(bk, nowMs = Date.now()) {
+  if (!bk || typeof bk !== 'object') return null;
+  const isAdmin = isCurrentUserAdmin();
+  const isAirport = isAirportFlightBookingClient(bk);
+  if (isAdmin && isBookingDueUnshippedForAdmin(bk, nowMs)) {
+    if (isAirport) {
+      return {
+        isAirport: true,
+        badgeText: '已埋閘・待安排',
+        bannerText: '✈️ 航班已埋閘，請準備安排接機（未出貨）'
+      };
+    }
+    const startMs = getBookingScheduledStartMs(bk);
+    const minsLeft = startMs !== null ? Math.max(1, Math.ceil((startMs - nowMs) / 60000)) : 0;
+    return {
+      isAirport: false,
+      badgeText: minsLeft > 0 ? `剩 ${minsLeft} 分鐘・未出貨` : '即將出發・未出貨',
+      bannerText: minsLeft > 0
+        ? `⏰ 即將出發（剩餘 ${minsLeft} 分鐘），尚未出貨`
+        : '⏰ 預約單即將出發，尚未出貨'
+    };
+  }
+  if (!isAdmin && isBookingDueUncontactedForDriver(bk, nowMs)) {
+    if (isAirport) {
+      return {
+        isAirport: true,
+        badgeText: '已埋閘・未聯絡',
+        bannerText: '✈️ 航班已埋閘，請盡快聯絡客人並按「已成功聯絡」'
+      };
+    }
+    const startMs = getBookingScheduledStartMs(bk);
+    const minsLeft = startMs !== null ? Math.max(1, Math.ceil((startMs - nowMs) / 60000)) : 0;
+    return {
+      isAirport: false,
+      badgeText: minsLeft > 0 ? `剩 ${minsLeft} 分鐘・未聯絡` : '即將出發・未聯絡',
+      bannerText: minsLeft > 0
+        ? `⏰ 即將出發（剩餘 ${minsLeft} 分鐘），請盡快聯絡客人`
+        : '⏰ 預約單即將出發，請盡快聯絡客人'
+    };
+  }
+  return null;
 }
 
 function isBookingDriverContacted(bk) {
@@ -1118,6 +1187,9 @@ function getBookingModifiedTimeMs(bk) {
 }
 
 function compareUnreadModifiedFirst(a, b, fallbackComparator) {
+  const aDue = (a?.isBookingOrder && getBookingDueAlertInfo(a)) ? 1 : 0;
+  const bDue = (b?.isBookingOrder && getBookingDueAlertInfo(b)) ? 1 : 0;
+  if (aDue !== bDue) return bDue - aDue;
   const aUnread = (a?.modifiedUnread || a?.newBookingUnread || a?.releasedPinUnread) ? 1 : 0;
   const bUnread = (b?.modifiedUnread || b?.newBookingUnread || b?.releasedPinUnread) ? 1 : 0;
   if (aUnread !== bUnread) return bUnread - aUnread;
@@ -4099,6 +4171,38 @@ function ensureLargeFontLayoutStyles() {
     html[data-font-scale="140%"] .admin-sound-label {
       flex: 1 1 100%;
     }
+
+    @keyframes dueAlertPulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.45); }
+      50% { box-shadow: 0 0 0 6px rgba(239, 68, 68, 0); }
+    }
+    .order-card.has-due-alert {
+      border: 2px solid #EF4444 !important;
+      border-left: 6px solid #EF4444 !important;
+      animation: dueAlertPulse 2s ease-in-out infinite;
+    }
+    .due-alert-banner {
+      background: rgba(239, 68, 68, 0.14);
+      border: 1.5px solid #EF4444;
+      border-radius: 10px;
+      padding: 8px 12px;
+      margin-bottom: 10px;
+      color: #EF4444;
+      font-weight: 900;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .due-alert-banner.is-airport {
+      background: rgba(245, 158, 11, 0.16);
+      border-color: #F59E0B;
+      color: #D97706;
+    }
+    html[data-theme="dark"] .due-alert-banner.is-airport {
+      color: #FBBF24;
+    }
   `;
   document.head.appendChild(style);
 }
@@ -4761,7 +4865,9 @@ function getCantoneseVoiceTextForAlert(alertType) {
     booking_reminder30: '有新預約訂單，同埋有未出貨預約訂單將於三十分鐘內出發，請盡快查看',
     all: '有新即時及預約訂單，同埋有未出貨預約訂單將於三十分鐘內出發，請盡快查看',
     modified: '有訂單修改，請留意',
-    driver_contact: '有預約訂單將於三十分鐘內出發，尚未聯絡客人，請盡快聯絡'
+    driver_contact: '有預約訂單將於三十分鐘內出發，尚未聯絡客人，請盡快聯絡',
+    airport_at_gate: '航班已埋閘，請準備安排接機',
+    driver_airport_at_gate: '航班已埋閘，請準備安排接機並聯絡客人'
   };
   return voiceMap[alertType] || voiceMap.instant;
 }
@@ -4982,14 +5088,15 @@ function clearAdminUnshippedReminderLocal(...keys) {
 }
 
 function checkUpcomingBookingReminders30(allBookings) {
-  if (!isCurrentUserAdmin()) return { count: 0, hasRepeat: false, targetTab: '' };
+  if (!isCurrentUserAdmin()) return { count: 0, hasRepeat: false, hasAirportAtGate: false, targetTab: '' };
   const list = Array.isArray(allBookings) ? allBookings : [];
-  if (!list.length) return { count: 0, hasRepeat: false, targetTab: '' };
+  if (!list.length) return { count: 0, hasRepeat: false, hasAirportAtGate: false, targetTab: '' };
   const nowMs = Date.now();
   const isPageVisible = document.visibilityState === 'visible';
   const remMap = readUserScopedStorageJsonMap(BOOKING_REMINDER30_STORAGE_KEY);
   let triggered = 0;
   let hasRepeat = false;
+  let hasAirportAtGate = false;
   let targetTab = '';
   let dirty = false;
 
@@ -5048,6 +5155,7 @@ function checkUpcomingBookingReminders30(allBookings) {
       dirty = true;
       triggered += 1;
       if (prevCount >= 1) hasRepeat = true;
+      if (isAirportFlightBookingClient(bk)) hasAirportAtGate = true;
       if (!targetTab) targetTab = bkBucket;
     } else if (isDueForBadge) {
       remMap[key] = {
@@ -5068,18 +5176,19 @@ function checkUpcomingBookingReminders30(allBookings) {
     }
   });
   if (dirty) writeUserScopedStorageJsonMap(BOOKING_REMINDER30_STORAGE_KEY, remMap);
-  return { count: triggered, hasRepeat, targetTab: targetTab || 'bookings' };
+  return { count: triggered, hasRepeat, hasAirportAtGate, targetTab: targetTab || 'bookings' };
 }
 
 function checkDriverBookingContactReminders(allBookings) {
-  if (!currentUser || isCurrentUserAdmin()) return { count: 0, hasRepeat: false, targetTab: '' };
+  if (!currentUser || isCurrentUserAdmin()) return { count: 0, hasRepeat: false, hasAirportAtGate: false, targetTab: '' };
   const list = Array.isArray(allBookings) ? allBookings : [];
-  if (!list.length) return { count: 0, hasRepeat: false, targetTab: '' };
+  if (!list.length) return { count: 0, hasRepeat: false, hasAirportAtGate: false, targetTab: '' };
   const nowMs = Date.now();
   const isPageVisible = document.visibilityState === 'visible';
   const remMap = readUserScopedStorageJsonMap(DRIVER_CONTACT_REM_STORAGE_KEY);
   let triggered = 0;
   let hasRepeat = false;
+  let hasAirportAtGate = false;
   let dirty = false;
 
   for (const bk of list) {
@@ -5135,6 +5244,7 @@ function checkDriverBookingContactReminders(allBookings) {
       dirty = true;
       triggered += 1;
       if (prevCount >= 1) hasRepeat = true;
+      if (isAirportFlightBookingClient(bk)) hasAirportAtGate = true;
     } else if (isDueForBadge) {
       remMap[key] = {
         lastMs,
@@ -5154,7 +5264,7 @@ function checkDriverBookingContactReminders(allBookings) {
     }
   });
   if (dirty) writeUserScopedStorageJsonMap(DRIVER_CONTACT_REM_STORAGE_KEY, remMap);
-  return { count: triggered, hasRepeat, targetTab: 'bookings' };
+  return { count: triggered, hasRepeat, hasAirportAtGate, targetTab: 'bookings' };
 }
 
 function clearDriverBookingContactReminderLocal(...keys) {
@@ -5547,14 +5657,16 @@ async function refreshOrders() {
       if (upcomingRemCount > 0) {
         alertEvents.push({
           category: 'unshipped',
-          voiceType: upcomingRemInfo.hasRepeat ? 'reminder30_repeat' : 'reminder30',
+          voiceType: upcomingRemInfo.hasAirportAtGate
+            ? 'airport_at_gate'
+            : (upcomingRemInfo.hasRepeat ? 'reminder30_repeat' : 'reminder30'),
           targetTab: upcomingRemInfo.targetTab || 'bookings'
         });
       }
       if (driverContactRemCount > 0) {
         alertEvents.push({
           category: 'driver_contact',
-          voiceType: 'driver_contact',
+          voiceType: driverContactRemInfo.hasAirportAtGate ? 'driver_airport_at_gate' : 'driver_contact',
           targetTab: 'bookings'
         });
       }
@@ -5920,6 +6032,7 @@ function extractRemarks(order) {
   const raw = order.remarks ?? order.remark ?? order.note ?? '';
   const text = String(raw || '')
     .replace(/^\[預約單[^\]]*\]\s*/i, '')
+    .replace(/\s*\[(?:航班|埋閘)\s+[^\]]*\]/g, '')
     .replace(/\s*\n?\[(?:已改派|改派|已指派)[：:][^\]]*\]/g, '')
     .trim();
   if (!text) return '';
@@ -6850,8 +6963,15 @@ function buildBookingCardHtml(bk) {
     }
   }
 
+  const dueAlertInfo = (!isCompleted) ? getBookingDueAlertInfo(bk) : null;
+  const dueAlertBannerHtml = dueAlertInfo
+    ? `<div class="due-alert-banner ${dueAlertInfo.isAirport ? 'is-airport' : ''}">
+         <span><i class="fa-solid fa-bell fa-shake"></i> ${escapeDriverHtml(dueAlertInfo.bannerText)}</span>
+       </div>`
+    : '';
+
   return `
-    <div class="order-card ${escapeDriverHtml(visualStatus)} ${(hasModifiedUnread || hasNewBookingUnread) ? 'has-modified-unread' : ''}">
+    <div class="order-card ${escapeDriverHtml(visualStatus)} ${(hasModifiedUnread || hasNewBookingUnread) ? 'has-modified-unread' : ''} ${dueAlertInfo ? 'has-due-alert' : ''}">
       <div class="order-header">
         <div class="order-header-top">
           <div class="order-header-left">
@@ -6866,6 +6986,7 @@ function buildBookingCardHtml(bk) {
         ${bkSubHtml}
       </div>
 
+      ${dueAlertBannerHtml}
       ${modifiedBoxHtml}
       ${bookingAuditHtml}
       ${driverTrackSection}
@@ -7030,12 +7151,16 @@ function renderOrders() {
     const normalActiveInstants = activeInstantOrders.filter(ord => !ord.modifiedUnread);
     const normalActiveBookings = activeBookingOrders.filter(bk => !bk.modifiedUnread);
 
+    const dueAlertBookings = normalActiveBookings.filter(bk => Boolean(getBookingDueAlertInfo(bk)));
+    const otherActiveBookings = normalActiveBookings.filter(bk => !getBookingDueAlertInfo(bk));
+
+    const dueAlertBookingsHtml = dueAlertBookings.map(bk => buildBookingCardHtml(bk)).join('');
     const unreadModifiedHtml = unreadModifiedItems
       .map(entry => entry.kind === 'booking' ? buildBookingCardHtml(entry.item) : buildOrderCardHtml(entry.item, isAdmin))
       .join('');
     const normalInstantCardsHtml = normalActiveInstants.map(order => buildOrderCardHtml(order, isAdmin)).join('');
-    const normalBookingCardsHtml = normalActiveBookings.map(bk => buildBookingCardHtml(bk)).join('');
-    container.innerHTML = unreadModifiedHtml + normalInstantCardsHtml + normalBookingCardsHtml;
+    const normalBookingCardsHtml = otherActiveBookings.map(bk => buildBookingCardHtml(bk)).join('');
+    container.innerHTML = dueAlertBookingsHtml + unreadModifiedHtml + normalInstantCardsHtml + normalBookingCardsHtml;
     return;
   }
 
