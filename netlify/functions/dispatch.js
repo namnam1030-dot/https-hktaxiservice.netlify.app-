@@ -2789,9 +2789,16 @@ exports.handler = async function (event) {
     const schedTime = isBooking
       ? ([order.date, order.time].filter(Boolean).join(' ') || String(order.startDisplay || '').trim())
       : '';
+    const isManualTextOnly = Boolean(
+      isBooking &&
+      (!rawDropoff || rawDropoff === '日曆手動單') &&
+      (rawPickup || rawSummary)
+    );
     const routeSummary = (!rawPickup && !rawDropoff && rawSummary)
       ? rawSummary
-      : `${rawPickup || '未填起點'} → ${rawDropoff || '未填終點'}`;
+      : (isManualTextOnly
+          ? (rawPickup || rawSummary)
+          : `${rawPickup || '未填起點'} → ${rawDropoff || '未填終點'}`);
     const bodyText = isBooking
       ? `${schedTime ? `${schedTime}｜` : ''}${routeSummary}${fareText}`
       : `${routeSummary}${fareText}`;
