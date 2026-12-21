@@ -78,6 +78,109 @@ function isCalendarTaxiBookingEvent(ev) {
   return Boolean(summary || desc);
 }
 
+function isAirportFlightBooking(ev, priv = {}) {
+  const isWebsite =
+    priv.orderType === 'booking' ||
+    Boolean(priv.bookingId) ||
+    String(ev?.description || '').includes('[網站預約]');
+  if (!isWebsite) return false;
+  const pickupText = String(priv.pickup || '').trim();
+  const flightNoText = String(priv.flightNo || '').trim();
+  if (!pickupText || !flightNoText) return false;
+  return /機場|机场|airport|hkia/i.test(pickupText);
+}
+
+function normalizeFlightNo(raw) {
+  return String(raw || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+}
+
+function getHkDatePartsFromMs(ms) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Hong_Kong',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  }).formatToParts(new Date(ms));
+  const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  const hh = map.hour === '24' ? '00' : map.hour;
+  return {
+    date: `${map.year}-${map.month}-${map.day}`,
+    time: `${hh}:${map.minute}`
+  };
+}
+
+async function fetchHkiaArrivalFlightsByDate(dateStr) {
+  const cleanDate = String(dateStr || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) return [];
+  const url = `https://www.hongkongairport.com/flightinfo-rest/rest/flights/past?date=${encodeURIComponent(cleanDate)}&lang=en&cargo=false&arrival=true`;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    const res = await fetch(url, {
+      headers: { Accept: 'application/json', 'User-Agent': 'HKTaxiDispatch/1.0' },
+      signal: controller.signal
+    });
+    clearTimeout(timer);
+    if (!res.ok) return [];
+    const data = await res.json();
+    if (!Array.isArray(data)) return [];
+    const dayObj = data.find((d) => d && d.date === cleanDate) || data[0];
+    return Array.isArray(dayObj?.list) ? dayObj.list : [];
+  } catch (e) {
+    console.warn('[REMINDER-30M HKIA FETCH ERR]', cleanDate, e?.message || e);
+    return [];
+  }
+}
+
+function parseHkiaStatusTime(statusRaw, schedDateStr, schedTimeStr) {
+  const status = String(statusRaw || '').trim();
+  if (!status) return { status, isAtGate: false, isLanded: false, isCancelled: false, targetMs: null, targetDate: null, targetTime: null };
+
+  const isAtGate = /^At gate\b/i.test(status);
+  const isLanded = /^(?:At gate|Landed)\b/i.test(status);
+  const isCancelled = /^Cancelled\b/i.test(status);
+  const timeMatch = status.match(/(\d{1,2}):(\d{2})/);
+  if (!timeMatch) {
+    return { status, isAtGate, isLanded, isCancelled, targetMs: null, targetDate: null, targetTime: null };
+  }
+
+  const hh = String(timeMatch[1]).padStart(2, '0');
+  const mm = String(timeMatch[2]).padStart(2, '0');
+  const timeStr = `${hh}:${mm}`;
+
+  let dateStr = schedDateStr;
+  const dateMatch = status.match(/\((\d{2})\/(\d{2})\/(\d{4})\)/);
+  if (dateMatch) {
+    dateStr = `${dateMatch[3]}-${dateMatch[2]}-${dateMatch[1]}`;
+  } else if (schedDateStr && schedTimeStr) {
+    const schedMs = Date.parse(`${schedDateStr}T${schedTimeStr.length === 5 ? `${schedTimeStr}:00` : schedTimeStr}+08:00`);
+    const sameDayMs = Date.parse(`${schedDateStr}T${timeStr}:00+08:00`);
+    if (Number.isFinite(schedMs) && Number.isFinite(sameDayMs)) {
+      if (sameDayMs - schedMs < -6 * 60 * 60 * 1000) {
+        const nextDayParts = getHkDatePartsFromMs(schedMs + 24 * 60 * 60 * 1000);
+        dateStr = nextDayParts.date;
+      } else if (sameDayMs - schedMs > 18 * 60 * 60 * 1000) {
+        const prevDayParts = getHkDatePartsFromMs(schedMs - 24 * 60 * 60 * 1000);
+        dateStr = prevDayParts.date;
+      }
+    }
+  }
+
+  const targetMs = dateStr ? Date.parse(`${dateStr}T${timeStr}:00+08:00`) : NaN;
+  return {
+    status,
+    isAtGate,
+    isLanded,
+    isCancelled,
+    targetMs: Number.isFinite(targetMs) ? targetMs : null,
+    targetDate: dateStr || null,
+    targetTime: timeStr
+  };
+}
+
 function parseBookingStartMs(ev, priv = {}) {
   const startRaw = ev?.start?.dateTime || ev?.start?.date || '';
   if (startRaw) {
@@ -679,6 +782,181 @@ export default async function handler() {
         .map((p) => String(p.id))
     );
 
+    // 1.5 實時監察香港機場抵港航班（起點為機場且有航班編號）：
+    //     降落前 3 小時至降落後 60 分鐘內自動查詢機管局實時狀態（若已埋閘 At gate 則無需再查），時間差距 >= 10 分鐘即自動更新日曆及發送通知
+    const FLIGHT_DIFF_THRESHOLD_MS = 10 * 60 * 1000;
+    const hkiaAtGateEventIds = new Set();
+    const flightUpdateNotices = [];
+    let flightAutoUpdatedCount = 0;
+
+    const monitorFlightEvents = items.filter((ev) => {
+      if (!isCalendarTaxiBookingEvent(ev)) return false;
+      const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
+      if (!isAirportFlightBooking(ev, priv)) return false;
+      const st = String(priv.dispatchStatus || '').trim().toLowerCase();
+      if (st === 'completed' || st === 'cancelled' || st === 'canceled' || st === 'cancelled_by_customer' || Boolean(priv.completedAt)) {
+        return false;
+      }
+      const startMs = parseBookingStartMs(ev, priv);
+      if (startMs === null) return false;
+      if (/^At gate\b/i.test(String(priv.flightLastStatus || '').trim())) {
+        return false;
+      }
+      const diffToStart = startMs - nowMs;
+      return diffToStart <= 3 * 60 * 60 * 1000 && diffToStart >= -60 * 60 * 1000;
+    });
+
+    if (monitorFlightEvents.length > 0) {
+      const datesNeeded = new Set();
+      monitorFlightEvents.forEach((ev) => {
+        const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
+        const startMs = parseBookingStartMs(ev, priv);
+        if (startMs !== null) {
+          datesNeeded.add(getHkDatePartsFromMs(startMs).date);
+        }
+      });
+
+      const hkiaByDate = new Map();
+      await Promise.all(
+        [...datesNeeded].map(async (dStr) => {
+          const list = await fetchHkiaArrivalFlightsByDate(dStr);
+          hkiaByDate.set(dStr, list);
+        })
+      );
+
+      for (const ev of monitorFlightEvents) {
+        const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
+        const targetFlightNo = normalizeFlightNo(priv.flightNo);
+        if (!targetFlightNo) continue;
+        const currentStartMs = parseBookingStartMs(ev, priv);
+        if (currentStartMs === null) continue;
+        const curHk = getHkDatePartsFromMs(currentStartMs);
+        const dayFlights = hkiaByDate.get(curHk.date) || [];
+
+        const matchedFlight = dayFlights.find((item) => {
+          const flightsArr = Array.isArray(item?.flight) ? item.flight : [];
+          return flightsArr.some((f) => normalizeFlightNo(f?.no) === targetFlightNo);
+        });
+        if (!matchedFlight) continue;
+
+        const parsed = parseHkiaStatusTime(matchedFlight.status, curHk.date, matchedFlight.time || curHk.time);
+        let didPatchForTimeChange = false;
+        if (parsed.isAtGate) {
+          hkiaAtGateEventIds.add(String(ev.id));
+        }
+
+        if (parsed.targetMs !== null && Math.abs(parsed.targetMs - currentStartMs) >= FLIGHT_DIFF_THRESHOLD_MS) {
+          const lockKey = `rem30_lock:flight_upd:${ev.id}:${parsed.targetDate}_${parsed.targetTime}`;
+          const acquired = await tryAcquireDistributedPushLock(lockKey, nowMs);
+          if (!acquired) continue;
+
+          const newStartIso = new Date(parsed.targetMs).toISOString();
+          const oldEndMs = ev.end?.dateTime ? Date.parse(ev.end.dateTime) : NaN;
+          const durationMs = Number.isFinite(oldEndMs) && oldEndMs > currentStartMs
+            ? (oldEndMs - currentStartMs)
+            : 60 * 60 * 1000;
+          const newEndIso = new Date(parsed.targetMs + durationMs).toISOString();
+          const nowIsoFlight = new Date(nowMs).toISOString();
+          const isDelayed = parsed.targetMs > currentStartMs;
+          const changeWord = isDelayed ? '延誤' : '提早';
+          const oldTimeDisplay = curHk.time;
+          const newTimeDisplay = parsed.targetTime;
+          const flightTagLine = `[✈️ 航班 ${targetFlightNo} ${changeWord}：${oldTimeDisplay} → ${newTimeDisplay}]`;
+          const nextDesc = String(ev.description || '')
+            .replace(/\n?\[✈️\s*航班[^\]]*\]/g, '')
+            .trim() + `\n${flightTagLine}`;
+
+          const nextPriv = {
+            ...priv,
+            date: parsed.targetDate,
+            time: parsed.targetTime,
+            flightOrigTime: priv.flightOrigTime || oldTimeDisplay,
+            flightLastStatus: parsed.status,
+            flightUpdatedAt: nowIsoFlight,
+            ...(isDelayed && parsed.targetMs > nowMs ? {
+              reminder30Sent: null,
+              reminder30LastSentAt: null,
+              reminder30Count: null,
+              driverContactRemSent: null,
+              driverContactRemLastSentAt: null,
+              driverContactRemCount: null
+            } : {})
+          };
+
+          try {
+            await calendar.events.patch({
+              calendarId: process.env.GOOGLE_CALENDAR_ID,
+              eventId: ev.id,
+              resource: {
+                start: { dateTime: newStartIso, timeZone: 'Asia/Hong_Kong' },
+                end: { dateTime: newEndIso, timeZone: 'Asia/Hong_Kong' },
+                description: nextDesc,
+                extendedProperties: { private: nextPriv }
+              },
+              sendUpdates: 'none'
+            });
+
+            didPatchForTimeChange = true;
+            // 同步更新記憶體內事件物件，讓後續提示判斷即時採用新時間
+            ev.start = { dateTime: newStartIso, timeZone: 'Asia/Hong_Kong' };
+            ev.end = { dateTime: newEndIso, timeZone: 'Asia/Hong_Kong' };
+            ev.description = nextDesc;
+            ev.extendedProperties = { ...(ev.extendedProperties || {}), private: nextPriv };
+
+            // 同步更新 Supabase booking_calendar_sync
+            await sbRequest(`booking_calendar_sync?calendar_event_id=eq.${encodeURIComponent(String(ev.id))}`, {
+              method: 'PATCH',
+              body: JSON.stringify({
+                date: parsed.targetDate,
+                time: parsed.targetTime,
+                start_iso: newStartIso,
+                updated_at: nowIsoFlight
+              })
+            }).catch(() => {});
+
+            flightAutoUpdatedCount += 1;
+            flightUpdateNotices.push({
+              ev,
+              priv: nextPriv,
+              flightNo: targetFlightNo,
+              changeWord,
+              oldTimeDisplay,
+              newTimeDisplay,
+              newDateDisplay: parsed.targetDate
+            });
+            console.log('[REMINDER-30M FLIGHT AUTO-UPDATED]', {
+              bookingId: priv.bookingId || ev.id,
+              flightNo: targetFlightNo,
+              from: `${curHk.date} ${oldTimeDisplay}`,
+              to: `${parsed.targetDate} ${newTimeDisplay}`,
+              hkiaStatus: parsed.status
+            });
+          } catch (updErr) {
+            console.warn('[REMINDER-30M FLIGHT UPDATE ERR]', targetFlightNo, updErr?.message || updErr);
+          }
+        }
+
+        if (parsed.isAtGate && !didPatchForTimeChange && !/^At gate\b/i.test(String(priv.flightLastStatus || '').trim())) {
+          try {
+            const nextPrivGate = {
+              ...priv,
+              flightLastStatus: parsed.status,
+              flightUpdatedAt: new Date(nowMs).toISOString()
+            };
+            await calendar.events.patch({
+              calendarId: process.env.GOOGLE_CALENDAR_ID,
+              eventId: ev.id,
+              resource: { extendedProperties: { private: nextPrivGate } },
+              sendUpdates: 'none'
+            });
+            ev.extendedProperties = { ...(ev.extendedProperties || {}), private: nextPrivGate };
+          } catch (gateErr) {
+            console.warn('[REMINDER-30M FLIGHT AT-GATE PATCH ERR]', targetFlightNo, gateErr?.message || gateErr);
+          }
+        }
+      }
+    }
+
     const dueAdminBookings = items.filter((ev) => {
       if (!isCalendarTaxiBookingEvent(ev)) return false;
       const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
@@ -699,8 +977,18 @@ export default async function handler() {
 
       const startMs = parseBookingStartMs(ev, priv);
       if (startMs === null) return false;
-      const diffMs = startMs - nowMs;
-      if (!(diffMs > 0 && diffMs <= 30 * 60 * 1000)) return false;
+      const isAirportFlight = isAirportFlightBooking(ev, priv);
+      if (isAirportFlight) {
+        // 機場起點且有航班編號：只喺機管局顯示已埋閘（At gate）後先開始每 5 分鐘提示（最多持續至降落後 60 分鐘）
+        const isHkiaAtGate =
+          hkiaAtGateEventIds.has(String(ev.id)) ||
+          /^At gate\b/i.test(String(priv.flightLastStatus || '').trim());
+        const elapsedMs = nowMs - startMs;
+        if (!isHkiaAtGate || elapsedMs > 60 * 60 * 1000) return false;
+      } else {
+        const diffMs = startMs - nowMs;
+        if (!(diffMs > 0 && diffMs <= 30 * 60 * 1000)) return false;
+      }
 
       const lastSentMs = priv.reminder30LastSentAt ? Date.parse(priv.reminder30LastSentAt) : NaN;
       if (Number.isFinite(lastSentMs) && nowMs - lastSentMs < REMINDER30_COOLDOWN_MS) {
@@ -727,8 +1015,17 @@ export default async function handler() {
 
       const startMs = parseBookingStartMs(ev, priv);
       if (startMs === null) return false;
-      const diffMs = startMs - nowMs;
-      if (!(diffMs > 0 && diffMs <= 30 * 60 * 1000)) return false;
+      const isAirportFlight = isAirportFlightBooking(ev, priv);
+      if (isAirportFlight) {
+        const isHkiaAtGate =
+          hkiaAtGateEventIds.has(String(ev.id)) ||
+          /^At gate\b/i.test(String(priv.flightLastStatus || '').trim());
+        const elapsedMs = nowMs - startMs;
+        if (!isHkiaAtGate || elapsedMs > 60 * 60 * 1000) return false;
+      } else {
+        const diffMs = startMs - nowMs;
+        if (!(diffMs > 0 && diffMs <= 30 * 60 * 1000)) return false;
+      }
 
       const lastSentMs = priv.driverContactRemLastSentAt ? Date.parse(priv.driverContactRemLastSentAt) : NaN;
       if (Number.isFinite(lastSentMs) && nowMs - lastSentMs < REMINDER30_COOLDOWN_MS) {
@@ -829,7 +1126,7 @@ export default async function handler() {
       return true;
     });
 
-    if ((hasVapid || fcmAuthCtx) && (newManualBookings.length > 0 || dueAdminBookings.length > 0 || dueDriverContactBookings.length > 0)) {
+    if ((hasVapid || fcmAuthCtx) && (flightUpdateNotices.length > 0 || newManualBookings.length > 0 || dueAdminBookings.length > 0 || dueDriverContactBookings.length > 0)) {
       const nowIso = new Date(nowMs).toISOString();
       const fiveMinSlot = Math.round(nowMs / (5 * 60 * 1000));
       const oneHourAgoIso = new Date(nowMs - 60 * 60 * 1000).toISOString();
@@ -837,6 +1134,68 @@ export default async function handler() {
         `auth_rate_limits?rate_key=like.${encodeURIComponent('rem30_lock:%')}&updated_at=lt.${encodeURIComponent(oneHourAgoIso)}`,
         { method: 'DELETE' }
       ).catch(() => {});
+
+      for (const notice of flightUpdateNotices) {
+        const { ev, priv, flightNo, changeWord, oldTimeDisplay, newTimeDisplay, newDateDisplay } = notice;
+        const bookingId = String(priv.bookingId || buildManualCalendarCode(ev.id) || '').trim();
+        const rawPickup = String(priv.pickup || '').trim();
+        const rawDropoff = String(priv.dropoff || '').trim();
+        const routeSummary = `${rawPickup || '機場'} → ${rawDropoff || '未填終點'}`;
+
+        const recipientIds = new Set(adminIdSet);
+        if (isPrivAssignedToDriver(priv, adminIdSet)) {
+          const drvIdDirect = String(priv.assignedDriverId || '').trim();
+          const drvCode = String(priv.assignedDriverLoginCode || '').trim().toLowerCase();
+          const drvName = String(priv.assignedDriverName || '').trim().toLowerCase();
+          const matchedProfile = profilesList.find((p) => {
+            if (!p || p.is_active === false) return false;
+            return (
+              (drvIdDirect && String(p.id) === drvIdDirect) ||
+              (drvCode && String(p.login_code || '').trim().toLowerCase() === drvCode) ||
+              (drvName && String(p.display_name || '').trim().toLowerCase() === drvName)
+            );
+          });
+          const targetDriverId = matchedProfile ? String(matchedProfile.id) : drvIdDirect;
+          if (targetDriverId) recipientIds.add(targetDriverId);
+        }
+
+        const targetSubs = subsList.filter((s) => recipientIds.has(String(s.user_id)));
+        const targetFcm = fcmTokensList.filter((t) => recipientIds.has(String(t.user_id)));
+        if (targetSubs.length === 0 && targetFcm.length === 0) continue;
+
+        const pushTitle = `✈️ 航班${changeWord}通知 ${flightNo} #${bookingId}`;
+        const pushBody = `降落時間自動更新：${oldTimeDisplay} → ${newDateDisplay} ${newTimeDisplay}｜${routeSummary}`;
+        const targetTab = (String(priv.dispatchStatus || '').trim().toLowerCase() === 'assigned' || Boolean(priv.assignedDriverName || priv.followedByName)) ? 'claimed' : 'bookings';
+
+        const payload = JSON.stringify({
+          title: pushTitle,
+          body: pushBody,
+          icon: '/icon192.jpeg',
+          badge: '/icon.jpeg',
+          tag: `flight-upd-${bookingId}`,
+          renotify: true,
+          requireInteraction: true,
+          silent: false,
+          vibrate: [200, 100, 200, 100, 300],
+          orderType: 'booking',
+          bookingId,
+          tab: targetTab,
+          url: `/driver.html?tab=${targetTab}`
+        });
+
+        await Promise.all([
+          sendPushToSubs(targetSubs, payload),
+          sendFcmToTokens(targetFcm, {
+            category: 'modified',
+            title: pushTitle,
+            body: pushBody,
+            ttsText: `航班${changeWord}，降落時間已自動更改為${newTimeDisplay}，請留意`,
+            bookingId,
+            tab: targetTab,
+            tag: `flight-upd-${bookingId}`
+          })
+        ]);
+      }
 
       for (const ev of newManualBookings) {
         const acquired = await tryAcquireDistributedPushLock(`rem30_lock:manual:${ev.id}`, nowMs);
@@ -944,10 +1303,19 @@ export default async function handler() {
         const targetFcm = fcmTokensList.filter((t) => adminIdSet.has(String(t.user_id)));
         if (targetSubs.length === 0 && targetFcm.length === 0) continue;
 
-        const pushTitle = prevCount >= 1
-          ? `⏰ 未出貨催促${minutesLeft > 0 ? `（剩餘 ${minutesLeft} 分鐘）` : ''} #${bookingId}`
-          : `⏰ 預約單30分鐘內出發 #${bookingId}`;
+        const isAirportFlight = isAirportFlightBooking(ev, priv);
+        const flightNoUpper = String(priv.flightNo || '').trim().toUpperCase();
+        const pushTitle = isAirportFlight
+          ? (prevCount >= 1
+              ? `✈️ 航班已埋閘，請準備安排接機（未出貨催促）${flightNoUpper ? ` ${flightNoUpper}` : ''} #${bookingId}`
+              : `✈️ 航班已埋閘，請準備安排接機${flightNoUpper ? ` ${flightNoUpper}` : ''} #${bookingId}`)
+          : (prevCount >= 1
+              ? `⏰ 未出貨催促${minutesLeft > 0 ? `（剩餘 ${minutesLeft} 分鐘）` : ''} #${bookingId}`
+              : `⏰ 預約單30分鐘內出發 #${bookingId}`);
         const pushBody = `${schedTime ? `${schedTime}｜` : ''}${routeSummary}${fareText}`;
+        const adminTtsText = isAirportFlight
+          ? '航班已埋閘，請準備安排接機'
+          : (prevCount >= 1 ? '有未出貨預約訂單即將出發，請盡快出貨' : '有預約訂單將於三十分鐘內出發，請盡快跟進');
         const targetTab = (String(priv.dispatchStatus || '').trim().toLowerCase() === 'assigned' || Boolean(priv.assignedDriverName || priv.followedByName)) ? 'claimed' : 'bookings';
 
         const payload = JSON.stringify({
@@ -972,7 +1340,7 @@ export default async function handler() {
             category: 'unshipped',
             title: pushTitle,
             body: pushBody,
-            ttsText: prevCount >= 1 ? '有未出貨預約訂單即將出發，請盡快出貨' : '有預約訂單將於三十分鐘內出發，請盡快跟進',
+            ttsText: adminTtsText,
             bookingId,
             tab: targetTab,
             tag: `reminder30-${bookingId}`
@@ -1037,8 +1405,15 @@ export default async function handler() {
         const targetFcm = fcmTokensList.filter((t) => String(t.user_id) === targetDriverId);
         if (targetSubs.length === 0 && targetFcm.length === 0) continue;
 
-        const pushTitle = `⏰ 請盡快聯絡預約客人${minutesLeft > 0 ? `（剩餘 ${minutesLeft} 分鐘）` : ''} #${bookingId}`;
+        const isAirportFlight = isAirportFlightBooking(ev, priv);
+        const flightNoUpper = String(priv.flightNo || '').trim().toUpperCase();
+        const pushTitle = isAirportFlight
+          ? `✈️ 航班已埋閘，請準備安排接機並聯絡客人${flightNoUpper ? ` ${flightNoUpper}` : ''} #${bookingId}`
+          : `⏰ 請盡快聯絡預約客人${minutesLeft > 0 ? `（剩餘 ${minutesLeft} 分鐘）` : ''} #${bookingId}`;
         const pushBody = `${schedTime ? `${schedTime}｜` : ''}${routeSummary}${fareText}`;
+        const driverTtsText = isAirportFlight
+          ? '航班已埋閘，請準備安排接機並聯絡客人'
+          : '有預約訂單將於三十分鐘內出發，尚未聯絡客人，請盡快聯絡';
         const payload = JSON.stringify({
           title: pushTitle,
           body: pushBody,
@@ -1061,7 +1436,7 @@ export default async function handler() {
             category: 'driver_contact',
             title: pushTitle,
             body: pushBody,
-            ttsText: '有預約訂單將於三十分鐘內出發，尚未聯絡客人，請盡快聯絡',
+            ttsText: driverTtsText,
             bookingId,
             tab: 'bookings',
             tag: `driver-contact-rem-${bookingId}`
@@ -1092,6 +1467,7 @@ export default async function handler() {
     console.log('[REMINDER-30M] 完成', {
       checkedEvents: items.length,
       manualDeletedSynced,
+      flightAutoUpdatedCount,
       remindedAdminBookings: dueAdminBookings.length,
       remindedDriverContactBookings: dueDriverContactBookings.length,
       totalSent,
