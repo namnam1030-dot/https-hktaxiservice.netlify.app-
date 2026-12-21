@@ -14,13 +14,20 @@ function err(code, message) {
 const HKG_IATA = 'HKG';
 
 // 獲取香港時區嘅日期字串 (YYYY-MM-DD)
-function getHKDateStr(offsetDays) {
-  const d = new Date();
-  d.setDate(d.getDate() + offsetDays);
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+function getHKDateStr(offsetDays = 0) {
+  const targetMs = Date.now() + (Number(offsetDays) || 0) * 24 * 60 * 60 * 1000;
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Hong_Kong',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(new Date(targetMs));
+  const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  return `${map.year}-${map.month}-${map.day}`;
+}
+
+function normalizeFlightNo(raw) {
+  return String(raw || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
 }
 
 // 將 ISO 時間轉成 HH:MM (香港時間)
@@ -34,9 +41,70 @@ function formatToHHMM(isoString) {
     }).formatToParts(dt);
     const hh = parts.find(function(p) { return p.type === 'hour'; });
     const mm = parts.find(function(p) { return p.type === 'minute'; });
-    if (hh && mm) return hh.value + ':' + mm.value;
+    if (hh && mm) return (hh.value === '24' ? '00' : hh.value) + ':' + mm.value;
     return null;
   } catch (e) {
+    return null;
+  }
+}
+
+// 查詢香港機場管理局（HKIA）免費公開抵港航班資料
+async function fetchHkiaFlightForDate(flightNo, dateStr) {
+  const url = `https://www.hongkongairport.com/flightinfo-rest/rest/flights/past?date=${encodeURIComponent(dateStr)}&lang=en&cargo=false&arrival=true`;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const res = await fetch(url, {
+      headers: { Accept: 'application/json', 'User-Agent': 'HKTaxiDispatch/1.0' },
+      signal: controller.signal
+    });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+
+    const data = await res.json();
+    if (!Array.isArray(data)) return null;
+    const dayObj = data.find((d) => d && d.date === dateStr) || data[0];
+    const list = Array.isArray(dayObj?.list) ? dayObj.list : [];
+
+    const matched = list.find((item) => {
+      const flightsArr = Array.isArray(item?.flight) ? item.flight : [];
+      return flightsArr.some((f) => normalizeFlightNo(f?.no) === flightNo);
+    });
+    if (!matched) return null;
+
+    const rawStatus = String(matched.status || '').trim();
+    const timeMatch = rawStatus.match(/(\d{1,2}):(\d{2})/);
+    const schedTime = String(matched.time || '').trim();
+    let bestHHMM = '';
+
+    if (timeMatch) {
+      bestHHMM = String(timeMatch[1]).padStart(2, '0') + ':' + String(timeMatch[2]).padStart(2, '0');
+    } else if (/^\d{1,2}:\d{2}$/.test(schedTime)) {
+      const [h, m] = schedTime.split(':');
+      bestHHMM = String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
+    }
+    if (!bestHHMM) return null;
+
+    // 轉換為 booking.html 認識嘅狀態字樣
+    let normalizedStatus = 'Scheduled';
+    if (/^(?:At gate|Landed)\b/i.test(rawStatus)) {
+      normalizedStatus = 'Arrived';
+    } else if (/^Delayed\b/i.test(rawStatus)) {
+      normalizedStatus = 'Delayed';
+    } else if (/^Cancelled\b/i.test(rawStatus)) {
+      normalizedStatus = 'Cancelled';
+    } else if (rawStatus && /^Est\s+at\b/i.test(rawStatus) && schedTime && bestHHMM !== schedTime) {
+      normalizedStatus = 'Delayed';
+    }
+
+    return {
+      date: dateStr,
+      timeHHMM: bestHHMM,
+      status: normalizedStatus,
+      source: 'hkia'
+    };
+  } catch (e) {
+    console.warn('[FlightArrival HKIA WARN]', dateStr, e?.message || e);
     return null;
   }
 }
@@ -51,21 +119,20 @@ exports.handler = async (event) => {
 
   try {
     const body = JSON.parse(event.body || '{}');
-    let flightNo = String(body.flightNo || '').trim().toUpperCase().replace(/\s+/g, '');
-    let date = String(body.date || '').trim();
+    const flightNo = normalizeFlightNo(body.flightNo);
+    const date = String(body.date || '').trim();
 
     if (!flightNo) return err(400, '請輸入航班編號');
 
     const rapidApiKey = process.env.RAPIDAPI_KEY;
     const rapidApiHost = process.env.RAPIDAPI_AERODATABOX_HOST || 'aerodatabox.p.rapidapi.com';
 
-    if (!rapidApiKey) {
-      console.error('[FlightArrival] 缺少 RAPIDAPI_KEY 環境變數');
-      return err(500, '伺服器未設定航班 API 金鑰');
-    }
+    const todayStr = getHKDateStr(0);
+    const tomorrowStr = getHKDateStr(1);
+    const hkiaEligibleDates = new Set([todayStr, tomorrowStr]);
 
     // 決定要查邊幾日
-    let datesToQuery = [];
+    const datesToQuery = [];
     if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
       datesToQuery.push(date);
     } else {
@@ -75,8 +142,9 @@ exports.handler = async (event) => {
       }
     }
 
-    // 定義單次查詢函數
-    async function fetchFlightForDate(d) {
+    // RapidAPI 單次查詢函數
+    async function fetchRapidApiForDate(d) {
+      if (!rapidApiKey) return null;
       const url = 'https://' + rapidApiHost + '/flights/number/' + encodeURIComponent(flightNo) + '/' + encodeURIComponent(d);
       try {
         const response = await fetch(url, {
@@ -86,9 +154,9 @@ exports.handler = async (event) => {
             'X-RapidAPI-Host': rapidApiHost
           }
         });
-        
-        if (!response.ok) return null; // 404 或其他錯誤直接跳過
-        
+
+        if (!response.ok) return null;
+
         const responseText = await response.text();
         if (!responseText || responseText.trim() === '') return null;
 
@@ -131,28 +199,37 @@ exports.handler = async (event) => {
         return {
           date: d,
           timeHHMM: hhmm,
-          status: flight.status || 'Scheduled'
+          status: flight.status || 'Scheduled',
+          source: 'rapidapi'
         };
       } catch (e) {
         return null;
       }
     }
 
-    // 並行查詢所有指定日期
-    const promises = datesToQuery.map(d => fetchFlightForDate(d));
-    const results = await Promise.all(promises);
+    // 混合查詢：今日／聽日優先查免費機管局（搵唔到先自動退回 RapidAPI），其餘日子直接查 RapidAPI
+    async function fetchHybridForDate(d) {
+      if (hkiaEligibleDates.has(d)) {
+        const hkiaRes = await fetchHkiaFlightForDate(flightNo, d);
+        if (hkiaRes) return hkiaRes;
+      }
+      return await fetchRapidApiForDate(d);
+    }
 
-    // 過濾出成功嘅結果
-    const validFlights = results.filter(r => r !== null);
+    const results = await Promise.all(datesToQuery.map((d) => fetchHybridForDate(d)));
+    const validFlights = results.filter((r) => r !== null);
 
     if (validFlights.length === 0) {
+      if (!rapidApiKey) {
+        return err(404, '搵唔到今日或聽日嘅航班資料，請手動輸入時間。');
+      }
       return err(404, '搵唔到呢個航班嘅近期資料，請檢查航班編號。');
     }
 
     return ok({
       success: true,
       flightNo: flightNo,
-      flights: validFlights // 返回包含多個 {date, timeHHMM, status} 嘅 Array
+      flights: validFlights
     });
 
   } catch (error) {
