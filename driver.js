@@ -2451,6 +2451,37 @@ function cleanHkPhoneDigits(rawPhone) {
   return digits;
 }
 
+function formatPhoneForLinks(rawPhone) {
+  const raw = String(rawPhone || '').trim();
+  if (!raw) return { tel: '', wa: '' };
+
+  const hasPlus = raw.charAt(0) === '+';
+  let clean = raw.replace(/\D/g, '');
+  if (!clean) return { tel: '', wa: '' };
+
+  if (clean.startsWith('00')) clean = clean.slice(2);
+
+  let intl = '';
+  if (hasPlus) {
+    intl = '+' + clean;
+  } else if (clean.length === 8) {
+    intl = '+852' + clean;
+  } else if (clean.length === 11 && clean.startsWith('852')) {
+    intl = '+' + clean;
+  } else if ((clean.length === 12 || clean.length === 13) && clean.startsWith('86')) {
+    intl = '+' + clean;
+  } else if (clean.length === 11 && clean.startsWith('1')) {
+    intl = '+86' + clean;
+  } else {
+    intl = '+' + clean;
+  }
+
+  return {
+    tel: intl,
+    wa: intl.replace(/^\+/, '')
+  };
+}
+
 function readLocalDriversFromStorage() {
   try {
     const raw = localStorage.getItem(DRIVERS_STORAGE_KEY);
@@ -6244,7 +6275,7 @@ function isAssignedByAdminRecord(record) {
 
 function buildDriverTrackSectionHtml(record, kind, driverName, driverPlate, driverPhone, extraContactHtml) {
   const isAdmin = isCurrentUserAdmin();
-  const cleanDriverPhone = cleanHkPhoneDigits(driverPhone);
+  const driverPhoneLinks = formatPhoneForLinks(driverPhone);
 
   if (isAdmin) {
     if (!driverName && !extraContactHtml) return '';
@@ -6253,8 +6284,8 @@ function buildDriverTrackSectionHtml(record, kind, driverName, driverPlate, driv
         ${driverName
           ? `<div style="font-weight:900;">
                <i class="fa-solid fa-id-badge"></i> ${escapeDriverHtml(driverName)}${driverPlate ? `（${escapeDriverHtml(driverPlate)}）` : ''}·
-               ${cleanDriverPhone
-                 ? `<a href="tel:+852${escapeDriverHtml(cleanDriverPhone)}" style="color:inherit; font-weight:900; text-decoration:underline;">${escapeDriverHtml(driverPhone)}</a>`
+               ${driverPhoneLinks.tel
+                 ? `<a href="tel:${escapeDriverHtml(driverPhoneLinks.tel)}" style="color:inherit; font-weight:900; text-decoration:underline;">${escapeDriverHtml(driverPhone)}</a>`
                  : '<span>無電話</span>'}
              </div>`
           : ''}
@@ -6804,13 +6835,14 @@ function buildBookingCardHtml(bk) {
       `;
     }
   } else if (!isCompleted && isClaimed) {
-    if (canViewCustomerInfo && cleanPhone) {
+    const bkPhoneLinks = formatPhoneForLinks(bk.customerPhone || bk.phone);
+    if (canViewCustomerInfo && bkPhoneLinks.tel) {
       actionsHtml = `
         <div class="action-row">
-          <a href="tel:+852${escapeDriverHtml(cleanPhone)}" class="btn-call">
+          <a href="tel:${escapeDriverHtml(bkPhoneLinks.tel)}" class="btn-call">
             <i class="fa-solid fa-phone"></i> 致電
           </a>
-          <a href="https://wa.me/852${escapeDriverHtml(cleanPhone)}" target="_blank" class="btn-wa">
+          <a href="https://wa.me/${escapeDriverHtml(bkPhoneLinks.wa)}" target="_blank" class="btn-wa">
             <i class="fa-brands fa-whatsapp"></i> WhatsApp
           </a>
         </div>
@@ -7229,13 +7261,14 @@ function buildOrderCardHtml(order, isAdmin) {
       `;
     }
   } else if (!isCancelled && isActiveInProg) {
-    if (canViewCustomerInfo && cleanCustomerPhone) {
+    const ordPhoneLinks = formatPhoneForLinks(order.customerPhone || order.phone);
+    if (canViewCustomerInfo && ordPhoneLinks.tel) {
       actionsHtml = `
         <div class="action-row">
-          <a href="tel:+852${escapeDriverHtml(cleanCustomerPhone)}" class="btn-call">
+          <a href="tel:${escapeDriverHtml(ordPhoneLinks.tel)}" class="btn-call">
             <i class="fa-solid fa-phone"></i> 致電
           </a>
-          <a href="https://wa.me/852${escapeDriverHtml(cleanCustomerPhone)}" target="_blank" class="btn-wa">
+          <a href="https://wa.me/${escapeDriverHtml(ordPhoneLinks.wa)}" target="_blank" class="btn-wa">
             <i class="fa-brands fa-whatsapp"></i> WhatsApp
           </a>
         </div>
