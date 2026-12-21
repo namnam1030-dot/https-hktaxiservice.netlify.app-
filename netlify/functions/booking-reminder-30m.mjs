@@ -873,6 +873,10 @@ export default async function handler() {
             flightOrigTime: priv.flightOrigTime || oldTimeDisplay,
             flightLastStatus: parsed.status,
             flightUpdatedAt: nowIsoFlight,
+            ...(parsed.isAtGate ? {
+              flightAtGateTime: priv.flightAtGateTime || (parsed.targetTime || getHkDatePartsFromMs(nowMs).time),
+              flightAtGateAt: priv.flightAtGateAt || nowIsoFlight
+            } : {}),
             ...(isDelayed && parsed.targetMs > nowMs ? {
               reminder30Sent: null,
               reminder30LastSentAt: null,
@@ -938,10 +942,13 @@ export default async function handler() {
 
         if (parsed.isAtGate && !didPatchForTimeChange && !/^At gate\b/i.test(String(priv.flightLastStatus || '').trim())) {
           try {
+            const gateNowIso = new Date(nowMs).toISOString();
             const nextPrivGate = {
               ...priv,
               flightLastStatus: parsed.status,
-              flightUpdatedAt: new Date(nowMs).toISOString()
+              flightUpdatedAt: gateNowIso,
+              flightAtGateTime: priv.flightAtGateTime || (parsed.targetTime || getHkDatePartsFromMs(nowMs).time),
+              flightAtGateAt: priv.flightAtGateAt || gateNowIso
             };
             await calendar.events.patch({
               calendarId: process.env.GOOGLE_CALENDAR_ID,
