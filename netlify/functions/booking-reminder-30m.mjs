@@ -198,6 +198,33 @@ async function sbRequest(path, options = {}) {
   return data;
 }
 
+async function tryAcquireDistributedPushLock(lockKey, nowMs) {
+  const cleanKey = String(lockKey || '').trim();
+  if (!cleanKey) return true;
+  const nowIso = new Date(nowMs).toISOString();
+  const expiresIso = new Date(nowMs + 10 * 60 * 1000).toISOString();
+  try {
+    const inserted = await sbRequest('auth_rate_limits?on_conflict=rate_key', {
+      method: 'POST',
+      headers: {
+        Prefer: 'resolution=ignore-duplicates,return=representation'
+      },
+      body: JSON.stringify([
+        {
+          rate_key: cleanKey,
+          fail_count: 1,
+          locked_until: expiresIso,
+          updated_at: nowIso
+        }
+      ])
+    });
+    return Array.isArray(inserted) && inserted.length > 0;
+  } catch (err) {
+    console.warn('[REMINDER-30M LOCK WARN]', cleanKey, err?.message || err);
+    return true;
+  }
+}
+
 const COMPACT_CODE_TO_KIND = { f: 'follow', c: 'claim', a: 'assign', r: 'reassign', x: 'release', s: 'shipped', t: 'contacted', d: 'complete', k: 'cancel' };
 
 function decodeCalendarDispatchLogs(rawStr) {
@@ -804,8 +831,16 @@ export default async function handler() {
 
     if ((hasVapid || fcmAuthCtx) && (newManualBookings.length > 0 || dueAdminBookings.length > 0 || dueDriverContactBookings.length > 0)) {
       const nowIso = new Date(nowMs).toISOString();
+      const fiveMinSlot = Math.round(nowMs / (5 * 60 * 1000));
+      const oneHourAgoIso = new Date(nowMs - 60 * 60 * 1000).toISOString();
+      sbRequest(
+        `auth_rate_limits?rate_key=like.${encodeURIComponent('rem30_lock:%')}&updated_at=lt.${encodeURIComponent(oneHourAgoIso)}`,
+        { method: 'DELETE' }
+      ).catch(() => {});
 
       for (const ev of newManualBookings) {
+        const acquired = await tryAcquireDistributedPushLock(`rem30_lock:manual:${ev.id}`, nowMs);
+        if (!acquired) continue;
         const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
         const bookingId = String(buildManualCalendarCode(ev.id) || '').trim();
         const rawSummary = String(ev.summary || '').trim() || '新日曆手動預約單';
@@ -867,6 +902,8 @@ export default async function handler() {
       }
 
       for (const ev of dueAdminBookings) {
+        const acquired = await tryAcquireDistributedPushLock(`rem30_lock:admin:${ev.id}:${fiveMinSlot}`, nowMs);
+        if (!acquired) continue;
         const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
         const bookingId = String(priv.bookingId || buildManualCalendarCode(ev.id) || '').trim();
         const rawPickup = String(priv.pickup || '').trim();
@@ -944,6 +981,8 @@ export default async function handler() {
       }
 
       for (const ev of dueDriverContactBookings) {
+        const acquired = await tryAcquireDistributedPushLock(`rem30_lock:driver:${ev.id}:${fiveMinSlot}`, nowMs);
+        if (!acquired) continue;
         const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
         const bookingId = String(priv.bookingId || buildManualCalendarCode(ev.id) || '').trim();
         const drvIdDirect = String(priv.assignedDriverId || '').trim();
