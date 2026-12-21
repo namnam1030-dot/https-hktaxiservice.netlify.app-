@@ -6042,7 +6042,7 @@ function extractExtraCustomerFields(order) {
         const rawVal = kvMatch[2].trim();
         const plainKey = rawKey.replace(/^[^\u4e00-\u9fffA-Za-z0-9]+/u, '').trim();
         const canonicalKey = normalizeCanonicalFieldKey(rawKey);
-        if (isBookingCard && (canonicalKey === 'date' || canonicalKey === 'time')) {
+        if (isBookingCard && (canonicalKey === 'date' || canonicalKey === 'time' || canonicalKey === 'flight')) {
           continue;
         }
         if (rawKey && rawVal && !/^(起點|終點|中途站\d*|車款|預約車款|收費模式|預計車費|預計車費總額|備注|備註|聯絡人|電話)$/i.test(plainKey)) {
@@ -6081,8 +6081,8 @@ function extractExtraCustomerFields(order) {
   if (!isBookingCard) {
     addItem('📅 日期', dateVal);
     addItem(flightVal ? '⏰ 降落時間' : '⏰ 時間', timeVal);
+    addItem('✈️ 航班編號', flightVal);
   }
-  addItem('✈️ 航班編號', flightVal);
   if (!isDefaultSinglePassenger || hasSpecialCargoOrOption) {
     addItem('👥 人數', passengersVal);
   }
@@ -6491,6 +6491,50 @@ async function copyOrderDetails(kind, primaryKey, fallbackId = '', btnEl = null)
 }
 window.copyOrderDetails = copyOrderDetails;
 
+function extractBookingFlightNo(record) {
+  if (!record || typeof record !== 'object') return '';
+  const direct = String(
+    record.flightNo ?? record.flight_no ?? record.flightNumber ?? record.flight_number ?? ''
+  ).trim();
+  if (direct && !isMeaninglessValue(direct)) {
+    return direct.toUpperCase();
+  }
+  const rawMsg = getOrderRawMessage(record);
+  if (rawMsg) {
+    const m = rawMsg.match(/(?:✈️\s*)?(?:航班編號|航班|Flight)[：:]\s*([A-Za-z0-9\s-]+)/i);
+    if (m && m[1]) {
+      const cleaned = m[1].trim().replace(/\s+/g, '').toUpperCase();
+      if (cleaned && !isMeaninglessValue(cleaned)) return cleaned;
+    }
+  }
+  return '';
+}
+
+function buildBookingTimeBoxHtml(record, timeVal) {
+  const cleanTime = String(timeVal || '').trim() || '-';
+  const flightNo = extractBookingFlightNo(record);
+  if (flightNo) {
+    return `
+      <div class="booking-time-box" style="flex-direction:column; align-items:stretch; gap:6px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+          <span class="booking-time-label"><i class="fa-regular fa-clock"></i> 降落時間</span>
+          <span class="booking-time-val">${escapeDriverHtml(cleanTime)}</span>
+        </div>
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; padding-top:6px; border-top:1px solid rgba(2,132,199,0.22);">
+          <span class="booking-time-label"><i class="fa-solid fa-plane"></i> 航班編號</span>
+          <span class="booking-time-val">${escapeDriverHtml(flightNo)}</span>
+        </div>
+      </div>
+    `;
+  }
+  return `
+      <div class="booking-time-box">
+        <span class="booking-time-label"><i class="fa-regular fa-clock"></i> 預約時間</span>
+        <span class="booking-time-val">${escapeDriverHtml(cleanTime)}</span>
+      </div>
+  `;
+}
+
 function buildBookingCardHtml(bk) {
   if (!bk) return '';
   const isAdmin = isCurrentUserAdmin();
@@ -6763,10 +6807,7 @@ function buildBookingCardHtml(bk) {
       ${bookingAuditHtml}
       ${driverTrackSection}
 
-      <div class="booking-time-box">
-        <span class="booking-time-label"><i class="fa-regular fa-clock"></i> 預約時間</span>
-        <span class="booking-time-val">${escapeDriverHtml(scheduledTimeStr)}</span>
-      </div>
+      ${buildBookingTimeBoxHtml(bk, scheduledTimeStr)}
 
       ${(bk.isManualCalendarBooking && !bk.pickup && !bk.dropoff)
         ? `<div class="route-box">
@@ -7187,10 +7228,7 @@ function buildOrderCardHtml(order, isAdmin) {
     (schedFromRemMatch && schedFromRemMatch[1] ? schedFromRemMatch[1].trim() : '')
   );
   const bookingTimeBoxHtml = (isBookingCardOrder && bookingTimeVal)
-    ? `<div class="booking-time-box">
-         <span class="booking-time-label"><i class="fa-regular fa-clock"></i> 預約時間</span>
-         <span class="booking-time-val">${escapeDriverHtml(bookingTimeVal)}</span>
-       </div>`
+    ? buildBookingTimeBoxHtml(order, bookingTimeVal)
     : '';
   const stripContactForDriverDone = (txt) => String(txt || '')
     .split(/\r?\n/)
