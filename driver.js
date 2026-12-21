@@ -6510,10 +6510,40 @@ function extractBookingFlightNo(record) {
   return '';
 }
 
+function extractFlightAtGateDisplay(record) {
+  if (!record || typeof record !== 'object') return '';
+  const directTime = String(record.flightAtGateTime || record.flight_at_gate_time || '').trim();
+  const statusStr = String(record.flightLastStatus || record.flight_last_status || '').trim();
+  const atIso = String(record.flightAtGateAt || record.flight_at_gate_at || '').trim();
+
+  if (directTime) {
+    const m = statusStr.match(/\((\d{2}\/\d{2})\/\d{4}\)/);
+    if (m && m[1]) return `${m[1]} ${normalize24HourTimeStr(directTime)}`;
+    return normalize24HourTimeStr(directTime);
+  }
+  if (/^At gate\b/i.test(statusStr)) {
+    const tm = statusStr.match(/(\d{1,2}:\d{2})/);
+    if (tm) return normalize24HourTimeStr(`${tm[1].padStart(5, '0')}`);
+  }
+  if (atIso) {
+    return formatAnyTimestamp(atIso);
+  }
+  return '';
+}
+
 function buildBookingTimeBoxHtml(record, timeVal) {
   const cleanTime = String(timeVal || '').trim() || '-';
   const flightNo = extractBookingFlightNo(record);
+  const atGateTime = flightNo ? extractFlightAtGateDisplay(record) : '';
   if (flightNo) {
+    const gateRowHtml = atGateTime
+      ? `
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; padding-top:6px; border-top:1px solid rgba(2,132,199,0.22);">
+          <span class="booking-time-label" style="color:var(--green);"><i class="fa-solid fa-door-open"></i> 埋閘時間</span>
+          <span class="booking-time-val" style="color:var(--green);">${escapeDriverHtml(atGateTime)}</span>
+        </div>
+      `
+      : '';
     return `
       <div class="booking-time-box" style="flex-direction:column; align-items:stretch; gap:6px;">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
@@ -6524,6 +6554,7 @@ function buildBookingTimeBoxHtml(record, timeVal) {
           <span class="booking-time-label"><i class="fa-solid fa-plane"></i> 航班編號</span>
           <span class="booking-time-val">${escapeDriverHtml(flightNo)}</span>
         </div>
+        ${gateRowHtml}
       </div>
     `;
   }
