@@ -1007,7 +1007,14 @@ async function autoCompleteExpiredCalendarBookings(items, nowMs = Date.now()) {
     const alreadyDone = currentStatus === 'completed' || currentStatus === 'cancelled' || currentStatus === 'canceled' || Boolean(priv.completedAt);
     const startMs = parseBookingStartMs(ev, priv);
 
-    if (!alreadyDone && startMs !== null && startMs < nowMs) {
+    const isAirportFlightBooking = Boolean(
+      isWebsiteBookingEvent(ev) &&
+      /機場|机场|airport|hkia/i.test(String(priv.pickup || '').trim()) &&
+      String(priv.flightNo || '').trim()
+    );
+    const autoCompleteThresholdMs = isAirportFlightBooking ? (startMs + 60 * 60 * 1000) : startMs;
+
+    if (!alreadyDone && startMs !== null && autoCompleteThresholdMs < nowMs) {
       try {
         const doneIso = new Date(nowMs).toISOString();
         const updatedEv = await updateCalendarBookingDispatch({
