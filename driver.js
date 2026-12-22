@@ -1056,7 +1056,7 @@ function getBookingDueAlertInfo(bk, nowMs = Date.now()) {
       return {
         isAirport: true,
         badgeText: '已埋閘・待安排',
-        bannerText: '✈️ 航班已埋閘，請準備安排接機（未出貨）'
+        bannerText: '✈️ 航班已埋閘，請準備接機（未出貨）'
       };
     }
     const startMs = getBookingScheduledStartMs(bk);
@@ -4866,8 +4866,8 @@ function getCantoneseVoiceTextForAlert(alertType) {
     all: '有新即時及預約訂單，同埋有未出貨預約訂單將於三十分鐘內出發，請盡快查看',
     modified: '有訂單修改，請留意',
     driver_contact: '有預約訂單將於三十分鐘內出發，尚未聯絡客人，請盡快聯絡',
-    airport_at_gate: '航班已埋閘，請準備安排接機',
-    driver_airport_at_gate: '航班已埋閘，請準備安排接機並聯絡客人'
+    airport_at_gate: '航班已埋閘，請準備接機',
+    driver_airport_at_gate: '航班已埋閘，請準備接機並聯絡客人'
   };
   return voiceMap[alertType] || voiceMap.instant;
 }
