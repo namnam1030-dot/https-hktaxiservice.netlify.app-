@@ -837,21 +837,51 @@ function calculateAndGoToResult() {
         if (v) fields.push({ el: el, val: v });
     }
 
-    // ⭐ 只對「冇 placeId」嘅欄位做 geocode；pickup/dropoff 同時補上經緯度
-    var tasks = [];
+    // ⭐ 常見英文／簡稱地點自動標準化（避免單打 airport 等導致 Google 路線計算失敗）
+    var aliasMap = [
+        {
+            re: /^(?:airport|hk\s*airport|hong\s*kong\s*airport|hong\s*kong\s*international\s*airport|hkia|hkg|機場|香港機場|香港國際機場)$/i,
+            zh: '香港國際機場',
+            en: 'Hong Kong International Airport',
+            geoQuery: 'Hong Kong International Airport, Chek Lap Kok, Hong Kong',
+            lat: 22.308047,
+            lng: 113.918480
+        }
+    ];
+
     fields.forEach(function(f) {
-        if (!f.el.dataset.placeId) {
-            tasks.push(
-                geocodeSilently(f.val).then(function(result) {
-                    if (result) {
-                        if (result.placeId) f.el.dataset.placeId = result.placeId;
-                        if (result.lat != null) f.el.dataset.lat = result.lat;
-                        if (result.lng != null) f.el.dataset.lng = result.lng;
-                    }
-                })
-            );
+        for (var a = 0; a < aliasMap.length; a++) {
+            if (aliasMap[a].re.test(f.val)) {
+                var displayVal = (currentLang === 'en') ? aliasMap[a].en : aliasMap[a].zh;
+                f.el.value = displayVal;
+                f.val = aliasMap[a].geoQuery;
+                if (!f.el.dataset.lat || !f.el.dataset.lng) {
+                    f.el.dataset.lat = aliasMap[a].lat;
+                    f.el.dataset.lng = aliasMap[a].lng;
+                }
+                break;
+            }
         }
     });
+
+    // ⭐ 只對「冇 placeId」嘅欄位做 geocode；pickup/dropoff 同時補上經緯度
+    var runGeocodeTasks = function() {
+        var tasks = [];
+        fields.forEach(function(f) {
+            if (!f.el.dataset.placeId) {
+                tasks.push(
+                    geocodeSilently(f.val).then(function(result) {
+                        if (result) {
+                            if (result.placeId) f.el.dataset.placeId = result.placeId;
+                            if (result.lat != null) f.el.dataset.lat = result.lat;
+                            if (result.lng != null) f.el.dataset.lng = result.lng;
+                        }
+                    })
+                );
+            }
+        });
+        return Promise.all(tasks);
+    };
 
     var btn = document.getElementById('calc-fare-btn');
     if (btn) {
@@ -879,7 +909,11 @@ function calculateAndGoToResult() {
         window.location.href = 'result.html';
     }
 
-    Promise.all(tasks).then(markRouteUpdatedAndRedirect).catch(markRouteUpdatedAndRedirect);
+    var mapsReady = (window.google && google.maps && google.maps.Geocoder)
+        ? Promise.resolve()
+        : loadGoogleMaps().catch(function() {});
+
+    mapsReady.then(runGeocodeTasks).then(markRouteUpdatedAndRedirect).catch(markRouteUpdatedAndRedirect);
 }
 
 // ⭐ 改為返回 { placeId, lat, lng }，方便一次過取得座標
