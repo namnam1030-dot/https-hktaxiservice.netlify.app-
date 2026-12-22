@@ -118,9 +118,27 @@ let activeSpeechUtterances = [];
 let pendingBlockedVoiceAlert = null;
 let isSyncingPush = false;
 let initialTabApplied = false;
+let serverAllowTestToProd = false;
 
 function isCurrentUserAdmin() {
   return Boolean(currentUser && String(currentUser.role || '').toLowerCase() === 'admin');
+}
+
+function isTestAccountClient(user) {
+  if (!user || typeof user !== 'object') return false;
+  const code = String(user.loginCode || user.login_code || '').trim().toLowerCase();
+  if (!code) return false;
+  return /^([1-9])\1{3}$/.test(code);
+}
+
+function isTestOrderClient(record) {
+  if (!record || typeof record !== 'object') return false;
+  if (record.isTestOrder === true || record.isTestOrder === 'true' || record.is_test_order === true) return true;
+  const testRe = /(?:^|[^a-zA-Z])test(?=$|[^a-zA-Z])|【測試】|\[測試\]|測試/i;
+  if (record.summary && testRe.test(String(record.summary))) return true;
+  if (record.remarks && testRe.test(String(record.remarks))) return true;
+  if (record.pickup && /【測試】|\[測試\]/.test(String(record.pickup))) return true;
+  return false;
 }
 
 function getCurrentActorPhone() {
@@ -2641,7 +2659,9 @@ function syncAvailableDriversFromData(data) {
     const combinedBackend = backendLists.flat();
     const cleanedBackendDrivers = dedupeDrivers(combinedBackend);
     availableDrivers = cleanedBackendDrivers;
-    saveLocalDriversToStorage(cleanedBackendDrivers);
+    if (!isTestAccountClient(currentUser)) {
+      saveLocalDriversToStorage(cleanedBackendDrivers);
+    }
     renderCurrentUserGreeting();
   } else {
     availableDrivers = dedupeDrivers(readLocalDriversFromStorage());
@@ -3418,6 +3438,24 @@ function matchesDriverQuery(driver, rawQuery) {
   return hay.includes(qLower);
 }
 
+function isActiveDispatchTargetTestOrder() {
+  const bId = String(activeDispatchBookingId || '').trim().toLowerCase();
+  const eId = String(activeDispatchEventId || '').trim().toLowerCase();
+  if (activeDispatchTargetKind === 'booking') {
+    const bk = (Array.isArray(bookings) ? bookings : []).find(item => {
+      const iCode = String(item?.bookingId || '').trim().toLowerCase();
+      const iId = String(item?.id || '').trim().toLowerCase();
+      return (eId && iId === eId) || (bId && (iCode === bId || iId === bId));
+    });
+    return bk ? isTestOrderClient(bk) : isTestAccountClient(currentUser);
+  }
+  const ord = (Array.isArray(orders) ? orders : []).find(item => {
+    const iCode = String(item?.bookingId || item?.booking_id || item?.id || '').trim().toLowerCase();
+    return bId && iCode === bId;
+  });
+  return ord ? isTestOrderClient(ord) : isTestAccountClient(currentUser);
+}
+
 function renderDispatchDriverOptions() {
   updateClearSearchBtn();
   const listEl = document.getElementById('dispatch-driver-list');
@@ -3425,7 +3463,11 @@ function renderDispatchDriverOptions() {
   if (!listEl) return;
 
   const query = searchInput ? searchInput.value : '';
-  const filtered = availableDrivers.filter(d => matchesDriverQuery(d, query));
+  const targetIsTest = isActiveDispatchTargetTestOrder();
+  const filtered = availableDrivers.filter(d => {
+    if (targetIsTest && serverAllowTestToProd) return matchesDriverQuery(d, query);
+    return isTestAccountClient(d) === targetIsTest && matchesDriverQuery(d, query);
+  });
 
   if (filtered.length === 0) {
     const emptyText = query
@@ -5475,6 +5517,7 @@ async function loginByCode(code, pin4) {
     }
 
     currentUser = data.user;
+    if (typeof data.allowTestToProd === 'boolean') serverAllowTestToProd = data.allowTestToProd;
     syncAvailableDriversFromData(data);
     try {
       localStorage.setItem('taxi_pwa_user', JSON.stringify(currentUser));
@@ -5673,6 +5716,7 @@ async function refreshOrders() {
     const res = await fetch(url, { cache: 'no-store' });
     const data = await res.json();
     if (res.ok && data.success) {
+      if (typeof data.allowTestToProd === 'boolean') serverAllowTestToProd = data.allowTestToProd;
       syncAvailableDriversFromData(data);
       const wasFirstOrders = isFirstOrderLoad;
       const wasFirstBookings = isFirstBookingLoad;
@@ -6834,6 +6878,9 @@ function buildBookingCardHtml(bk) {
   const modTitleLabel = isStaffMod ? `訂單已修改 · 由 ${modByName} 修改` : '客人已修改預約內容';
 
   const isReleasedPin = Boolean(bk.releasedPinUnread);
+  const testOrderBadgeHtml = isTestOrderClient(bk)
+    ? `<span class="booking-modified-badge" style="background:rgba(168,85,247,0.18); color:#A855F7; border-color:rgba(168,85,247,0.55); font-weight:900;">🧪 測試</span>`
+    : '';
   const modifiedBadgeHtml = hasModifiedUnread
     ? `<span class="booking-modified-badge"><i class="fa-solid fa-pen-to-square"></i> ${escapeDriverHtml(modBadgeLabel)}</span>`
     : (hasNewBookingUnread
@@ -7032,6 +7079,7 @@ function buildBookingCardHtml(bk) {
             ${headerActionsHtml.join('')}
           </div>
           <div class="order-header-right">
+            ${testOrderBadgeHtml}
             ${modifiedBadgeHtml}
             ${statusHtml}
           </div>
@@ -7491,6 +7539,9 @@ function buildOrderCardHtml(order, isAdmin) {
   const orderModBadgeLabel = isOrderStaffMod ? `由 ${orderModByName} 修改` : '客人已修改';
   const orderModTitleLabel = isOrderStaffMod ? `訂單已修改 · 由 ${orderModByName} 修改` : '客人已修改訂單內容';
 
+  const orderTestBadgeHtml = isTestOrderClient(order)
+    ? `<span class="booking-modified-badge" style="background:rgba(168,85,247,0.18); color:#A855F7; border-color:rgba(168,85,247,0.55); font-weight:900;">🧪 測試</span>`
+    : '';
   const orderModifiedBadgeHtml = hasOrderModifiedUnread
     ? `<span class="booking-modified-badge"><i class="fa-solid fa-pen-to-square"></i> ${escapeDriverHtml(orderModBadgeLabel)}</span>`
     : '';
@@ -7520,6 +7571,7 @@ function buildOrderCardHtml(order, isAdmin) {
             ${headerActionsHtml.join('')}
           </div>
           <div class="order-header-right">
+            ${orderTestBadgeHtml}
             ${orderModifiedBadgeHtml}
             ${statusHtml}
           </div>
