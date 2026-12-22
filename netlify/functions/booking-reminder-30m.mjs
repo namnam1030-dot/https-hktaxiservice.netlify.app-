@@ -340,7 +340,7 @@ async function sendAtGateExternalNotification(ev, priv, flightNo, gateTimeDispla
 
   if (dcWebhook) {
     const dcLines = [
-      `✈️ **【航班已埋閘，請準備安排接機】** | 🚪 ${gateTimeDisplay || '已埋閘'}`,
+      `✈️ **【航班已埋閘，請準備接機】** | 🚪 ${gateTimeDisplay || '已埋閘'}`,
       '',
       ...commonLines,
       ...(contactName || phoneLinks.tel
@@ -361,7 +361,7 @@ async function sendAtGateExternalNotification(ev, priv, flightNo, gateTimeDispla
 
   if (tgToken && tgChatId) {
     const tgLines = [
-      `✈️ <b>【航班已埋閘，請準備安排接機】</b> | 🚪 <b>${escapeHtmlBasic(gateTimeDisplay || '已埋閘')}</b>`,
+      `✈️ <b>【航班已埋閘，請準備接機】</b> | 🚪 <b>${escapeHtmlBasic(gateTimeDisplay || '已埋閘')}</b>`,
       '',
       ...commonLines.map(escapeHtmlBasic),
       ...(contactName || phoneLinks.tel
@@ -1457,14 +1457,14 @@ export default async function handler() {
         const flightNoUpper = String(priv.flightNo || '').trim().toUpperCase();
         const pushTitle = isAirportFlight
           ? (prevCount >= 1
-              ? `✈️ 航班已埋閘，請準備安排接機（未出貨催促）${flightNoUpper ? ` ${flightNoUpper}` : ''} #${bookingId}`
-              : `✈️ 航班已埋閘，請準備安排接機${flightNoUpper ? ` ${flightNoUpper}` : ''} #${bookingId}`)
+              ? `✈️ 航班已埋閘，請準備接機（未出貨催促）${flightNoUpper ? ` ${flightNoUpper}` : ''} #${bookingId}`
+              : `✈️ 航班已埋閘，請準備接機${flightNoUpper ? ` ${flightNoUpper}` : ''} #${bookingId}`)
           : (prevCount >= 1
               ? `⏰ 未出貨催促${minutesLeft > 0 ? `（剩餘 ${minutesLeft} 分鐘）` : ''} #${bookingId}`
               : `⏰ 預約單30分鐘內出發 #${bookingId}`);
         const pushBody = `${schedTime ? `${schedTime}｜` : ''}${routeSummary}${fareText}`;
         const adminTtsText = isAirportFlight
-          ? '航班已埋閘，請準備安排接機'
+          ? '航班已埋閘，請準備接機'
           : (prevCount >= 1 ? '有未出貨預約訂單即將出發，請盡快出貨' : '有預約訂單將於三十分鐘內出發，請盡快跟進');
         const targetTab = (String(priv.dispatchStatus || '').trim().toLowerCase() === 'assigned' || Boolean(priv.assignedDriverName || priv.followedByName)) ? 'claimed' : 'bookings';
 
@@ -1558,11 +1558,11 @@ export default async function handler() {
         const isAirportFlight = isAirportFlightBooking(ev, priv);
         const flightNoUpper = String(priv.flightNo || '').trim().toUpperCase();
         const pushTitle = isAirportFlight
-          ? `✈️ 航班已埋閘，請準備安排接機並聯絡客人${flightNoUpper ? ` ${flightNoUpper}` : ''} #${bookingId}`
+          ? `✈️ 航班已埋閘，請準備接機並聯絡客人${flightNoUpper ? ` ${flightNoUpper}` : ''} #${bookingId}`
           : `⏰ 請盡快聯絡預約客人${minutesLeft > 0 ? `（剩餘 ${minutesLeft} 分鐘）` : ''} #${bookingId}`;
         const pushBody = `${schedTime ? `${schedTime}｜` : ''}${routeSummary}${fareText}`;
         const driverTtsText = isAirportFlight
-          ? '航班已埋閘，請準備安排接機並聯絡客人'
+          ? '航班已埋閘，請準備接機並聯絡客人'
           : '有預約訂單將於三十分鐘內出發，尚未聯絡客人，請盡快聯絡';
         const payload = JSON.stringify({
           title: pushTitle,
