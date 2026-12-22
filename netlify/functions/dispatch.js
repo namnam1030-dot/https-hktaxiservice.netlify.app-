@@ -27,6 +27,144 @@ const driverContactRemLockMap = new Map();
 let cachedFirebaseSaRaw = undefined;
 let cachedFirebaseSaFetchedAtMs = 0;
 
+// ===== 測試模式自動分流（備注含 test / 標題含【測試】、測試帳號 1111/2222/3333...） =====
+const TEST_REMARK_MARKER_RE = /(?:^|[^a-zA-Z])test(?=$|[^a-zA-Z])|【測試】|\[測試\]|測試/i;
+const TEST_TAG_ONLY_RE = /【測試】|\[測試\]/i;
+
+function isTestSiteRuntime(event = null) {
+  if (String(process.env.IS_TEST_SITE || '').trim().toLowerCase() === 'true') return true;
+  if (String(process.env.SITE_MODE || '').trim().toLowerCase() === 'test') return true;
+  const hostHint = String(
+    (event && event.headers && (event.headers['x-forwarded-host'] || event.headers.host || event.headers.Host)) || ''
+  );
+  const envStr = [process.env.URL, process.env.DEPLOY_PRIME_URL, process.env.SITE_NAME, hostHint].join(' ');
+  return /hktaxiservice-test/i.test(envStr);
+}
+
+function isAllowTestToProdEnabled() {
+  const v = String(process.env.ALLOW_TEST_TO_PROD || '').trim().toLowerCase();
+  return v === 'true' || v === '1' || v === 'yes';
+}
+
+function canAccountAccessOrder(profile, orderIsTest, allowTestToProd) {
+  const acctIsTest = isTestAccountProfile(profile);
+  if (!orderIsTest) return !acctIsTest;
+  if (acctIsTest) return true;
+  return Boolean(allowTestToProd);
+}
+
+function isTestAccountProfile(profile) {
+  if (!profile || typeof profile !== 'object') return false;
+  const code = String(profile.login_code || profile.loginCode || '').trim().toLowerCase();
+  if (!code) return false;
+  const extraRaw = String(process.env.TEST_LOGIN_CODES || '').trim();
+  if (extraRaw) {
+    const extraSet = new Set(extraRaw.split(/[,，\s]+/).map((s) => s.trim().toLowerCase()).filter(Boolean));
+    if (extraSet.has(code)) return true;
+  }
+  return /^([1-9])\1{3}$/.test(code);
+}
+
+function hasTestRemarkLine(text) {
+  const s = String(text || '');
+  if (!s) return false;
+  if (TEST_TAG_ONLY_RE.test(s)) return true;
+  const m = s.match(/(?:📝\s*)?(?:備注|備註|Remarks?)[：:]\s*([^\n]+)/i);
+  if (m && m[1] && TEST_REMARK_MARKER_RE.test(m[1])) return true;
+  return false;
+}
+
+function isTestOrderEntity(obj) {
+  if (!obj || typeof obj !== 'object') return false;
+  if (obj.isTestOrder === true || obj.isTestOrder === 'true' || obj.is_test_order === true) return true;
+  const priv = (obj.extendedProperties && obj.extendedProperties.private) || null;
+  if (priv) {
+    if (priv.isTestOrder === 'true' || priv.isTestOrder === true) return true;
+    if (priv.remarks && TEST_REMARK_MARKER_RE.test(String(priv.remarks))) return true;
+    if (priv.pickup && TEST_TAG_ONLY_RE.test(String(priv.pickup))) return true;
+  }
+  const summary = String(obj.summary || '').trim();
+  if (summary && TEST_REMARK_MARKER_RE.test(summary)) return true;
+  const remarks = String(obj.remarks || obj.remark || obj.note || '').trim();
+  if (remarks && TEST_REMARK_MARKER_RE.test(remarks)) return true;
+  const pickup = String(obj.pickup || '').trim();
+  if (pickup && TEST_TAG_ONLY_RE.test(pickup)) return true;
+  const dropoff = String(obj.dropoff || '').trim();
+  const isManual = Boolean(obj.isManualCalendarBooking || dropoff === '日曆手動單');
+  if (isManual) {
+    if (pickup && TEST_REMARK_MARKER_RE.test(pickup)) return true;
+    const manDesc = String(obj.manualDescription || obj.customer_message || obj.customerMessage || obj.description || '');
+    if (manDesc && TEST_REMARK_MARKER_RE.test(manDesc)) return true;
+  }
+  if (hasTestRemarkLine(obj.customer_message || obj.customerMessage || obj.description || '')) return true;
+  return false;
+}
+
+function isTestSyncRow(syncRow) {
+  if (!syncRow || typeof syncRow !== 'object') return false;
+  if (syncRow.remarks && TEST_REMARK_MARKER_RE.test(String(syncRow.remarks))) return true;
+  const pickup = String(syncRow.pickup || '').trim();
+  if (pickup && TEST_TAG_ONLY_RE.test(pickup)) return true;
+  const isManual = String(syncRow.dropoff || '').trim() === '日曆手動單';
+  if (isManual) {
+    if (pickup && TEST_REMARK_MARKER_RE.test(pickup)) return true;
+    if (syncRow.customer_message && TEST_REMARK_MARKER_RE.test(String(syncRow.customer_message))) return true;
+  } else if (hasTestRemarkLine(syncRow.customer_message)) {
+    return true;
+  }
+  return false;
+}
+
+function resolveExternalTargets(channelType, isTest, isTestSite, allowTestToProd = false, forceRoute = '') {
+  const isBooking = String(channelType || '').trim().toLowerCase() === 'booking';
+  const prodTargets = {
+    tgToken: process.env.TELEGRAM_BOT_TOKEN || '',
+    tgChatId: isBooking
+      ? (process.env.TELEGRAM_CHAT_ID_BOOKING || '')
+      : (process.env.TELEGRAM_CHAT_ID_INSTANT || ''),
+    dcWebhook: isBooking
+      ? (process.env.DISCORD_WEBHOOK_BOOKING || '')
+      : (process.env.DISCORD_WEBHOOK_INSTANT || ''),
+    dcBotToken: process.env.DISCORD_BOT_TOKEN || ''
+  };
+  const testOnlyTargets = {
+    tgToken: process.env.TEST_TELEGRAM_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '',
+    tgChatId: isBooking
+      ? (process.env.TEST_TELEGRAM_CHAT_ID_BOOKING || '')
+      : (process.env.TEST_TELEGRAM_CHAT_ID_INSTANT || ''),
+    dcWebhook: isBooking
+      ? (process.env.TEST_DISCORD_WEBHOOK_BOOKING || '')
+      : (process.env.TEST_DISCORD_WEBHOOK_INSTANT || ''),
+    dcBotToken: process.env.TEST_DISCORD_BOT_TOKEN || process.env.DISCORD_BOT_TOKEN || ''
+  };
+  const testSiteOwnTargets = {
+    tgToken: process.env.TEST_TELEGRAM_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '',
+    tgChatId: isBooking
+      ? (process.env.TEST_TELEGRAM_CHAT_ID_BOOKING || process.env.TELEGRAM_CHAT_ID_BOOKING || '')
+      : (process.env.TEST_TELEGRAM_CHAT_ID_INSTANT || process.env.TELEGRAM_CHAT_ID_INSTANT || ''),
+    dcWebhook: isBooking
+      ? (process.env.TEST_DISCORD_WEBHOOK_BOOKING || process.env.DISCORD_WEBHOOK_BOOKING || '')
+      : (process.env.TEST_DISCORD_WEBHOOK_INSTANT || process.env.DISCORD_WEBHOOK_INSTANT || ''),
+    dcBotToken: process.env.TEST_DISCORD_BOT_TOKEN || process.env.DISCORD_BOT_TOKEN || ''
+  };
+  const emptyTargets = { tgToken: '', tgChatId: '', dcWebhook: '', dcBotToken: '' };
+
+  if (isTest) {
+    if (isTestSite) {
+      if (forceRoute === 'prod') return emptyTargets;
+      return testSiteOwnTargets;
+    }
+    if (forceRoute === 'test') return testOnlyTargets;
+    if (forceRoute === 'prod') return prodTargets;
+    if (allowTestToProd) return prodTargets;
+    return testOnlyTargets;
+  }
+  if (isTestSite) {
+    return emptyTargets;
+  }
+  return prodTargets;
+}
+
 function getClientIp(event) {
   const h = (event && event.headers) || {};
   const forwarded = h['x-nf-client-connection-ip'] || h['x-forwarded-for'] || h['X-Forwarded-For'] || '';
@@ -259,6 +397,7 @@ function mapCancelledBookingToOrderItem(bk) {
     id: bk.id,
     bookingId: bk.bookingId,
     isBookingOrder: true,
+    isTestOrder: Boolean(bk.isTestOrder || isTestOrderEntity(bk)),
     orderType: 'booking',
     isManualCalendarBooking: Boolean(bk.isManualCalendarBooking),
     bookingSource: bk.bookingSource || (bk.isManualCalendarBooking ? 'calendar_manual' : 'website'),
@@ -342,6 +481,7 @@ function mapCompletedBookingToOrderItem(bk, isAdmin = true) {
     id: bk.id,
     bookingId: bk.bookingId,
     isBookingOrder: true,
+    isTestOrder: Boolean(bk.isTestOrder || isTestOrderEntity(bk)),
     orderType: 'booking',
     isManualCalendarBooking: Boolean(bk.isManualCalendarBooking),
     bookingSource: bk.bookingSource || (bk.isManualCalendarBooking ? 'calendar_manual' : 'website'),
@@ -931,6 +1071,8 @@ function formatCalendarBookingEvent(ev) {
     flightAtGateTime: priv.flightAtGateTime || '',
     flightAtGateAt: priv.flightAtGateAt || '',
     isWechatCustomer: priv.isWechatCustomer === 'true',
+    isTestOrder: isTestOrderEntity(ev),
+    testRoute: String(priv.testRoute || '').trim().toLowerCase(),
     contactSurname: priv.contactSurname || '',
     contactTitle: priv.contactTitle || '',
     remarks: priv.remarks || '',
@@ -1007,11 +1149,20 @@ function formatCalendarBookingEvent(ev) {
   };
 }
 
-async function autoCompleteExpiredCalendarBookings(items, nowMs = Date.now()) {
+async function autoCompleteExpiredCalendarBookings(items, nowMs = Date.now(), options = {}) {
   const list = Array.isArray(items) ? items : [];
+  const isTestSite = options.filterTestOnly === true;
+  const allowTestToProd = options.allowTestToProd === true;
   const nextItems = [];
 
   for (const ev of list) {
+    const evIsTest = isTestOrderEntity(ev);
+    const evRoute = String((ev?.extendedProperties?.private?.testRoute) || '').trim().toLowerCase();
+    if (isTestSite) {
+      if (!evIsTest || evRoute === 'prod') { nextItems.push(ev); continue; }
+    } else {
+      if (evIsTest && (!allowTestToProd || evRoute === 'test')) { nextItems.push(ev); continue; }
+    }
     const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
     const currentStatus = String(priv.dispatchStatus || '').trim().toLowerCase();
     const alreadyDone = currentStatus === 'completed' || currentStatus === 'cancelled' || currentStatus === 'canceled' || Boolean(priv.completedAt);
@@ -1061,7 +1212,7 @@ async function autoCompleteExpiredCalendarBookings(items, nowMs = Date.now()) {
   return nextItems;
 }
 
-async function listCalendarBookings({ daysAhead = 4 } = {}) {
+async function listCalendarBookings({ daysAhead = 4, isTestSite = false, allowTestToProd = false } = {}) {
   const calendar = getCalendarClientSafe();
   const now = new Date();
   const timeMin = new Date(getTodayStartHkIso()).toISOString();
@@ -1079,25 +1230,26 @@ async function listCalendarBookings({ daysAhead = 4 } = {}) {
   const items = Array.isArray(res.data?.items) ? res.data.items : [];
   const bookingEvents = items.filter(isCalendarTaxiBookingEvent);
 
-  const syncedEvents = await autoCompleteExpiredCalendarBookings(bookingEvents, now.getTime());
+  const syncedEvents = await autoCompleteExpiredCalendarBookings(bookingEvents, now.getTime(), { filterTestOnly: isTestSite, filterRealOnly: !isTestSite, allowTestToProd });
 
   return syncedEvents
     .map(formatCalendarBookingEvent)
     .sort(compareBookingsPriorityServer);
 }
 
-function filterBookingsForProfile(bookings, profile) {
+function filterBookingsForProfile(bookings, profile, allowTestToProd = false) {
   const list = Array.isArray(bookings) ? bookings : [];
   if (!profile) return [];
+  const scopedList = list.filter((bk) => canAccountAccessOrder(profile, Boolean(bk && (bk.isTestOrder || isTestOrderEntity(bk))), allowTestToProd));
   if (String(profile.role || '').toLowerCase() === 'admin') {
-    return list;
+    return scopedList;
   }
 
   const profileId = String(profile.id || '').trim().toLowerCase();
   const profileCode = String(profile.login_code || '').trim().toLowerCase();
   const profileName = String(profile.display_name || '').trim().toLowerCase();
 
-  return list.filter((bk) => {
+  return scopedList.filter((bk) => {
     if (!bk) return false;
     const status = String(bk.dispatchStatus || '').trim().toLowerCase();
     if (!status || status === 'pending' || status === 'open' || status === 'released') {
@@ -1210,10 +1362,10 @@ async function deleteCalendarEventSafe({ eventId, bookingId } = {}) {
   }
 }
 
-async function getSingleCalendarBooking({ eventId, bookingId }) {
+async function getSingleCalendarBooking({ eventId, bookingId, isTestSite = false, allowTestToProd = false }) {
   const targetEvent = await findCalendarBookingEvent({ eventId, bookingId });
   if (!targetEvent) return null;
-  const [syncedEvent] = await autoCompleteExpiredCalendarBookings([targetEvent], Date.now());
+  const [syncedEvent] = await autoCompleteExpiredCalendarBookings([targetEvent], Date.now(), { filterTestOnly: isTestSite, filterRealOnly: !isTestSite, allowTestToProd });
   return formatCalendarBookingEvent(syncedEvent || targetEvent);
 }
 
@@ -1373,21 +1525,32 @@ function parseDiscordWebhook(url) {
   return m ? { id: m[1], token: m[2] } : null;
 }
 
-async function cleanupExternalMessagesOnCancel(meta = {}, channelType = '') {
+async function cleanupExternalMessagesOnCancel(meta = {}, channelType = '', options = {}) {
   if (process.env.SKIP_EXTERNAL_NOTIFY === 'true' || !meta) return;
 
   const resolvedChannel = String(
     channelType || meta.orderType || meta.order_type || (meta.isBookingOrder ? 'booking' : '')
   ).trim().toLowerCase();
   const isBooking = resolvedChannel === 'booking';
+  const isTest = options.isTest !== undefined ? Boolean(options.isTest) : isTestOrderEntity(meta);
+  const isTestSite = options.isTestSite !== undefined ? Boolean(options.isTestSite) : isTestSiteRuntime();
+  const allowTestToProd = options.allowTestToProd !== undefined ? Boolean(options.allowTestToProd) : isAllowTestToProdEnabled();
+  const metaRoute = String(options.testRoute || meta.testRoute || meta.test_route || (meta.extendedProperties && meta.extendedProperties.private && meta.extendedProperties.private.testRoute) || '').trim().toLowerCase();
+  const targets = resolveExternalTargets(isBooking ? 'booking' : 'instant', isTest, isTestSite, allowTestToProd, metaRoute);
 
-  const tgToken = process.env.TELEGRAM_BOT_TOKEN;
-  const tgChatId =
-    meta.telegram_chat_id ||
-    meta.tg_chat_id ||
-    meta.telegramChatId ||
-    meta.tgChatId ||
-    (isBooking ? process.env.TELEGRAM_CHAT_ID_BOOKING : process.env.TELEGRAM_CHAT_ID_INSTANT);
+  const tgToken = targets.tgToken;
+  const metaTgChatId = meta.telegram_chat_id || meta.tg_chat_id || meta.telegramChatId || meta.tgChatId || '';
+  const prodTgChatId = isBooking ? process.env.TELEGRAM_CHAT_ID_BOOKING : process.env.TELEGRAM_CHAT_ID_INSTANT;
+  let tgChatId = targets.tgChatId;
+  if (metaTgChatId) {
+    if (isTest && !isTestSite && prodTgChatId && String(metaTgChatId) === String(prodTgChatId)) {
+      tgChatId = targets.tgChatId;
+    } else if (!isTest && isTestSite) {
+      tgChatId = '';
+    } else {
+      tgChatId = metaTgChatId;
+    }
+  }
   const tgMsgId =
     meta.telegram_message_id ||
     meta.tg_message_id ||
@@ -1395,7 +1558,7 @@ async function cleanupExternalMessagesOnCancel(meta = {}, channelType = '') {
     meta.tgMessageId ||
     '';
 
-  const dcBotToken = process.env.DISCORD_BOT_TOKEN;
+  const dcBotToken = targets.dcBotToken;
   const dcChannelId =
     meta.discord_channel_id ||
     meta.dc_channel_id ||
@@ -1408,9 +1571,7 @@ async function cleanupExternalMessagesOnCancel(meta = {}, channelType = '') {
     meta.discordMessageId ||
     meta.dcMessageId ||
     '';
-  const dcWebhook = String(
-    (isBooking ? process.env.DISCORD_WEBHOOK_BOOKING : process.env.DISCORD_WEBHOOK_INSTANT) || ''
-  ).trim();
+  const dcWebhook = String(targets.dcWebhook || '').trim();
 
   const tasks = [];
 
@@ -1491,6 +1652,9 @@ exports.handler = async function (event) {
   if (event.httpMethod === 'OPTIONS') {
     return { statusCode: 204, headers, body: '' };
   }
+
+  const IS_TEST_SITE = isTestSiteRuntime(event);
+  const ALLOW_TEST_TO_PROD = isAllowTestToProdEnabled();
 
   const supabaseUrl = process.env.SUPABASE_URL;
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -1714,8 +1878,9 @@ exports.handler = async function (event) {
       const flightTag = String(bk.flightNo || '').trim() ? ` [航班 ${String(bk.flightNo).trim().toUpperCase()}]` : '';
       const gateTagVal = String(bk.flightAtGateTime || '').trim();
       const gateTag = gateTagVal ? ` [埋閘 ${gateTagVal}]` : '';
+      const testTag = (bk.isTestOrder || isTestOrderEntity(bk)) && !TEST_TAG_ONLY_RE.test(String(bk.remarks || '')) ? ' [測試]' : '';
       const baseRemarks = String(bk.remarks || '').trim();
-      const headerTags = (schedTag ? `[預約單 ${schedTag}]` : '[預約單]') + flightTag + gateTag;
+      const headerTags = (schedTag ? `[預約單 ${schedTag}]` : '[預約單]') + flightTag + gateTag + testTag;
       const remarksWithTag = baseRemarks ? `${headerTags} ${baseRemarks}` : headerTags;
 
       const editHistoryList = Array.isArray(bk.editHistory) ? bk.editHistory : [];
@@ -1872,7 +2037,13 @@ exports.handler = async function (event) {
     // 將日曆入面現有未入備份表嘅預約單 await 寫入去（避免 Serverless 結束時被中斷）
     const activeSyncIdSet = new Set(activeSyncRows.map((r) => String(r.calendar_event_id || '').trim()).filter(Boolean));
     const toBackfill = list
-      .filter((bk) => bk && bk.id && bk.bookingId && !isBookingCompletedOrContacted(bk) && !isBookingCancelled(bk) && !activeSyncIdSet.has(String(bk.id)))
+      .filter((bk) => {
+        if (!bk || !bk.id || !bk.bookingId || isBookingCompletedOrContacted(bk) || isBookingCancelled(bk) || activeSyncIdSet.has(String(bk.id))) return false;
+        const bkIsTest = Boolean(bk.isTestOrder || isTestOrderEntity(bk));
+        const bkRoute = String(bk.testRoute || '').trim().toLowerCase();
+        if (IS_TEST_SITE) return bkIsTest && bkRoute !== 'prod';
+        return !bkIsTest || (ALLOW_TEST_TO_PROD && bkRoute !== 'test');
+      })
       .map((bk) => ({
         calendar_event_id: String(bk.id).trim(),
         booking_id: String(bk.bookingId).trim().replace(/^#/, ''),
@@ -1931,6 +2102,9 @@ exports.handler = async function (event) {
       const evId = String(syncRow.calendar_event_id || '').trim();
       const bkId = String(syncRow.booking_id || '').trim().replace(/^#/, '');
       if (!evId || !bkId) continue;
+      const rowIsTestSync = isTestSyncRow(syncRow);
+      if (IS_TEST_SITE && !rowIsTestSync) continue;
+      if (!IS_TEST_SITE && rowIsTestSync && !ALLOW_TEST_TO_PROD) continue;
 
       const existingBk = calMap.get(evId);
       if (existingBk) {
@@ -2100,9 +2274,12 @@ exports.handler = async function (event) {
       await cleanupExternalMessagesOnCancel(
         {
           discord_message_id: syncRow.discord_message_id,
-          telegram_message_id: syncRow.telegram_message_id
+          telegram_message_id: syncRow.telegram_message_id,
+          remarks: syncRow.remarks,
+          pickup: syncRow.pickup
         },
-        'booking'
+        'booking',
+        { isTest: isTestSyncRow(syncRow), isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD }
       );
 
       if (archived) {
@@ -2770,14 +2947,17 @@ exports.handler = async function (event) {
       ? new Set(options.targetUserIds.map((id) => String(id || '').trim()).filter(Boolean))
       : null;
 
+    const orderIsTest = Boolean(options.isTest !== undefined ? options.isTest : isTestOrderEntity(order));
+
     const activeProfiles = await sbRequest(
-      'profiles?select=id,role,is_active,is_approved&limit=200'
+      'profiles?select=id,login_code,role,is_active,is_approved&limit=200'
     ).catch(() => []);
 
     const eligibleUserIds = new Set(
       (Array.isArray(activeProfiles) ? activeProfiles : [])
         .filter((p) => {
           if (!p || p.is_active === false) return false;
+          if (!canAccountAccessOrder(p, orderIsTest, ALLOW_TEST_TO_PROD)) return false;
           if (explicitTargetIds && explicitTargetIds.size > 0) {
             return explicitTargetIds.has(String(p.id));
           }
@@ -2789,7 +2969,7 @@ exports.handler = async function (event) {
     );
 
     if (eligibleUserIds.size === 0) {
-      return { sentCount: 0, failedCount: 0, skipped: 'no_eligible_users' };
+      return { sentCount: 0, failedCount: 0, skipped: orderIsTest ? 'no_test_users' : 'no_eligible_users' };
     }
 
     const subs = hasWebPush
@@ -2839,6 +3019,9 @@ exports.handler = async function (event) {
       titleText = `🔄 放出即時單 #${bookingId}`;
     }
 
+    if (orderIsTest && !titleText.includes('【測試】')) {
+      titleText = `【測試】${titleText}`;
+    }
     const bkStatusLower = String(order.dispatchStatus || order.status || '').trim().toLowerCase();
     const isBookingInProg = isBooking && (
       bkStatusLower === 'assigned' ||
@@ -3331,6 +3514,7 @@ exports.handler = async function (event) {
       remarks: stripReassignmentTag(rawRemarksStr.replace(/\s*\[(?:航班|埋閘)\s+[^\]]*\]/g, '')),
       customerName: (!isAdmin && statusBucket === 'completed') ? '' : (row.customer_name || '客人'),
       customerPhone: (!isAdmin && statusBucket === 'completed') ? null : (isAdmin || row.status !== 'open' ? row.customer_phone : null),
+      isTestOrder: isTestOrderEntity(row),
       isStaffOrder: Boolean(row.is_staff_order),
       staffName: row.staff_name || '',
       lastEditedBy: isAdmin ? (row.last_edited_by || '') : '',
@@ -3388,6 +3572,9 @@ exports.handler = async function (event) {
     for (let i = 0; i < updatedRows.length; i += 1) {
       const row = updatedRows[i];
       if (!row || !row.booking_id) continue;
+      const rowIsTestTimeout = isTestOrderEntity(row);
+      if (IS_TEST_SITE && !rowIsTestTimeout) continue;
+      if (!IS_TEST_SITE && rowIsTestTimeout && !ALLOW_TEST_TO_PROD) continue;
 
       const status = String(row.status || '').trim().toLowerCase();
       const bookingIdStr = String(row.booking_id).trim();
@@ -3417,7 +3604,7 @@ exports.handler = async function (event) {
               };
               updatedRows[i] = mergedRow;
               await Promise.allSettled([
-                cleanupExternalMessagesOnCancel(mergedRow, 'instant'),
+                cleanupExternalMessagesOnCancel(mergedRow, 'instant', { isTest: isTestOrderEntity(mergedRow), isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD }),
                 deleteCalendarEventSafe({
                   eventId: mergedRow.calendar_event_id || mergedRow.google_event_id,
                   bookingId: bookingIdStr
@@ -3501,7 +3688,9 @@ exports.handler = async function (event) {
         const booking =
           (await getSingleCalendarBooking({
             eventId: publicEventId,
-            bookingId: publicBookingId
+            bookingId: publicBookingId,
+            isTestSite: IS_TEST_SITE,
+            allowTestToProd: ALLOW_TEST_TO_PROD
           })) || (await findCancelledBookingFallbackFromSupabase(publicBookingId));
         if (!booking) {
           return {
@@ -3537,9 +3726,11 @@ exports.handler = async function (event) {
 
       const sevenDaysAgoIso = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
 
-      sbRequest(`instant_orders?created_at=lt.${encodeURIComponent(sevenDaysAgoIso)}`, {
-        method: 'DELETE'
-      }).catch(() => {});
+      if (!IS_TEST_SITE) {
+        sbRequest(`instant_orders?created_at=lt.${encodeURIComponent(sevenDaysAgoIso)}`, {
+          method: 'DELETE'
+        }).catch(() => {});
+      }
 
       let calendarFetchOk = false;
       const [rows, drivers, allCalendarBookings] = await Promise.all([
@@ -3547,7 +3738,7 @@ exports.handler = async function (event) {
           `instant_orders?created_at=gte.${encodeURIComponent(sevenDaysAgoIso)}&order=created_at.desc&limit=300`
         ).catch(() => sbRequest('instant_orders?order=created_at.desc&limit=200')),
         fetchDriversList().catch(() => []),
-        listCalendarBookings({ daysAhead: Number(params.daysAhead) || 4 })
+        listCalendarBookings({ daysAhead: Number(params.daysAhead) || 4, isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD })
           .then((listRes) => {
             calendarFetchOk = true;
             return listRes;
@@ -3570,12 +3761,17 @@ exports.handler = async function (event) {
         }
       }
       const list = await autoEnforceInstantOrderTimeouts(rawList);
-      const openRowsAll = list.filter((r) => normalizeOrderStatusBucket(r.status) === 'open');
+      const profileIsTest = isTestAccountProfile(profile);
+      const scopedList = list.filter((r) => canAccountAccessOrder(profile, isTestOrderEntity(r), ALLOW_TEST_TO_PROD));
+      const openRowsAll = scopedList.filter((r) => normalizeOrderStatusBucket(r.status) === 'open');
       const isAdmin = String(profile.role || '').toLowerCase() === 'admin';
+      const scopedDrivers = ALLOW_TEST_TO_PROD
+        ? drivers
+        : (profileIsTest ? drivers.filter((drv) => isTestAccountProfile(drv)) : drivers.filter((drv) => !isTestAccountProfile(drv)));
 
-      let filteredRows = list;
+      let filteredRows = scopedList;
       if (!isAdmin) {
-        filteredRows = list.filter((r) => {
+        filteredRows = scopedList.filter((r) => {
           if (r.status === 'open') return true;
           return r.claimed_by_profile_id === profile.id;
         });
@@ -3592,7 +3788,7 @@ exports.handler = async function (event) {
 
       // 30 分鐘未出貨及司機未聯絡每 5 分鐘推播統一由排程 booking-reminder-30m.mjs 發送，避免與輪詢重複觸發
 
-      const filteredProfileBookings = filterBookingsForProfile(allCalendarBookings, profile);
+      const filteredProfileBookings = filterBookingsForProfile(allCalendarBookings, profile, ALLOW_TEST_TO_PROD);
       const activeBookings = filteredProfileBookings.filter((bk) => !isBookingCompletedOrContacted(bk) && !isBookingCancelled(bk));
       const completedBookingOrders = filteredProfileBookings
         .filter((bk) => isBookingCompletedOrContacted(bk))
@@ -3615,7 +3811,8 @@ exports.handler = async function (event) {
         headers,
         body: JSON.stringify({
           success: true,
-          drivers,
+          allowTestToProd: ALLOW_TEST_TO_PROD,
+          drivers: scopedDrivers,
           badges: orderBadges,
           ...(isAdmin ? { adminBadges: orderBadges } : {}),
           bookings: activeBookings,
@@ -3643,7 +3840,9 @@ exports.handler = async function (event) {
         const booking =
           (await getSingleCalendarBooking({
             eventId: cleanEventId,
-            bookingId: cleanBookingId
+            bookingId: cleanBookingId,
+            isTestSite: IS_TEST_SITE,
+            allowTestToProd: ALLOW_TEST_TO_PROD
           })) || (await findCancelledBookingFallbackFromSupabase(cleanBookingId));
 
         if (!booking) {
@@ -3704,7 +3903,7 @@ exports.handler = async function (event) {
         await markBookingSyncStatus({ eventId: targetEv.id, bookingId: cleanBookingId, status: 'cancelled' });
         await archiveCancelledBookingToSupabase(formattedBk, '客人自行取消', nowIso);
         await Promise.allSettled([
-          cleanupExternalMessagesOnCancel(priv, 'booking'),
+          cleanupExternalMessagesOnCancel(priv, 'booking', { isTest: isTestOrderEntity(targetEv), isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD, testRoute: String(priv.testRoute || '').trim().toLowerCase() }),
           deleteCalendarEventSafe({ eventId: targetEv.id, bookingId: cleanBookingId })
         ]);
         return {
@@ -3748,14 +3947,14 @@ exports.handler = async function (event) {
         let orderObj = body.order || null;
         if (!orderObj && cleanBookingId) {
           if (reqOrderType === 'booking') {
-            orderObj = await getSingleCalendarBooking({ bookingId: cleanBookingId }).catch(() => null);
+            orderObj = await getSingleCalendarBooking({ bookingId: cleanBookingId, isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD }).catch(() => null);
           } else {
             const foundRows = await sbRequest(
               `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&limit=1`
             ).catch(() => []);
             orderObj = Array.isArray(foundRows) && foundRows[0] ? foundRows[0] : null;
             if (!orderObj) {
-              orderObj = await getSingleCalendarBooking({ bookingId: cleanBookingId }).catch(() => null);
+              orderObj = await getSingleCalendarBooking({ bookingId: cleanBookingId, isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD }).catch(() => null);
             }
           }
         }
@@ -3771,6 +3970,7 @@ exports.handler = async function (event) {
         const resolvedType = reqOrderType || (orderObj.isBookingOrder ? 'booking' : 'instant');
         const pushStats = await broadcastNewOrderPush(orderObj, {
           orderType: resolvedType,
+          isTest: body.isTestOrder === true || body.isTestOrder === 'true' || isTestOrderEntity(orderObj),
           isReleased: Boolean(body.isReleased),
           isConvertedFromInstant: Boolean(body.isConvertedFromInstant)
         });
@@ -4024,7 +4224,8 @@ exports.handler = async function (event) {
         }
 
         await clearRateLimit(rateKey);
-        const drivers = await fetchDriversList().catch(() => []);
+        const allDrivers = await fetchDriversList().catch(() => []);
+        const drivers = ALLOW_TEST_TO_PROD ? allDrivers : (isTestAccountProfile(user) ? allDrivers.filter((drv) => isTestAccountProfile(drv)) : allDrivers.filter((drv) => !isTestAccountProfile(drv)));
 
         return {
           statusCode: 200,
@@ -4032,6 +4233,7 @@ exports.handler = async function (event) {
           body: JSON.stringify({
             success: true,
             pinVerified: true,
+            allowTestToProd: ALLOW_TEST_TO_PROD,
             drivers,
             user: {
               id: user.id,
@@ -4533,6 +4735,14 @@ exports.handler = async function (event) {
           };
         }
 
+        if (!canAccountAccessOrder(driver, isTestOrderEntity(targetOrder), ALLOW_TEST_TO_PROD)) {
+          return {
+            statusCode: 403,
+            headers,
+            body: JSON.stringify({ success: false, error: isTestOrderEntity(targetOrder) ? '測試單只供測試帳戶接單' : '測試帳戶不可接正式訂單' })
+          };
+        }
+
         const carCheck = canDriverClaimOrder(driver, targetOrder);
         if (!carCheck.ok) {
           return {
@@ -4703,6 +4913,13 @@ exports.handler = async function (event) {
           };
         }
 
+        if (!canAccountAccessOrder(actor, isTestOrderEntity(targetOrder), ALLOW_TEST_TO_PROD)) {
+          return {
+            statusCode: 403,
+            headers,
+            body: JSON.stringify({ success: false, error: '測試帳戶與正式帳戶不可交叉操作訂單' })
+          };
+        }
         if (actor.role !== 'admin' && targetOrder.claimed_by_profile_id !== actor.id) {
           return {
             statusCode: 403,
@@ -4823,7 +5040,7 @@ exports.handler = async function (event) {
 
         const targetMeta = existingRow || body;
         await Promise.allSettled([
-          cleanupExternalMessagesOnCancel(targetMeta, 'instant'),
+          cleanupExternalMessagesOnCancel(targetMeta, 'instant', { isTest: isTestOrderEntity(targetMeta), isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD }),
           deleteCalendarEventSafe({
             eventId: existingRow?.calendar_event_id || existingRow?.google_event_id || body.eventId,
             bookingId: cleanBookingId
@@ -4886,6 +5103,13 @@ exports.handler = async function (event) {
           (myCode && assignedCode && myCode === assignedCode) ||
           (myName && assignedName && myName === assignedName)
         );
+        if (!canAccountAccessOrder(actorProfile, isTestOrderEntity(targetEv), ALLOW_TEST_TO_PROD)) {
+          return {
+            statusCode: 403,
+            headers,
+            body: JSON.stringify({ success: false, error: isTestOrderEntity(targetEv) ? '測試單只供測試帳戶操作' : '測試帳戶不可操作正式預約單' })
+          };
+        }
         if (!isActorAdmin && !isAssignedActor) {
           return {
             statusCode: 403,
@@ -4956,8 +5180,8 @@ exports.handler = async function (event) {
       }
 
       if (action === 'list_bookings') {
-        const rawBookings = await listCalendarBookings({ daysAhead: Number(body.daysAhead) || 4 });
-        const bookings = filterBookingsForProfile(rawBookings, adminAuth.adminUser).filter(
+        const rawBookings = await listCalendarBookings({ daysAhead: Number(body.daysAhead) || 4, isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD });
+        const bookings = filterBookingsForProfile(rawBookings, adminAuth.adminUser, ALLOW_TEST_TO_PROD).filter(
           (bk) => !isBookingCompletedOrContacted(bk)
         );
         return {
@@ -4993,6 +5217,13 @@ exports.handler = async function (event) {
             if (Array.isArray(syncRec) && syncRec[0] && Array.isArray(syncRec[0].dispatch_logs)) dbCancelLogs = syncRec[0].dispatch_logs;
           }
         } catch {}
+        if (targetEv && !canAccountAccessOrder(adminAuth.adminUser, isTestOrderEntity(targetEv), ALLOW_TEST_TO_PROD)) {
+          return {
+            statusCode: 403,
+            headers,
+            body: JSON.stringify({ success: false, error: '測試帳戶與正式帳戶不可交叉取消預約單' })
+          };
+        }
         await markBookingSyncStatus({ eventId: targetEv?.id || cleanEventId, bookingId: cleanBookingId, status: 'cancelled' });
         if (targetEv) {
           const formattedCancelBk = formatCalendarBookingEvent(targetEv);
@@ -5006,7 +5237,7 @@ exports.handler = async function (event) {
           if (v !== undefined && v !== null && String(v).trim() !== '') cancelMeta[k] = v;
         });
         await Promise.allSettled([
-          cleanupExternalMessagesOnCancel(cancelMeta, 'booking'),
+          cleanupExternalMessagesOnCancel(cancelMeta, 'booking', { isTest: targetEv ? isTestOrderEntity(targetEv) : isTestOrderEntity(cancelMeta), isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD, testRoute: String(priv.testRoute || cancelMeta.testRoute || '').trim().toLowerCase() }),
           deleteCalendarEventSafe({ eventId: targetEv?.id || cleanEventId, bookingId: cleanBookingId })
         ]);
 
@@ -5046,6 +5277,13 @@ exports.handler = async function (event) {
           }
           const curEvCheck = await findCalendarBookingEvent({ eventId: body.eventId, bookingId }).catch(() => null);
           if (curEvCheck) {
+            if (!canAccountAccessOrder(me, isTestOrderEntity(curEvCheck), ALLOW_TEST_TO_PROD)) {
+              return {
+                statusCode: 403,
+                headers,
+                body: JSON.stringify({ success: false, error: isTestOrderEntity(curEvCheck) ? '測試單只供測試帳戶接手' : '測試帳戶不可接手正式預約單' })
+              };
+            }
             const curPriv = (curEvCheck.extendedProperties && curEvCheck.extendedProperties.private) || {};
             const curSt = String(curPriv.dispatchStatus || '').trim().toLowerCase();
             const curHolder = String(curPriv.assignedDriverName || curPriv.followedByName || '').trim();
@@ -5105,6 +5343,14 @@ exports.handler = async function (event) {
               body: JSON.stringify({ success: false, error: '目標司機帳號未啟用或未批準' })
             };
           }
+          const assignEvCheck = await findCalendarBookingEvent({ eventId: body.eventId, bookingId }).catch(() => null);
+          if (assignEvCheck && (!canAccountAccessOrder(dUser, isTestOrderEntity(assignEvCheck), ALLOW_TEST_TO_PROD) || !canAccountAccessOrder(adminAuth.adminUser, isTestOrderEntity(assignEvCheck), ALLOW_TEST_TO_PROD))) {
+            return {
+              statusCode: 403,
+              headers,
+              body: JSON.stringify({ success: false, error: '測試單與正式單不可交叉派單（測試單只可派俾測試帳戶）' })
+            };
+          }
           const nowAssignIso = new Date().toISOString();
           const isReassignSub = subAction === 'reassign';
           let prevDriverName = null;
@@ -5143,6 +5389,13 @@ exports.handler = async function (event) {
         } else if (subAction === 'release') {
           const nowRelIso = new Date().toISOString();
           const prevEv = await findCalendarBookingEvent({ eventId: body.eventId, bookingId }).catch(() => null);
+          if (prevEv && !canAccountAccessOrder(adminAuth.adminUser, isTestOrderEntity(prevEv), ALLOW_TEST_TO_PROD)) {
+            return {
+              statusCode: 403,
+              headers,
+              body: JSON.stringify({ success: false, error: '測試帳戶與正式帳戶不可交叉操作預約單' })
+            };
+          }
           const prevPriv = (prevEv && prevEv.extendedProperties && prevEv.extendedProperties.private) || {};
           const prevName = String(prevPriv.assignedDriverName || prevPriv.followedByName || '').trim() || null;
           patch = {
@@ -5168,6 +5421,14 @@ exports.handler = async function (event) {
             }
           };
         } else if (subAction === 'shipped') {
+          const shipEvCheck = await findCalendarBookingEvent({ eventId: body.eventId, bookingId }).catch(() => null);
+          if (shipEvCheck && !canAccountAccessOrder(adminAuth.adminUser, isTestOrderEntity(shipEvCheck), ALLOW_TEST_TO_PROD)) {
+            return {
+              statusCode: 403,
+              headers,
+              body: JSON.stringify({ success: false, error: '測試帳戶與正式帳戶不可交叉操作預約單' })
+            };
+          }
           const shipper = await resolveShippedActor(adminAuth, body);
           const nowShipIso = new Date().toISOString();
           const shipActorName = shipper.name || actorName;
@@ -5190,6 +5451,13 @@ exports.handler = async function (event) {
         } else if (subAction === 'complete') {
           const checkEv = await findCalendarBookingEvent({ eventId: body.eventId, bookingId }).catch(() => null);
           if (checkEv) {
+            if (!canAccountAccessOrder(adminAuth.adminUser, isTestOrderEntity(checkEv), ALLOW_TEST_TO_PROD)) {
+              return {
+                statusCode: 403,
+                headers,
+                body: JSON.stringify({ success: false, error: '測試帳戶與正式帳戶不可交叉操作預約單' })
+              };
+            }
             const checkPriv = (checkEv.extendedProperties && checkEv.extendedProperties.private) || {};
             const startMs = parseBookingStartMs(checkEv, checkPriv);
             if (startMs !== null && startMs > Date.now()) {
@@ -5227,6 +5495,13 @@ exports.handler = async function (event) {
               if (Array.isArray(syncRec) && syncRec[0] && Array.isArray(syncRec[0].dispatch_logs)) dbCancelLogs = syncRec[0].dispatch_logs;
             }
           } catch {}
+          if (targetEv && !canAccountAccessOrder(adminAuth.adminUser, isTestOrderEntity(targetEv), ALLOW_TEST_TO_PROD)) {
+            return {
+              statusCode: 403,
+              headers,
+              body: JSON.stringify({ success: false, error: '測試帳戶與正式帳戶不可交叉取消預約單' })
+            };
+          }
           await markBookingSyncStatus({ eventId: targetEv?.id || body.eventId, bookingId: bookingId, status: 'cancelled' });
           if (targetEv) {
             const formattedCancelBk = formatCalendarBookingEvent(targetEv);
@@ -5240,7 +5515,7 @@ exports.handler = async function (event) {
             if (v !== undefined && v !== null && String(v).trim() !== '') cancelMeta[k] = v;
           });
           await Promise.allSettled([
-            cleanupExternalMessagesOnCancel(cancelMeta, 'booking'),
+            cleanupExternalMessagesOnCancel(cancelMeta, 'booking', { isTest: targetEv ? isTestOrderEntity(targetEv) : isTestOrderEntity(cancelMeta), isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD, testRoute: String(priv.testRoute || cancelMeta.testRoute || '').trim().toLowerCase() }),
             deleteCalendarEventSafe({ eventId: targetEv?.id || body.eventId, bookingId })
           ]);
           return {
@@ -5299,6 +5574,7 @@ exports.handler = async function (event) {
         if ((subAction === 'assign' || subAction === 'reassign') && updatedBooking && assignedTargetUserId) {
           await broadcastNewOrderPush(updatedBooking, {
             orderType: 'booking',
+            isTest: Boolean(updatedBooking.isTestOrder || isTestOrderEntity(updatedBooking)),
             isDriverAssigned: true,
             targetUserIds: [assignedTargetUserId]
           }).catch(() => {});
@@ -5307,6 +5583,7 @@ exports.handler = async function (event) {
         if (subAction === 'release' && updatedBooking) {
           await broadcastNewOrderPush(updatedBooking, {
             orderType: 'booking',
+            isTest: Boolean(updatedBooking.isTestOrder || isTestOrderEntity(updatedBooking)),
             isReleased: true
           }).catch(() => {});
         }
@@ -5358,6 +5635,13 @@ exports.handler = async function (event) {
           `instant_orders?booking_id=eq.${encodeURIComponent(bookingId)}&limit=1`
         ).catch(() => []);
         const currentOrder = Array.isArray(currentRows) ? currentRows[0] : null;
+        if (currentOrder && (!canAccountAccessOrder(dUser, isTestOrderEntity(currentOrder), ALLOW_TEST_TO_PROD) || !canAccountAccessOrder(adminAuth.adminUser, isTestOrderEntity(currentOrder), ALLOW_TEST_TO_PROD))) {
+          return {
+            statusCode: 403,
+            headers,
+            body: JSON.stringify({ success: false, error: '測試單與正式單不可交叉派單（測試單只可派俾測試帳戶）' })
+          };
+        }
 
         const isReassign = action === 'reassign';
         const linePrefix = isReassign ? '已改派' : '已指派';
@@ -5467,6 +5751,13 @@ exports.handler = async function (event) {
           };
         }
 
+        if (!canAccountAccessOrder(adminAuth.adminUser, isTestOrderEntity(currentOrder), ALLOW_TEST_TO_PROD)) {
+          return {
+            statusCode: 403,
+            headers,
+            body: JSON.stringify({ success: false, error: '測試帳戶與正式帳戶不可交叉操作訂單' })
+          };
+        }
         const currentStatus = String(currentOrder.status || '').trim().toLowerCase();
         const hasAssignedDriver = Boolean(
           String(currentOrder.claimed_by_profile_id || '').trim() ||
@@ -5577,6 +5868,13 @@ exports.handler = async function (event) {
           `instant_orders?booking_id=eq.${encodeURIComponent(bookingId)}&limit=1`
         ).catch(() => []);
         const currentOrder = Array.isArray(currentRows) ? currentRows[0] : null;
+        if (currentOrder && !canAccountAccessOrder(adminAuth.adminUser, isTestOrderEntity(currentOrder), ALLOW_TEST_TO_PROD)) {
+          return {
+            statusCode: 403,
+            headers,
+            body: JSON.stringify({ success: false, error: '測試帳戶與正式帳戶不可交叉操作訂單' })
+          };
+        }
         const cleanedRemarks = stripReassignmentTag(currentOrder?.remarks || '');
         const nowIso = new Date().toISOString();
         const actorName =
@@ -5646,7 +5944,7 @@ exports.handler = async function (event) {
           : null;
 
         if (releasedOrder) {
-          await broadcastNewOrderPush(releasedOrder).catch(() => {});
+          await broadcastNewOrderPush(releasedOrder, { isTest: isTestOrderEntity(releasedOrder) }).catch(() => {});
         }
 
         return {
@@ -5665,6 +5963,13 @@ exports.handler = async function (event) {
           `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&limit=1`
         ).catch(() => []);
         const existingRow = Array.isArray(existingRows) ? existingRows[0] : null;
+        if (existingRow && !canAccountAccessOrder(adminAuth.adminUser, isTestOrderEntity(existingRow), ALLOW_TEST_TO_PROD)) {
+          return {
+            statusCode: 403,
+            headers,
+            body: JSON.stringify({ success: false, error: '測試帳戶與正式帳戶不可交叉取消訂單' })
+          };
+        }
 
         const nowIso = new Date().toISOString();
         const cancelActorName =
@@ -5711,7 +6016,7 @@ exports.handler = async function (event) {
 
         const targetMeta = existingRow || body;
         await Promise.allSettled([
-          cleanupExternalMessagesOnCancel(targetMeta, 'instant'),
+          cleanupExternalMessagesOnCancel(targetMeta, 'instant', { isTest: isTestOrderEntity(targetMeta), isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD }),
           deleteCalendarEventSafe({
             eventId: existingRow?.calendar_event_id || existingRow?.google_event_id || body.eventId,
             bookingId: cleanBookingId
