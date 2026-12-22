@@ -120,7 +120,12 @@ async function fetchHkiaArrivalFlightsByDate(dateStr) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 8000);
     const res = await fetch(url, {
-      headers: { Accept: 'application/json', 'User-Agent': 'HKTaxiDispatch/1.0' },
+      cache: 'no-store',
+      headers: {
+        Accept: 'application/json',
+        'Cache-Control': 'no-cache',
+        'User-Agent': 'HKTaxiDispatch/1.0'
+      },
       signal: controller.signal
     });
     clearTimeout(timer);
@@ -268,6 +273,121 @@ async function cleanupBookingExternalMessages(meta = {}) {
 
   if (tasks.length > 0) {
     await Promise.allSettled(tasks);
+  }
+}
+
+function formatIntlPhoneForExternal(rawPhone) {
+  const raw = String(rawPhone || '').trim();
+  if (!raw) return { tel: '', wa: '' };
+  const hasPlus = raw.startsWith('+');
+  let clean = raw.replace(/\D/g, '');
+  if (!clean) return { tel: '', wa: '' };
+  if (clean.startsWith('00')) clean = clean.slice(2);
+  let intl = '';
+  if (hasPlus) intl = '+' + clean;
+  else if (clean.length === 8) intl = '+852' + clean;
+  else if (clean.length === 11 && clean.startsWith('852')) intl = '+' + clean;
+  else if ((clean.length === 12 || clean.length === 13) && clean.startsWith('86')) intl = '+' + clean;
+  else if (clean.length === 11 && clean.startsWith('1')) intl = '+86' + clean;
+  else intl = '+' + clean;
+  return { tel: intl, wa: intl.replace(/^\+/, '') };
+}
+
+function escapeHtmlBasic(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+async function sendAtGateExternalNotification(ev, priv, flightNo, gateTimeDisplay) {
+  if (process.env.SKIP_EXTERNAL_NOTIFY === 'true') return;
+
+  const tgToken = process.env.TELEGRAM_BOT_TOKEN;
+  const tgChatId = process.env.TELEGRAM_CHAT_ID_BOOKING;
+  const dcWebhook = String(process.env.DISCORD_WEBHOOK_BOOKING || '').trim();
+  if ((!tgToken || !tgChatId) && !dcWebhook) return;
+
+  const bookingId = String(priv.bookingId || buildManualCalendarCode(ev.id) || '').trim();
+  const pickup = String(priv.pickup || '香港國際機場').trim();
+  const dropoff = String(priv.dropoff || '').trim();
+  const tunnelNote = String(priv.tunnelNote || '').trim();
+  const dropoffLine = (dropoff && tunnelNote && tunnelNote !== '無' && !dropoff.includes(tunnelNote))
+    ? `${dropoff} （${tunnelNote}）`
+    : dropoff;
+  const stopovers = String(priv.stopovers || '').trim();
+  const carType = String(priv.carDisplayText || priv.carType || '').trim();
+  const fareVal = priv.estimatedFare || priv.totalFare || '';
+  const fareMode = String(priv.feeMode || priv.fareMode || '').trim();
+  const contactName = [priv.contactSurname, priv.contactTitle].filter(Boolean).join(' ').trim();
+  const phoneLinks = formatIntlPhoneForExternal(priv.phone || priv.customerPhone || '');
+  const remarks = String(priv.remarks || '').trim();
+  const editUrl = bookingId ? `https://hktaxiservice.netlify.app/booking.html?edit=${encodeURIComponent(bookingId)}` : '';
+
+  const commonLines = [
+    `📍 起點：${pickup}`,
+    ...(stopovers ? [`🛑 中途站：${stopovers}`] : []),
+    ...(dropoffLine ? [`🏁 終點：${dropoffLine}`] : []),
+    `✈️ 航班編號：${flightNo}`,
+    `🚪 埋閘時間：${gateTimeDisplay || '已埋閘'}`,
+    ...(carType ? [`🚘 預約車款：${carType}`] : []),
+    ...(fareMode ? [`💎 收費模式：${fareMode}`] : []),
+    ...(fareVal && Number(fareVal) > 0 ? [`💰 預計車費總額：HK$${fareVal}`] : []),
+    ...(remarks ? [`📝 備注：${remarks}`] : [])
+  ];
+
+  const tasks = [];
+
+  if (dcWebhook) {
+    const dcLines = [
+      `✈️ **【航班已埋閘，請準備安排接機】** | 🚪 ${gateTimeDisplay || '已埋閘'}`,
+      '',
+      ...commonLines,
+      ...(contactName || phoneLinks.tel
+        ? [`${contactName ? `👤 聯絡人：${contactName}` : ''}${contactName && phoneLinks.tel ? ' | ' : ''}${phoneLinks.tel ? `📞 <tel:${phoneLinks.tel}> | [WhatsApp](https://wa.me/${phoneLinks.wa})` : ''}`]
+        : []),
+      ...(bookingId ? [`🆔 \`${bookingId}\`${editUrl ? ` | [📋 查看/修改訂單](${editUrl})` : ''}`] : []),
+      '',
+      '🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴'
+    ];
+    tasks.push(
+      fetch(dcWebhook, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content: dcLines.join('\n'), flags: 4 })
+      }).catch((e) => console.warn('[REMINDER-30M AT-GATE DC ERR]', e?.message || e))
+    );
+  }
+
+  if (tgToken && tgChatId) {
+    const tgLines = [
+      `✈️ <b>【航班已埋閘，請準備安排接機】</b> | 🚪 <b>${escapeHtmlBasic(gateTimeDisplay || '已埋閘')}</b>`,
+      '',
+      ...commonLines.map(escapeHtmlBasic),
+      ...(contactName || phoneLinks.tel
+        ? [`${contactName ? `👤 聯絡人：${escapeHtmlBasic(contactName)}` : ''}${contactName && phoneLinks.tel ? ' | ' : ''}${phoneLinks.tel ? `📞 <b>${escapeHtmlBasic(phoneLinks.tel)}</b> | <a href="https://wa.me/${escapeHtmlBasic(phoneLinks.wa)}">WhatsApp</a>` : ''}`]
+        : []),
+      ...(bookingId ? [`🆔 <code>${escapeHtmlBasic(bookingId)}</code>${editUrl ? ` | <a href="${escapeHtmlBasic(editUrl)}">📋 查看/修改訂單</a>` : ''}`] : []),
+      '',
+      '🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴'
+    ];
+    tasks.push(
+      fetch(`https://api.telegram.org/bot${tgToken}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: String(tgChatId),
+          text: tgLines.join('\n'),
+          parse_mode: 'HTML',
+          disable_web_page_preview: true
+        })
+      }).catch((e) => console.warn('[REMINDER-30M AT-GATE TG ERR]', e?.message || e))
+    );
+  }
+
+  if (tasks.length > 0) {
+    await Promise.allSettled(tasks);
+    console.log('[REMINDER-30M AT-GATE TG/DC SENT]', { bookingId, flightNo, gateTimeDisplay });
   }
 }
 
@@ -959,6 +1079,29 @@ export default async function handler() {
             ev.extendedProperties = { ...(ev.extendedProperties || {}), private: nextPrivGate };
           } catch (gateErr) {
             console.warn('[REMINDER-30M FLIGHT AT-GATE PATCH ERR]', targetFlightNo, gateErr?.message || gateErr);
+          }
+        }
+
+        const latestPrivAfterGate = (ev.extendedProperties && ev.extendedProperties.private) || priv;
+        if (parsed.isAtGate && latestPrivAfterGate.flightAtGateExternalSent !== 'true') {
+          const extGateLockOk = await tryAcquireDistributedPushLock(`rem30_lock:atgate_ext:${ev.id}`, nowMs);
+          if (extGateLockOk) {
+            const gateTimeLabel = String(
+              latestPrivAfterGate.flightAtGateTime || parsed.targetTime || getHkDatePartsFromMs(nowMs).time
+            ).trim();
+            await sendAtGateExternalNotification(ev, latestPrivAfterGate, targetFlightNo, gateTimeLabel);
+            try {
+              const markedPriv = { ...latestPrivAfterGate, flightAtGateExternalSent: 'true' };
+              await calendar.events.patch({
+                calendarId: process.env.GOOGLE_CALENDAR_ID,
+                eventId: ev.id,
+                resource: { extendedProperties: { private: markedPriv } },
+                sendUpdates: 'none'
+              });
+              ev.extendedProperties = { ...(ev.extendedProperties || {}), private: markedPriv };
+            } catch (markErr) {
+              console.warn('[REMINDER-30M AT-GATE EXT MARK ERR]', targetFlightNo, markErr?.message || markErr);
+            }
           }
         }
       }
