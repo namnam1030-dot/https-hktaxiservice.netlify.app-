@@ -1,7 +1,7 @@
 {
   "versionCode": 5,
   "versionName": "1.0.5",
-  "apkUrl": "https://hktaxiservice.netlify.app/hktaxi-driver.apk",
+  "apkUrl": "https://hktaxiservice.netlify.app/hktaxi-driver.apk?v=5",
   "notes": "新增機場航班埋閘粵語語音提示（「航班已埋閘，請準備接機」）",
   "forceUpdate": false
 }
