@@ -21,6 +21,38 @@ exports.handler = async function (event) {
   const supabaseUrl = process.env.SUPABASE_URL;
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
+  const TEST_REMARK_MARKER_RE = /(?:^|[^a-zA-Z])test(?=$|[^a-zA-Z])|【測試】|\[測試\]|測試/i;
+  const TEST_TAG_ONLY_RE = /【測試】|\[測試\]/i;
+
+  function isTestSiteRuntime(ev = null) {
+    if (String(process.env.IS_TEST_SITE || '').trim().toLowerCase() === 'true') return true;
+    if (String(process.env.SITE_MODE || '').trim().toLowerCase() === 'test') return true;
+    const hostHint = String(
+      (ev && ev.headers && (ev.headers['x-forwarded-host'] || ev.headers.host || ev.headers.Host)) || ''
+    );
+    const envStr = [process.env.URL, process.env.DEPLOY_PRIME_URL, process.env.SITE_NAME, hostHint].join(' ');
+    return /hktaxiservice-test/i.test(envStr);
+  }
+
+  function isAllowTestToProdEnabled() {
+    const v = String(process.env.ALLOW_TEST_TO_PROD || '').trim().toLowerCase();
+    return v === 'true' || v === '1' || v === 'yes';
+  }
+
+  function isTestOrderRow(row) {
+    if (!row || typeof row !== 'object') return false;
+    if (row.remarks && TEST_REMARK_MARKER_RE.test(String(row.remarks))) return true;
+    if (row.pickup && TEST_TAG_ONLY_RE.test(String(row.pickup))) return true;
+    const msg = String(row.customer_message || '');
+    if (TEST_TAG_ONLY_RE.test(msg)) return true;
+    const m = msg.match(/(?:📝\s*)?(?:備注|備註|Remarks?)[：:]\s*([^\n]+)/i);
+    if (m && m[1] && TEST_REMARK_MARKER_RE.test(m[1])) return true;
+    return false;
+  }
+
+  const IS_TEST_SITE = isTestSiteRuntime(event);
+  const ALLOW_TEST_TO_PROD = isAllowTestToProdEnabled();
+
   if (!supabaseUrl || !serviceRoleKey) {
     return {
       statusCode: 500,
@@ -82,15 +114,47 @@ exports.handler = async function (event) {
   async function cleanupExternalMessagesOnCancel(row = {}) {
     if (process.env.SKIP_EXTERNAL_NOTIFY === 'true' || !row) return;
 
-    const tasks = [];
+    const rowIsTest = isTestOrderRow(row);
+    const isBookingRow = /^\[預約單\b/.test(String(row.remarks || '').trim());
+    let tgToken = '';
+    let tgChatId = '';
+    let dcBotToken = '';
+    let dcWebhook = '';
 
-    const tgToken = process.env.TELEGRAM_BOT_TOKEN;
-    const tgChatId =
-      row.telegram_chat_id ||
-      row.tg_chat_id ||
-      process.env.TELEGRAM_CHAT_ID_INSTANT ||
-      process.env.TELEGRAM_CHAT_ID_BOOKING ||
-      '';
+    if (rowIsTest) {
+      if (IS_TEST_SITE) {
+        tgToken = process.env.TEST_TELEGRAM_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '';
+        tgChatId = isBookingRow
+          ? (process.env.TEST_TELEGRAM_CHAT_ID_BOOKING || process.env.TELEGRAM_CHAT_ID_BOOKING || '')
+          : (process.env.TEST_TELEGRAM_CHAT_ID_INSTANT || process.env.TELEGRAM_CHAT_ID_INSTANT || '');
+        dcBotToken = process.env.TEST_DISCORD_BOT_TOKEN || process.env.DISCORD_BOT_TOKEN || '';
+        dcWebhook = isBookingRow
+          ? (process.env.TEST_DISCORD_WEBHOOK_BOOKING || process.env.DISCORD_WEBHOOK_BOOKING || '')
+          : (process.env.TEST_DISCORD_WEBHOOK_INSTANT || process.env.DISCORD_WEBHOOK_INSTANT || '');
+      } else if (ALLOW_TEST_TO_PROD) {
+        tgToken = process.env.TELEGRAM_BOT_TOKEN || '';
+        tgChatId = isBookingRow ? (process.env.TELEGRAM_CHAT_ID_BOOKING || '') : (process.env.TELEGRAM_CHAT_ID_INSTANT || '');
+        dcBotToken = process.env.DISCORD_BOT_TOKEN || '';
+        dcWebhook = isBookingRow ? (process.env.DISCORD_WEBHOOK_BOOKING || '') : (process.env.DISCORD_WEBHOOK_INSTANT || '');
+      } else {
+        tgToken = process.env.TEST_TELEGRAM_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '';
+        tgChatId = isBookingRow ? (process.env.TEST_TELEGRAM_CHAT_ID_BOOKING || '') : (process.env.TEST_TELEGRAM_CHAT_ID_INSTANT || '');
+        dcBotToken = process.env.TEST_DISCORD_BOT_TOKEN || process.env.DISCORD_BOT_TOKEN || '';
+        dcWebhook = isBookingRow ? (process.env.TEST_DISCORD_WEBHOOK_BOOKING || '') : (process.env.TEST_DISCORD_WEBHOOK_INSTANT || '');
+      }
+    } else if (!IS_TEST_SITE) {
+      tgToken = process.env.TELEGRAM_BOT_TOKEN || '';
+      tgChatId = isBookingRow ? (process.env.TELEGRAM_CHAT_ID_BOOKING || '') : (process.env.TELEGRAM_CHAT_ID_INSTANT || '');
+      dcBotToken = process.env.DISCORD_BOT_TOKEN || '';
+      dcWebhook = isBookingRow ? (process.env.DISCORD_WEBHOOK_BOOKING || '') : (process.env.DISCORD_WEBHOOK_INSTANT || '');
+    }
+
+    const rowTgChat = row.telegram_chat_id || row.tg_chat_id || '';
+    if (rowTgChat && !(rowIsTest && !IS_TEST_SITE && !ALLOW_TEST_TO_PROD)) {
+      tgChatId = rowTgChat;
+    }
+
+    const tasks = [];
     const tgMsgIdRaw = row.telegram_message_id || row.tg_message_id || '';
     const parsedTgMsgId = parseInt(String(tgMsgIdRaw).trim(), 10);
 
@@ -117,12 +181,7 @@ exports.handler = async function (event) {
     }
 
     const dcMsgId = String(row.discord_message_id || row.dc_message_id || '').trim();
-    const dcBotToken = process.env.DISCORD_BOT_TOKEN;
     const dcChannelId = String(row.discord_channel_id || row.dc_channel_id || '').trim();
-    const dcWebhook =
-      process.env.DISCORD_WEBHOOK_INSTANT ||
-      process.env.DISCORD_WEBHOOK_BOOKING ||
-      '';
 
     if (dcMsgId) {
       if (dcBotToken && dcChannelId) {
@@ -320,6 +379,9 @@ exports.handler = async function (event) {
 
   async function applyOrderTimeoutsIfNeeded(row) {
     if (!row || !row.booking_id) return row;
+    const rowIsTest = isTestOrderRow(row);
+    if (IS_TEST_SITE && !rowIsTest) return row;
+    if (!IS_TEST_SITE && rowIsTest && !ALLOW_TEST_TO_PROD) return row;
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
     const status = String(row.status || '').trim().toLowerCase();
