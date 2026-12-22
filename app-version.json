@@ -1,7 +1,7 @@
 {
-  "versionCode": 4,
-  "versionName": "1.0.4",
+  "versionCode": 5,
+  "versionName": "1.0.5",
   "apkUrl": "https://hktaxiservice.netlify.app/hktaxi-driver.apk",
-  "notes": "修正粵語語音「預約訂單」發音（解決「單」讀成「善」音問題）",
+  "notes": "新增機場航班埋閘粵語語音提示（「航班已埋閘，請準備接機」）",
   "forceUpdate": false
 }
