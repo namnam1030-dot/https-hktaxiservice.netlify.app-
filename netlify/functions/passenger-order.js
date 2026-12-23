@@ -580,6 +580,17 @@ exports.handler = async function (event) {
 
     // 2. 修改訂單（僅限 open 狀態，加 status=eq.open 防撞單）
     if (action === 'update') {
+      if (IS_TEST_SITE && !isTestOrderRow(order)) {
+        return {
+          statusCode: 403,
+          headers,
+          body: JSON.stringify({
+            success: false,
+            error: '測試網站不可修改正式訂單，請使用正式網站操作',
+            order: formatSafeOrder(order)
+          })
+        };
+      }
       if (order.status !== 'open') {
         return {
           statusCode: 409,
@@ -609,7 +620,11 @@ exports.handler = async function (event) {
         patchData.luggages = String(updates.luggages).trim();
       }
       if (updates?.remarks !== undefined) {
-        patchData.remarks = String(updates.remarks).trim();
+        let nextRem = String(updates.remarks).trim();
+        if ((IS_TEST_SITE || isTestOrderRow(order)) && !TEST_REMARK_MARKER_RE.test(nextRem)) {
+          nextRem = nextRem ? '【測試】' + nextRem : '【測試】';
+        }
+        patchData.remarks = nextRem;
       }
       if (updates?.estimatedFare !== undefined && !Number.isNaN(Number(updates.estimatedFare))) {
         patchData.estimated_fare = Number(updates.estimatedFare);
@@ -714,6 +729,17 @@ exports.handler = async function (event) {
 
     // 3. 客人自行取消訂單（open 或未出貨配對中狀態均可取消）
     if (action === 'cancel') {
+      if (IS_TEST_SITE && !isTestOrderRow(order)) {
+        return {
+          statusCode: 403,
+          headers,
+          body: JSON.stringify({
+            success: false,
+            error: '測試網站不可取消正式訂單，請使用正式網站操作',
+            order: formatSafeOrder(order)
+          })
+        };
+      }
       const currentRawStatus = String(order.status || '').trim();
       const canPassengerCancel = currentRawStatus === 'open' || isUnshippedMatchingRow(order);
       if (!canPassengerCancel) {

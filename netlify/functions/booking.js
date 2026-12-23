@@ -51,6 +51,16 @@ function isTestBookingPayload(data, existingPriv = null) {
   return false;
 }
 
+function ensureTestRemarksIfMissing(data) {
+  if (!data || typeof data !== 'object') return;
+  const cur = String(data.remarks || '').trim();
+  if (!cur) {
+    data.remarks = '【測試】';
+  } else if (!TEST_REMARK_MARKER_RE.test(cur)) {
+    data.remarks = '【測試】' + cur;
+  }
+}
+
 function resolveExternalTargets(channelType, isTest, isTestSite, allowTestToProd, forceRoute = '') {
   const isBooking = String(channelType || '').trim().toLowerCase() === 'booking';
   const prodTargets = {
@@ -992,11 +1002,12 @@ exports.handler = async (event) => {
     const isEdit = !!incomingBookingId;
 
     const channelType = isInstantOrder ? 'instant' : 'booking';
-    const isTestOrder = isTestBookingPayload(bookingData);
+    const isTestOrder = IS_TEST_SITE || isTestBookingPayload(bookingData);
     const sendTargets = resolveExternalTargets(channelType, isTestOrder, IS_TEST_SITE, ALLOW_TEST_TO_PROD, '');
     const editBaseUrl = getEditBaseUrl(IS_TEST_SITE, ALLOW_TEST_TO_PROD, isTestOrder);
     if (isTestOrder) {
       bookingData.isTestOrder = true;
+      ensureTestRemarksIfMissing(bookingData);
     }
 
     // ===== 後端防空單／爬蟲驗證 =====
@@ -1058,10 +1069,23 @@ exports.handler = async (event) => {
           if (bookingData.customerMessage) bookingData.customerMessage = ensureDropoffTunnelInMsg(bookingData.customerMessage);
         }
 
+        const existingBookingIsTest = Boolean(
+          origPrivForTunnel.isTestOrder === 'true' ||
+          isTestBookingPayload(origPrivForTunnel) ||
+          TEST_REMARK_MARKER_RE.test(String(existing.existingSummary || '')) ||
+          TEST_TAG_ONLY_RE.test(String(existing.existingDescription || ''))
+        );
+        if (IS_TEST_SITE && !existingBookingIsTest) {
+          console.warn('[TestSite Guard] 攔截於測試站修改正式預約單：', incomingBookingId);
+          return err(403, '測試網站不可修改正式訂單，請使用正式網站操作');
+        }
         const oldDiscordId = existing.discordMessageId || (bookingData.oldDiscordMessageId ? String(bookingData.oldDiscordMessageId) : null);
         const oldTelegramId = existing.telegramMessageId || (bookingData.oldTelegramMessageId ? String(bookingData.oldTelegramMessageId) : null);
-        const effectiveIsTestEdit = isTestOrder || origPrivForTunnel.isTestOrder === 'true';
+        const effectiveIsTestEdit = isTestOrder || existingBookingIsTest;
         bookingData.isTestOrder = effectiveIsTestEdit;
+        if (effectiveIsTestEdit) {
+          ensureTestRemarksIfMissing(bookingData);
+        }
         const oldTestRoute = String(origPrivForTunnel.testRoute || '').trim().toLowerCase();
         const editSendTargets = resolveExternalTargets(channelType, effectiveIsTestEdit, IS_TEST_SITE, ALLOW_TEST_TO_PROD, '');
         const editDelTargets = resolveExternalTargets(channelType, effectiveIsTestEdit, IS_TEST_SITE, ALLOW_TEST_TO_PROD, oldTestRoute);
@@ -1131,24 +1155,36 @@ exports.handler = async (event) => {
         }
       }
 
+      const dbIds = isEdit ? await getInstantOrderMessageIds(instantBookingId) : { found: false, isTestRow: false, discordMessageId: null, telegramMessageId: null };
+      if (isEdit && IS_TEST_SITE && dbIds.found && !dbIds.isTestRow) {
+        console.warn('[TestSite Guard] 攔截於測試站修改正式即時單：', instantBookingId);
+        return err(403, '測試網站不可修改正式訂單，請使用正式網站操作');
+      }
+      const effectiveInstantIsTest = isTestOrder || Boolean(dbIds.isTestRow);
+      if (effectiveInstantIsTest) {
+        bookingData.isTestOrder = true;
+        ensureTestRemarksIfMissing(bookingData);
+      }
+      const instantSendTargets = resolveExternalTargets(channelType, effectiveInstantIsTest, IS_TEST_SITE, ALLOW_TEST_TO_PROD, '');
+      const instantEditBaseUrl = getEditBaseUrl(IS_TEST_SITE, ALLOW_TEST_TO_PROD, effectiveInstantIsTest);
+
       let discordMsgId = null;
       let tgResult = null;
 
       if (!SKIP_EXTERNAL_NOTIFY) {
-        const dbIds = isEdit ? await getInstantOrderMessageIds(instantBookingId) : { discordMessageId: null, telegramMessageId: null };
         const oldDiscordMsgId = dbIds.discordMessageId || (bookingData.oldDiscordMessageId ? String(bookingData.oldDiscordMessageId) : null);
         const oldTelegramMsgId = dbIds.telegramMessageId || (bookingData.oldTelegramMessageId ? String(bookingData.oldTelegramMessageId) : null);
 
-        discordMsgId = await sendDiscordNotification(bookingData, instantBookingId, true, isEdit, changedFields, channelType, { targets: sendTargets, editBaseUrl, isTestOrder });
-        const tgMsg = buildDiscordMessage(bookingData, instantBookingId, isEdit === true, changedFields || null, 'telegram', { editBaseUrl, isTestOrder });
-        tgResult = await sendTelegramNotification(tgMsg, channelType, sendTargets);
+        discordMsgId = await sendDiscordNotification(bookingData, instantBookingId, true, isEdit, changedFields, channelType, { targets: instantSendTargets, editBaseUrl: instantEditBaseUrl, isTestOrder: effectiveInstantIsTest });
+        const tgMsg = buildDiscordMessage(bookingData, instantBookingId, isEdit === true, changedFields || null, 'telegram', { editBaseUrl: instantEditBaseUrl, isTestOrder: effectiveInstantIsTest });
+        tgResult = await sendTelegramNotification(tgMsg, channelType, instantSendTargets);
 
         if (isEdit) {
           if (discordMsgId && oldDiscordMsgId && String(discordMsgId) !== String(oldDiscordMsgId)) {
-            await deleteDiscordMessage(oldDiscordMsgId, channelType, sendTargets);
+            await deleteDiscordMessage(oldDiscordMsgId, channelType, instantSendTargets);
           }
           if (tgResult && tgResult.success && oldTelegramMsgId && String(tgResult.messageId) !== String(oldTelegramMsgId)) {
-            await deleteTelegramMessage(oldTelegramMsgId, channelType, sendTargets);
+            await deleteTelegramMessage(oldTelegramMsgId, channelType, instantSendTargets);
           }
         }
       } else {
@@ -1164,7 +1200,7 @@ exports.handler = async (event) => {
             discordMsgId || null,
             (tgResult && tgResult.messageId) || null
           );
-          await notifyNewInstantOrderDispatch(event, bookingData, instantBookingId, insertedInstantRow, isTestOrder);
+          await notifyNewInstantOrderDispatch(event, bookingData, instantBookingId, insertedInstantRow, effectiveInstantIsTest);
         } else {
           const patchedInstantRow = await patchInstantOrderInSupabase(
             bookingData,
@@ -1174,7 +1210,7 @@ exports.handler = async (event) => {
           );
           await notifyDispatchNewOrder(event, bookingData, instantBookingId, patchedInstantRow || null, {
             orderType: 'instant',
-            isTestOrder,
+            isTestOrder: effectiveInstantIsTest,
             isModified: true,
             modifiedSummary: buildShortChangedSummary(changedFields, true)
           });
@@ -1499,6 +1535,7 @@ async function findExistingBooking(bookingId) {
     discordMessageId: priv.discordMessageId || null,
     telegramMessageId: priv.telegramMessageId || null,
     existingPrivateProps: priv,
+    existingSummary: String(ev.summary || ''),
     existingDescription: String(ev.description || ''),
     editHistory
   };
@@ -1564,7 +1601,7 @@ async function getInstantOrderMessageIds(bookingId) {
   const cleanUrl = SUPABASE_URL.replace(/\/+$/, '');
   try {
     const res = await fetch(
-      `${cleanUrl}/rest/v1/instant_orders?booking_id=eq.${encodeURIComponent(cleanId)}&select=discord_message_id,telegram_message_id&limit=1`,
+      `${cleanUrl}/rest/v1/instant_orders?booking_id=eq.${encodeURIComponent(cleanId)}&select=discord_message_id,telegram_message_id,remarks,pickup,customer_message&limit=1`,
       {
         headers: {
           apikey: SUPABASE_SERVICE_ROLE_KEY,
@@ -1575,6 +1612,8 @@ async function getInstantOrderMessageIds(bookingId) {
     const rows = res.ok ? await res.json().catch(() => []) : [];
     const row = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
     return {
+      found: Boolean(row),
+      isTestRow: row ? isTestBookingPayload({ remarks: row.remarks, pickup: row.pickup, customerMessage: row.customer_message }) : false,
       discordMessageId: row && row.discord_message_id ? String(row.discord_message_id) : null,
       telegramMessageId: row && row.telegram_message_id ? String(row.telegram_message_id) : null
     };
