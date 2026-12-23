@@ -607,6 +607,19 @@ function processBookingsCustomerModifications(rawBookings) {
 
     if (hasSnapshotDiff) {
       const changes = diffBookingSnapshots(oldSnap, newSnap);
+      const flightUpdMs = bk?.flightUpdatedAt ? Date.parse(bk.flightUpdatedAt) : NaN;
+      const isOnlyAutoFlightTimeSync = Boolean(
+        changes.length > 0 &&
+        changes.every((c) => /^預約(?:日期|時間)：/.test(c)) &&
+        isAirportFlightBookingClient(bk) &&
+        !hasUnackedServerEdit &&
+        Number.isFinite(flightUpdMs) &&
+        (Date.now() - flightUpdMs) <= 15 * 60 * 1000
+      );
+      if (isOnlyAutoFlightTimeSync) {
+        nextSnapshots[key] = newSnap;
+        // 僅屬機管局自動靜默同步降落時間，唔觸發修改單提示（只喺埋閘先發通知）
+      } else {
       const nowIso = new Date().toISOString();
       const useServerMeta = Boolean(
         serverEditAtIso && String(modRecord?.ackedServerEditIso || '').trim() !== serverEditAtIso
@@ -622,6 +635,7 @@ function processBookingsCustomerModifications(rawBookings) {
       };
       modMap[key] = modRecord;
       newlyModifiedCount += 1;
+      }
     } else if (hasUnackedServerEdit) {
       const fallbackLine = (serverEditBy && serverEditBy !== '自助修改')
         ? `由 ${serverEditBy} 修改，請核對最新預約內容`
@@ -1017,11 +1031,12 @@ function isAirportFlightBookingClient(bk) {
   const pickupText = String(bk.pickup || '').trim();
   const flightNoText = String(bk.flightNo || bk.flight_no || '').trim();
   if (!pickupText || !flightNoText) return false;
-  return /機場|机场|airport|hkia/i.test(pickupText);
+  return /機場|机场|客運大樓|airport|hkia|\bT1\b/i.test(pickupText);
 }
 
 function isFlightAtGateClient(bk) {
   if (!bk || typeof bk !== 'object') return false;
+  if (bk.flightLive && bk.flightLive.state === 'at_gate') return true;
   const statusStr = String(bk.flightLastStatus || bk.flight_last_status || '').trim();
   const gateTime = String(bk.flightAtGateTime || bk.flight_at_gate_time || '').trim();
   const gateAt = String(bk.flightAtGateAt || bk.flight_at_gate_at || '').trim();
@@ -1040,8 +1055,11 @@ function isBookingDueUnshippedForAdmin(bk, nowMs = Date.now()) {
   if (startMs === null) return false;
   if (isAirportFlightBookingClient(bk)) {
     if (!isFlightAtGateClient(bk)) return false;
-    const elapsedMs = nowMs - startMs;
-    return elapsedMs <= 60 * 60 * 1000;
+    const baggageAtMs = bk.flightBaggageAt ? Date.parse(String(bk.flightBaggageAt)) : NaN;
+    if (Number.isFinite(baggageAtMs)) return nowMs <= baggageAtMs + 60 * 60 * 1000;
+    const atGateAtMs = bk.flightAtGateAt ? Date.parse(String(bk.flightAtGateAt)) : NaN;
+    if (Number.isFinite(atGateAtMs)) return nowMs <= atGateAtMs + 90 * 60 * 1000;
+    return (nowMs - startMs) <= 120 * 60 * 1000;
   }
   const diffMs = startMs - nowMs;
   return diffMs > 0 && diffMs <= 30 * 60 * 1000;
@@ -1058,8 +1076,11 @@ function isBookingDueUncontactedForDriver(bk, nowMs = Date.now()) {
   if (startMs === null) return false;
   if (isAirportFlightBookingClient(bk)) {
     if (!isFlightAtGateClient(bk)) return false;
-    const elapsedMs = nowMs - startMs;
-    return elapsedMs <= 60 * 60 * 1000;
+    const baggageAtMs = bk.flightBaggageAt ? Date.parse(String(bk.flightBaggageAt)) : NaN;
+    if (Number.isFinite(baggageAtMs)) return nowMs <= baggageAtMs + 60 * 60 * 1000;
+    const atGateAtMs = bk.flightAtGateAt ? Date.parse(String(bk.flightAtGateAt)) : NaN;
+    if (Number.isFinite(atGateAtMs)) return nowMs <= atGateAtMs + 90 * 60 * 1000;
+    return (nowMs - startMs) <= 120 * 60 * 1000;
   }
   const diffMs = startMs - nowMs;
   return diffMs > 0 && diffMs <= 30 * 60 * 1000;
@@ -6789,19 +6810,76 @@ function extractFlightAtGateDisplay(record) {
   return '';
 }
 
+function buildLiveFlightStatusRowHtml(record, atGateTime) {
+  const live = record && typeof record.flightLive === 'object' ? record.flightLive : null;
+  if (live && live.label) {
+    const st = String(live.state || '').toLowerCase();
+    let valColor = '#0369a1';
+    let badgeBg = 'rgba(2,132,199,0.12)';
+    let iconCls = 'fa-tower-broadcast';
+    if (st === 'at_gate') {
+      valColor = '#15803d';
+      badgeBg = 'rgba(22,163,74,0.14)';
+      iconCls = 'fa-door-open';
+    } else if (st === 'landed' || st === 'approaching') {
+      valColor = '#0369a1';
+      badgeBg = 'rgba(2,132,199,0.14)';
+      iconCls = 'fa-plane-arrival';
+    } else if (st === 'delayed' || st === 'cancelled' || st === 'diverted') {
+      valColor = '#dc2626';
+      badgeBg = 'rgba(220,38,38,0.12)';
+      iconCls = 'fa-triangle-exclamation';
+    } else if (st === 'est') {
+      valColor = '#b45309';
+      badgeBg = 'rgba(217,119,6,0.14)';
+      iconCls = 'fa-clock';
+    } else if (st === 'not_found') {
+      valColor = '#b45309';
+      badgeBg = 'rgba(217,119,6,0.12)';
+      iconCls = 'fa-circle-exclamation';
+    } else if (st === 'pending_window' || st === 'unavailable') {
+      valColor = '#64748b';
+      badgeBg = 'rgba(100,116,139,0.12)';
+      iconCls = 'fa-clock';
+    }
+
+    const metaParts = [];
+    const syncTimeOnly = String(live.syncedAtDisplay || '').split(' ').pop() || '';
+    if (syncTimeOnly && st !== 'pending_window') {
+      metaParts.push(`機管局 ${syncTimeOnly} 同步`);
+    }
+    const metaSubHtml = metaParts.length > 0
+      ? `<div style="font-size:11px; color:#64748b; text-align:right; line-height:1.35; width:100%;">${escapeDriverHtml(metaParts.join(' · '))}</div>`
+      : '';
+
+    return `
+        <div style="display:flex; flex-direction:column; gap:3px; padding-top:6px; border-top:1px solid rgba(2,132,199,0.22);">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+            <span class="booking-time-label" style="color:${valColor};"><i class="fa-solid ${iconCls}"></i> 實時航班</span>
+            <span class="booking-time-val" style="color:${valColor}; background:${badgeBg}; padding:2px 8px; border-radius:999px; font-size:12.5px;">${escapeDriverHtml(live.label)}</span>
+          </div>
+          ${metaSubHtml}
+        </div>
+      `;
+  }
+
+  if (atGateTime) {
+    return `
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; padding-top:6px; border-top:1px solid rgba(2,132,199,0.22);">
+          <span class="booking-time-label" style="color:var(--green);"><i class="fa-solid fa-door-open"></i> 埋閘時間</span>
+          <span class="booking-time-val" style="color:var(--green);">${escapeDriverHtml(atGateTime)}</span>
+        </div>
+      `;
+  }
+  return '';
+}
+
 function buildBookingTimeBoxHtml(record, timeVal) {
   const cleanTime = String(timeVal || '').trim() || '-';
   const flightNo = extractBookingFlightNo(record);
   const atGateTime = flightNo ? extractFlightAtGateDisplay(record) : '';
   if (flightNo) {
-    const gateRowHtml = atGateTime
-      ? `
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; padding-top:6px; border-top:1px solid rgba(2,132,199,0.22);">
-          <span class="booking-time-label" style="color:var(--green);"><i class="fa-solid fa-door-open"></i> 埋閘時間</span>
-          <span class="booking-time-val" style="color:var(--green);">${escapeDriverHtml(atGateTime)}</span>
-        </div>
-      `
-      : '';
+    const liveStatusRowHtml = buildLiveFlightStatusRowHtml(record, atGateTime);
     return `
       <div class="booking-time-box" style="flex-direction:column; align-items:stretch; gap:6px;">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
@@ -6812,7 +6890,7 @@ function buildBookingTimeBoxHtml(record, timeVal) {
           <span class="booking-time-label"><i class="fa-solid fa-plane"></i> 航班編號</span>
           <span class="booking-time-val">${escapeDriverHtml(flightNo)}</span>
         </div>
-        ${gateRowHtml}
+        ${liveStatusRowHtml}
       </div>
     `;
   }
