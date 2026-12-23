@@ -118,9 +118,27 @@ let activeSpeechUtterances = [];
 let pendingBlockedVoiceAlert = null;
 let isSyncingPush = false;
 let initialTabApplied = false;
+let serverAllowTestToProd = false;
 
 function isCurrentUserAdmin() {
   return Boolean(currentUser && String(currentUser.role || '').toLowerCase() === 'admin');
+}
+
+function isTestAccountClient(user) {
+  if (!user || typeof user !== 'object') return false;
+  const code = String(user.loginCode || user.login_code || '').trim().toLowerCase();
+  if (!code) return false;
+  return /^([1-9])\1{3}$/.test(code);
+}
+
+function isTestOrderClient(record) {
+  if (!record || typeof record !== 'object') return false;
+  if (record.isTestOrder === true || record.isTestOrder === 'true' || record.is_test_order === true) return true;
+  const testRe = /(?:^|[^a-zA-Z])test(?=$|[^a-zA-Z])|【測試】|\[測試\]|測試/i;
+  if (record.summary && testRe.test(String(record.summary))) return true;
+  if (record.remarks && testRe.test(String(record.remarks))) return true;
+  if (record.pickup && /【測試】|\[測試\]/.test(String(record.pickup))) return true;
+  return false;
 }
 
 function getCurrentActorPhone() {
@@ -2641,7 +2659,9 @@ function syncAvailableDriversFromData(data) {
     const combinedBackend = backendLists.flat();
     const cleanedBackendDrivers = dedupeDrivers(combinedBackend);
     availableDrivers = cleanedBackendDrivers;
-    saveLocalDriversToStorage(cleanedBackendDrivers);
+    if (!isTestAccountClient(currentUser)) {
+      saveLocalDriversToStorage(cleanedBackendDrivers);
+    }
     renderCurrentUserGreeting();
   } else {
     availableDrivers = dedupeDrivers(readLocalDriversFromStorage());
@@ -3418,6 +3438,24 @@ function matchesDriverQuery(driver, rawQuery) {
   return hay.includes(qLower);
 }
 
+function isActiveDispatchTargetTestOrder() {
+  const bId = String(activeDispatchBookingId || '').trim().toLowerCase();
+  const eId = String(activeDispatchEventId || '').trim().toLowerCase();
+  if (activeDispatchTargetKind === 'booking') {
+    const bk = (Array.isArray(bookings) ? bookings : []).find(item => {
+      const iCode = String(item?.bookingId || '').trim().toLowerCase();
+      const iId = String(item?.id || '').trim().toLowerCase();
+      return (eId && iId === eId) || (bId && (iCode === bId || iId === bId));
+    });
+    return bk ? isTestOrderClient(bk) : isTestAccountClient(currentUser);
+  }
+  const ord = (Array.isArray(orders) ? orders : []).find(item => {
+    const iCode = String(item?.bookingId || item?.booking_id || item?.id || '').trim().toLowerCase();
+    return bId && iCode === bId;
+  });
+  return ord ? isTestOrderClient(ord) : isTestAccountClient(currentUser);
+}
+
 function renderDispatchDriverOptions() {
   updateClearSearchBtn();
   const listEl = document.getElementById('dispatch-driver-list');
@@ -3425,7 +3463,11 @@ function renderDispatchDriverOptions() {
   if (!listEl) return;
 
   const query = searchInput ? searchInput.value : '';
-  const filtered = availableDrivers.filter(d => matchesDriverQuery(d, query));
+  const targetIsTest = isActiveDispatchTargetTestOrder();
+  const filtered = availableDrivers.filter(d => {
+    if (targetIsTest && serverAllowTestToProd) return matchesDriverQuery(d, query);
+    return isTestAccountClient(d) === targetIsTest && matchesDriverQuery(d, query);
+  });
 
   if (filtered.length === 0) {
     const emptyText = query
@@ -4174,36 +4216,46 @@ function ensureLargeFontLayoutStyles() {
 
     @keyframes dueAlertPulseDark {
       0%, 100% {
-        border-color: #FF2424;
-        background-color: rgba(220, 38, 38, 0.24);
-        box-shadow: 0 0 0 3px rgba(255, 36, 36, 0.95), 0 0 22px 5px rgba(255, 0, 0, 0.72), inset 0 0 22px rgba(255, 36, 36, 0.36);
+        border-color: rgba(248, 113, 113, 0.82);
+        background-color: rgba(239, 68, 68, 0.13);
+        box-shadow: 0 0 0 2px rgba(248, 113, 113, 0.32), 0 0 14px 1px rgba(239, 68, 68, 0.22), inset 0 0 12px rgba(248, 113, 113, 0.10);
       }
       50% {
-        border-color: #7F1D1D;
-        background-color: rgba(220, 38, 38, 0.05);
-        box-shadow: 0 0 0 0 rgba(255, 36, 36, 0.15), 0 0 6px 0 rgba(255, 0, 0, 0.15), inset 0 0 0 rgba(255, 36, 36, 0);
+        border-color: rgba(248, 113, 113, 0.35);
+        background-color: rgba(239, 68, 68, 0.04);
+        box-shadow: 0 0 0 0 rgba(248, 113, 113, 0.08), 0 0 4px 0 rgba(239, 68, 68, 0.06), inset 0 0 0 rgba(248, 113, 113, 0);
       }
     }
     @keyframes dueAlertPulseLight {
       0%, 100% {
-        border-color: #FF1E1E;
-        background-color: #FEE2E2;
-        box-shadow: 0 0 0 3px rgba(255, 30, 30, 0.9), 0 0 20px 4px rgba(220, 38, 38, 0.55), inset 0 0 18px rgba(239, 68, 68, 0.28);
+        border-color: #F87171;
+        background-color: #FEF2F2;
+        box-shadow: 0 0 0 2px rgba(248, 113, 113, 0.32), 0 0 12px 1px rgba(239, 68, 68, 0.16), inset 0 0 10px rgba(248, 113, 113, 0.10);
       }
       50% {
-        border-color: #991B1B;
+        border-color: #FCA5A5;
         background-color: #FFFFFF;
-        box-shadow: 0 0 0 0 rgba(255, 30, 30, 0.1), 0 0 4px 0 rgba(220, 38, 38, 0.12), inset 0 0 0 rgba(239, 68, 68, 0);
+        box-shadow: 0 0 0 0 rgba(248, 113, 113, 0.08), 0 0 4px 0 rgba(239, 68, 68, 0.06), inset 0 0 0 rgba(248, 113, 113, 0);
       }
     }
-    @keyframes dueBannerFlashRed {
+    @keyframes dueBannerFlashRedDark {
       0%, 100% {
-        background-color: #FF1E1E;
-        box-shadow: 0 0 12px rgba(255, 30, 30, 0.75);
+        background-color: rgba(220, 38, 38, 0.56);
+        box-shadow: 0 0 8px rgba(248, 113, 113, 0.28);
       }
       50% {
-        background-color: #B91C1C;
-        box-shadow: 0 0 2px rgba(185, 28, 28, 0.25);
+        background-color: rgba(185, 28, 28, 0.34);
+        box-shadow: 0 0 2px rgba(248, 113, 113, 0.10);
+      }
+    }
+    @keyframes dueBannerFlashRedLight {
+      0%, 100% {
+        background-color: #FEE2E2;
+        box-shadow: 0 0 8px rgba(248, 113, 113, 0.25);
+      }
+      50% {
+        background-color: #FEF2F2;
+        box-shadow: 0 0 2px rgba(248, 113, 113, 0.08);
       }
     }
     @keyframes dueBannerFlashAirport {
@@ -4220,35 +4272,42 @@ function ensureLargeFontLayoutStyles() {
     html body .order-card.has-due-alert {
       position: relative;
       z-index: 2;
-      border-width: 4px !important;
+      border-width: 2.5px !important;
       border-style: solid !important;
-      border-left-width: 8px !important;
-      border-color: #FF2424;
-      animation: dueAlertPulseDark 0.9s ease-in-out infinite !important;
+      border-left-width: 6px !important;
+      border-color: rgba(248, 113, 113, 0.82);
+      animation: dueAlertPulseDark 1.8s ease-in-out infinite !important;
     }
     html.light-theme body #orders-list .order-card.has-due-alert,
     html.light-theme body .order-card.has-due-alert,
     html[data-theme="light"] body #orders-list .order-card.has-due-alert,
     html[data-theme="light"] body .order-card.has-due-alert {
-      border-color: #FF1E1E;
-      animation: dueAlertPulseLight 0.9s ease-in-out infinite !important;
+      border-color: #F87171;
+      animation: dueAlertPulseLight 1.8s ease-in-out infinite !important;
     }
     html body .due-alert-banner {
-      background-color: #DC2626;
-      border: 2px solid #FECACA;
+      background-color: rgba(220, 38, 38, 0.56);
+      border: 1.5px solid rgba(252, 165, 165, 0.65);
       border-radius: 10px;
       padding: 10px 14px;
       margin-bottom: 10px;
-      color: #FFFFFF;
-      font-size: 1rem;
-      font-weight: 900;
+      color: #FEF2F2;
+      font-size: 0.96rem;
+      font-weight: 800;
       letter-spacing: 0.02em;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
       flex-wrap: wrap;
-      animation: dueBannerFlashRed 0.9s ease-in-out infinite;
+      animation: dueBannerFlashRedDark 1.8s ease-in-out infinite;
+    }
+    html.light-theme body .due-alert-banner:not(.is-airport),
+    html[data-theme="light"] body .due-alert-banner:not(.is-airport) {
+      background-color: #FEE2E2;
+      border: 1.5px solid #FCA5A5;
+      color: #B91C1C;
+      animation: dueBannerFlashRedLight 1.8s ease-in-out infinite;
     }
     html body .due-alert-banner.is-airport {
       background-color: #F59E0B;
@@ -5475,6 +5534,7 @@ async function loginByCode(code, pin4) {
     }
 
     currentUser = data.user;
+    if (typeof data.allowTestToProd === 'boolean') serverAllowTestToProd = data.allowTestToProd;
     syncAvailableDriversFromData(data);
     try {
       localStorage.setItem('taxi_pwa_user', JSON.stringify(currentUser));
@@ -5673,6 +5733,7 @@ async function refreshOrders() {
     const res = await fetch(url, { cache: 'no-store' });
     const data = await res.json();
     if (res.ok && data.success) {
+      if (typeof data.allowTestToProd === 'boolean') serverAllowTestToProd = data.allowTestToProd;
       syncAvailableDriversFromData(data);
       const wasFirstOrders = isFirstOrderLoad;
       const wasFirstBookings = isFirstBookingLoad;
@@ -6834,6 +6895,9 @@ function buildBookingCardHtml(bk) {
   const modTitleLabel = isStaffMod ? `訂單已修改 · 由 ${modByName} 修改` : '客人已修改預約內容';
 
   const isReleasedPin = Boolean(bk.releasedPinUnread);
+  const testOrderBadgeHtml = isTestOrderClient(bk)
+    ? `<span class="booking-modified-badge" style="background:rgba(168,85,247,0.18); color:#A855F7; border-color:rgba(168,85,247,0.55); font-weight:900;">🧪 測試</span>`
+    : '';
   const modifiedBadgeHtml = hasModifiedUnread
     ? `<span class="booking-modified-badge"><i class="fa-solid fa-pen-to-square"></i> ${escapeDriverHtml(modBadgeLabel)}</span>`
     : (hasNewBookingUnread
@@ -7032,6 +7096,7 @@ function buildBookingCardHtml(bk) {
             ${headerActionsHtml.join('')}
           </div>
           <div class="order-header-right">
+            ${testOrderBadgeHtml}
             ${modifiedBadgeHtml}
             ${statusHtml}
           </div>
@@ -7491,6 +7556,9 @@ function buildOrderCardHtml(order, isAdmin) {
   const orderModBadgeLabel = isOrderStaffMod ? `由 ${orderModByName} 修改` : '客人已修改';
   const orderModTitleLabel = isOrderStaffMod ? `訂單已修改 · 由 ${orderModByName} 修改` : '客人已修改訂單內容';
 
+  const orderTestBadgeHtml = isTestOrderClient(order)
+    ? `<span class="booking-modified-badge" style="background:rgba(168,85,247,0.18); color:#A855F7; border-color:rgba(168,85,247,0.55); font-weight:900;">🧪 測試</span>`
+    : '';
   const orderModifiedBadgeHtml = hasOrderModifiedUnread
     ? `<span class="booking-modified-badge"><i class="fa-solid fa-pen-to-square"></i> ${escapeDriverHtml(orderModBadgeLabel)}</span>`
     : '';
@@ -7520,6 +7588,7 @@ function buildOrderCardHtml(order, isAdmin) {
             ${headerActionsHtml.join('')}
           </div>
           <div class="order-header-right">
+            ${orderTestBadgeHtml}
             ${orderModifiedBadgeHtml}
             ${statusHtml}
           </div>
