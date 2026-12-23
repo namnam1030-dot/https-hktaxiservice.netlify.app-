@@ -194,11 +194,29 @@ function isAirportFlightBooking(ev, priv = {}) {
   const pickupText = String(priv.pickup || '').trim();
   const flightNoText = String(priv.flightNo || '').trim();
   if (!pickupText || !flightNoText) return false;
-  return /機場|机场|airport|hkia/i.test(pickupText);
+  return /機場|机场|客運大樓|airport|hkia|\bT1\b/i.test(pickupText);
 }
 
 function normalizeFlightNo(raw) {
   return String(raw || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+}
+
+function isValidBaggageBeltVal(val) {
+  const s = String(val || '').trim();
+  if (!s) return false;
+  return !/^(?:-|—|–|n\/a|na|none|nil|null|無|沒有|冇)$/i.test(s);
+}
+
+function resolveAirportReminderCutoffMs(startMs, priv = {}) {
+  const baggageAtMs = priv.flightBaggageAt ? Date.parse(String(priv.flightBaggageAt)) : NaN;
+  if (Number.isFinite(baggageAtMs)) {
+    return baggageAtMs + 60 * 60 * 1000;
+  }
+  const atGateAtMs = priv.flightAtGateAt ? Date.parse(String(priv.flightAtGateAt)) : NaN;
+  if (Number.isFinite(atGateAtMs)) {
+    return atGateAtMs + 90 * 60 * 1000;
+  }
+  return startMs + 120 * 60 * 1000;
 }
 
 function getHkDatePartsFromMs(ms) {
@@ -236,7 +254,10 @@ async function fetchHkiaArrivalFlightsByDate(dateStr) {
       signal: controller.signal
     });
     clearTimeout(timer);
-    if (!res.ok) return [];
+    if (!res.ok) {
+      console.warn('[REMINDER-30M HKIA HTTP ERR]', { date: cleanDate, status: res.status });
+      return [];
+    }
     const data = await res.json();
     if (!Array.isArray(data)) return [];
     const dayObj = data.find((d) => d && d.date === cleanDate) || data[0];
@@ -1003,7 +1024,7 @@ export default async function handler() {
         String(priv.assignedDriverId || priv.assignedDriverLoginCode || priv.assignedDriverName || '').trim()
       );
       if (!hasAssigned) return false;
-      if (priv.claimedByAdmin !== 'false' && priv.assignedDriverId && adminIdSet.has(String(priv.assignedDriverId))) {
+      if (priv.claimedByAdmin !== 'false' && priv.assignedDriverId && allAdminIdSet.has(String(priv.assignedDriverId))) {
         return false;
       }
       return true;
@@ -1099,11 +1120,11 @@ export default async function handler() {
       }
       const startMs = parseBookingStartMs(ev, priv);
       if (startMs === null) return false;
-      if (/^At gate\b/i.test(String(priv.flightLastStatus || '').trim())) {
+      if (/^At gate\b/i.test(String(priv.flightLastStatus || '').trim()) && priv.flightAtGateExternalSent === 'true' && Boolean(priv.flightBaggageAt)) {
         return false;
       }
       const diffToStart = startMs - nowMs;
-      return diffToStart <= 3 * 60 * 60 * 1000 && diffToStart >= -60 * 60 * 1000;
+      return diffToStart <= 3 * 60 * 60 * 1000 && diffToStart >= -120 * 60 * 1000;
     });
 
     if (monitorFlightEvents.length > 0) {
@@ -1112,7 +1133,11 @@ export default async function handler() {
         const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
         const startMs = parseBookingStartMs(ev, priv);
         if (startMs !== null) {
-          datesNeeded.add(getHkDatePartsFromMs(startMs).date);
+          const hkP = getHkDatePartsFromMs(startMs);
+          datesNeeded.add(hkP.date);
+          if (/^0[0-5]:/.test(hkP.time)) {
+            datesNeeded.add(getHkDatePartsFromMs(startMs - 24 * 60 * 60 * 1000).date);
+          }
         }
       });
 
@@ -1133,22 +1158,49 @@ export default async function handler() {
         const curHk = getHkDatePartsFromMs(currentStartMs);
         const dayFlights = hkiaByDate.get(curHk.date) || [];
 
-        const matchedFlight = dayFlights.find((item) => {
-          const flightsArr = Array.isArray(item?.flight) ? item.flight : [];
-          return flightsArr.some((f) => normalizeFlightNo(f?.no) === targetFlightNo);
-        });
-        if (!matchedFlight) continue;
+        const findFlightInList = (arr) =>
+          (Array.isArray(arr) ? arr : []).find((item) => {
+            const flightsArr = Array.isArray(item?.flight) ? item.flight : [];
+            return flightsArr.some((f) => normalizeFlightNo(f?.no) === targetFlightNo);
+          });
+        let matchedFlight = findFlightInList(dayFlights);
+        if (!matchedFlight && /^0[0-5]:/.test(curHk.time)) {
+          const prevDateStr = getHkDatePartsFromMs(currentStartMs - 24 * 60 * 60 * 1000).date;
+          matchedFlight = findFlightInList(hkiaByDate.get(prevDateStr) || []);
+        }
+        if (!matchedFlight) {
+          console.log('[REMINDER-30M FLIGHT CHECK]', {
+            bookingId: priv.bookingId || ev.id,
+            flightNo: targetFlightNo,
+            date: curHk.date,
+            dayFlightsCount: dayFlights.length,
+            matched: false
+          });
+          continue;
+        }
 
         const parsed = parseHkiaStatusTime(matchedFlight.status, curHk.date, matchedFlight.time || curHk.time);
+        const baggageBeltStr = isValidBaggageBeltVal(matchedFlight.baggage) ? String(matchedFlight.baggage).trim() : '';
+        console.log('[REMINDER-30M FLIGHT CHECK]', {
+          bookingId: priv.bookingId || ev.id,
+          flightNo: targetFlightNo,
+          date: curHk.date,
+          matched: true,
+          hkiaStatus: matchedFlight.status || '',
+          isAtGate: parsed.isAtGate,
+          baggage: baggageBeltStr,
+          targetTime: parsed.targetTime || ''
+        });
         let didPatchForTimeChange = false;
         if (parsed.isAtGate) {
           hkiaAtGateEventIds.add(String(ev.id));
         }
 
-        if (parsed.targetMs !== null && Math.abs(parsed.targetMs - currentStartMs) >= FLIGHT_DIFF_THRESHOLD_MS) {
-          const lockKey = `rem30_lock:${IS_TEST_SITE ? 'test:' : ''}flight_upd:${ev.id}:${parsed.targetDate}_${parsed.targetTime}`;
-          const acquired = await tryAcquireDistributedPushLock(lockKey, nowMs);
-          if (!acquired) continue;
+        const shouldTryTimeUpdate = parsed.targetMs !== null && Math.abs(parsed.targetMs - currentStartMs) >= FLIGHT_DIFF_THRESHOLD_MS;
+        const acquiredTimeUpd = shouldTryTimeUpdate
+          ? await tryAcquireDistributedPushLock(`rem30_lock:${IS_TEST_SITE ? 'test:' : ''}flight_upd:${ev.id}:${parsed.targetDate}_${parsed.targetTime}`, nowMs)
+          : false;
+        if (shouldTryTimeUpdate && acquiredTimeUpd) {
 
           const newStartIso = new Date(parsed.targetMs).toISOString();
           const oldEndMs = ev.end?.dateTime ? Date.parse(ev.end.dateTime) : NaN;
@@ -1175,7 +1227,11 @@ export default async function handler() {
             flightUpdatedAt: nowIsoFlight,
             ...(parsed.isAtGate ? {
               flightAtGateTime: priv.flightAtGateTime || (parsed.targetTime || getHkDatePartsFromMs(nowMs).time),
-              flightAtGateAt: priv.flightAtGateAt || nowIsoFlight
+              flightAtGateAt: priv.flightAtGateAt || nowIsoFlight,
+              ...(baggageBeltStr ? {
+                flightBaggageBelt: priv.flightBaggageBelt || baggageBeltStr,
+                flightBaggageAt: priv.flightBaggageAt || ((!priv.flightAtGateAt && parsed.targetMs) ? new Date(parsed.targetMs).toISOString() : nowIsoFlight)
+              } : {})
             } : {}),
             ...(isDelayed && parsed.targetMs > nowMs ? {
               reminder30Sent: null,
@@ -1219,16 +1275,8 @@ export default async function handler() {
             }).catch(() => {});
 
             flightAutoUpdatedCount += 1;
-            flightUpdateNotices.push({
-              ev,
-              priv: nextPriv,
-              flightNo: targetFlightNo,
-              changeWord,
-              oldTimeDisplay,
-              newTimeDisplay,
-              newDateDisplay: parsed.targetDate
-            });
-            console.log('[REMINDER-30M FLIGHT AUTO-UPDATED]', {
+            // 只靜默同步最新降落時間，唔發延誤／提早推播（只喺航班埋閘先發通知）
+            console.log('[REMINDER-30M FLIGHT AUTO-UPDATED SILENT]', {
               bookingId: priv.bookingId || ev.id,
               flightNo: targetFlightNo,
               from: `${curHk.date} ${oldTimeDisplay}`,
@@ -1240,15 +1288,27 @@ export default async function handler() {
           }
         }
 
-        if (parsed.isAtGate && !didPatchForTimeChange && !/^At gate\b/i.test(String(priv.flightLastStatus || '').trim())) {
+        const needAtGatePatch = parsed.isAtGate && !didPatchForTimeChange && !/^At gate\b/i.test(String(priv.flightLastStatus || '').trim());
+        const needBaggagePatch = parsed.isAtGate && Boolean(baggageBeltStr) && !priv.flightBaggageAt;
+        if (needAtGatePatch || (needBaggagePatch && !didPatchForTimeChange)) {
           try {
             const gateNowIso = new Date(nowMs).toISOString();
+            const latestPrivBeforeGate = (ev.extendedProperties && ev.extendedProperties.private) || priv;
+            const resolvedBaggageAtIso = latestPrivBeforeGate.flightBaggageAt || (
+              (!latestPrivBeforeGate.flightAtGateAt && parsed.targetMs)
+                ? new Date(parsed.targetMs).toISOString()
+                : gateNowIso
+            );
             const nextPrivGate = {
-              ...priv,
+              ...latestPrivBeforeGate,
               flightLastStatus: parsed.status,
               flightUpdatedAt: gateNowIso,
-              flightAtGateTime: priv.flightAtGateTime || (parsed.targetTime || getHkDatePartsFromMs(nowMs).time),
-              flightAtGateAt: priv.flightAtGateAt || gateNowIso
+              flightAtGateTime: latestPrivBeforeGate.flightAtGateTime || (parsed.targetTime || getHkDatePartsFromMs(nowMs).time),
+              flightAtGateAt: latestPrivBeforeGate.flightAtGateAt || gateNowIso,
+              ...(baggageBeltStr ? {
+                flightBaggageBelt: latestPrivBeforeGate.flightBaggageBelt || baggageBeltStr,
+                flightBaggageAt: resolvedBaggageAtIso
+              } : {})
             };
             await calendar.events.patch({
               calendarId: process.env.GOOGLE_CALENDAR_ID,
@@ -1258,7 +1318,7 @@ export default async function handler() {
             });
             ev.extendedProperties = { ...(ev.extendedProperties || {}), private: nextPrivGate };
           } catch (gateErr) {
-            console.warn('[REMINDER-30M FLIGHT AT-GATE PATCH ERR]', targetFlightNo, gateErr?.message || gateErr);
+            console.warn('[REMINDER-30M FLIGHT AT-GATE/BAGGAGE PATCH ERR]', targetFlightNo, gateErr?.message || gateErr);
           }
         }
 
@@ -1310,12 +1370,12 @@ export default async function handler() {
       if (startMs === null) return false;
       const isAirportFlight = isAirportFlightBooking(ev, priv);
       if (isAirportFlight) {
-        // 機場起點且有航班編號：只喺機管局顯示已埋閘（At gate）後先開始每 5 分鐘提示（最多持續至降落後 60 分鐘）
+        // 機場起點且有航班編號：只喺機管局顯示已埋閘（At gate）後先開始每 5 分鐘提示，直至行李輸送帶起計 1 小時
         const isHkiaAtGate =
           hkiaAtGateEventIds.has(String(ev.id)) ||
           /^At gate\b/i.test(String(priv.flightLastStatus || '').trim());
-        const elapsedMs = nowMs - startMs;
-        if (!isHkiaAtGate || elapsedMs > 60 * 60 * 1000) return false;
+        const airportCutoffMs = resolveAirportReminderCutoffMs(startMs, priv);
+        if (!isHkiaAtGate || nowMs > airportCutoffMs) return false;
       } else {
         const diffMs = startMs - nowMs;
         if (!(diffMs > 0 && diffMs <= 30 * 60 * 1000)) return false;
@@ -1352,8 +1412,8 @@ export default async function handler() {
         const isHkiaAtGate =
           hkiaAtGateEventIds.has(String(ev.id)) ||
           /^At gate\b/i.test(String(priv.flightLastStatus || '').trim());
-        const elapsedMs = nowMs - startMs;
-        if (!isHkiaAtGate || elapsedMs > 60 * 60 * 1000) return false;
+        const airportCutoffMs = resolveAirportReminderCutoffMs(startMs, priv);
+        if (!isHkiaAtGate || nowMs > airportCutoffMs) return false;
       } else {
         const diffMs = startMs - nowMs;
         if (!(diffMs > 0 && diffMs <= 30 * 60 * 1000)) return false;
@@ -1807,7 +1867,10 @@ export default async function handler() {
     }
 
     console.log('[REMINDER-30M] 完成', {
+      isTestSite: IS_TEST_SITE,
+      allowTestToProd: ALLOW_TEST_TO_PROD,
       checkedEvents: items.length,
+      monitoredFlights: monitorFlightEvents.length,
       manualDeletedSynced,
       flightAutoUpdatedCount,
       remindedAdminBookings: dueAdminBookings.length,
