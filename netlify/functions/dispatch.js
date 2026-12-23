@@ -2009,18 +2009,19 @@ exports.handler = async function (event) {
     } catch {}
   }
 
-  async function syncManuallyDeletedCalendarBookings(allCalendarBookings, daysAhead = 4) {
+  async function syncManuallyDeletedCalendarBookings(allCalendarBookings, daysAhead = 4, options = {}) {
     if (!googleApi || !process.env.GOOGLE_SERVICE_ACCOUNT || !process.env.GOOGLE_CALENDAR_ID) {
       return [];
     }
     const list = Array.isArray(allCalendarBookings) ? allCalendarBookings : [];
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
+    const allowTestArchiveOnProd = Boolean(ALLOW_TEST_TO_PROD || options.profileIsTest);
 
     let activeSyncRows = [];
     try {
       const fetched = await sbRequest(
-        'booking_calendar_sync?status=eq.active&order=created_at.desc&limit=150'
+        'booking_calendar_sync?status=eq.active&order=created_at.desc&limit=200'
       );
       activeSyncRows = Array.isArray(fetched) ? fetched : [];
     } catch (err) {
@@ -2028,57 +2029,68 @@ exports.handler = async function (event) {
       return [];
     }
 
-    // 清理 14 日前嘅舊備份紀錄
-    const fourteenDaysAgoIso = new Date(nowMs - 14 * 24 * 60 * 60 * 1000).toISOString();
-    sbRequest(`booking_calendar_sync?created_at=lt.${encodeURIComponent(fourteenDaysAgoIso)}`, {
-      method: 'DELETE'
-    }).catch(() => {});
+    // 只清理非 active 且 14 日前嘅舊紀錄，或出發時間已過 14 日嘅過期紀錄（避免誤刪提早 14+ 日預約嘅未來單！）
+    if (!IS_TEST_SITE) {
+      const fourteenDaysAgoIso = new Date(nowMs - 14 * 24 * 60 * 60 * 1000).toISOString();
+      sbRequest(
+        `booking_calendar_sync?status=neq.active&updated_at=lt.${encodeURIComponent(fourteenDaysAgoIso)}`,
+        { method: 'DELETE' }
+      ).catch(() => {});
+      sbRequest(
+        `booking_calendar_sync?start_iso=lt.${encodeURIComponent(fourteenDaysAgoIso)}`,
+        { method: 'DELETE' }
+      ).catch(() => {});
+    }
 
-    // 將日曆入面現有未入備份表嘅預約單 await 寫入去（避免 Serverless 結束時被中斷）
+    // 將日曆入面現有未入備份表嘅預約單 await 寫入去（避免 Serverless 結束時被中斷，並支援缺失欄位自動降級）
     const activeSyncIdSet = new Set(activeSyncRows.map((r) => String(r.calendar_event_id || '').trim()).filter(Boolean));
-    const toBackfill = list
-      .filter((bk) => {
-        if (!bk || !bk.id || !bk.bookingId || isBookingCompletedOrContacted(bk) || isBookingCancelled(bk) || activeSyncIdSet.has(String(bk.id))) return false;
-        const bkIsTest = Boolean(bk.isTestOrder || isTestOrderEntity(bk));
-        const bkRoute = String(bk.testRoute || '').trim().toLowerCase();
-        if (IS_TEST_SITE) return bkIsTest && bkRoute !== 'prod';
-        return !bkIsTest || (ALLOW_TEST_TO_PROD && bkRoute !== 'test');
-      })
-      .map((bk) => ({
-        calendar_event_id: String(bk.id).trim(),
-        booking_id: String(bk.bookingId).trim().replace(/^#/, ''),
-        status: 'active',
-        date: String(bk.date || '').trim(),
-        time: String(bk.time || '').trim(),
-        start_iso: bk.startIso || null,
-        pickup: String(bk.pickup || bk.summary || '').trim(),
-        dropoff: String(bk.dropoff || (bk.isManualCalendarBooking ? '日曆手動單' : '')).trim(),
-        stopovers: Array.isArray(bk.stopovers) ? bk.stopovers : [],
-        car_type: String(bk.carType || '的士').trim(),
-        fare_mode: String(bk.fareMode || '正價').trim(),
-        estimated_fare: Number(bk.estimatedFare) || 0,
-        tunnel_note: String(bk.tunnelNote || '無').trim(),
-        passengers: String(bk.passengers || '1 人').trim(),
-        luggages: String(bk.luggages || '0 件').trim(),
-        remarks: String(bk.remarks || '').trim(),
-        customer_name: String(bk.customerName || (bk.isManualCalendarBooking ? '' : '客人')).trim(),
-        customer_phone: String(bk.customerPhone || bk.phone || '').trim(),
-        customer_message: String(bk.isManualCalendarBooking ? (bk.manualDescription || '') : (bk.customerMessage || '')).trim(),
-        is_staff_order: Boolean(bk.isStaffOrder),
-        staff_name: bk.isStaffOrder ? String(bk.staffName || '管理員').trim() : null,
-        discord_message_id: bk.discordMessageId || null,
-        telegram_message_id: bk.telegramMessageId || null,
-        dispatch_logs: Array.isArray(bk.dispatchLogs) ? bk.dispatchLogs : [],
-        claimed_by_profile_id: bk.claimedByAdmin ? null : (String(bk.assignedDriverId || bk.claimedBy?.id || '').trim() || null),
-        claimed_by_name: bk.claimedByAdmin ? null : (String(bk.assignedDriverName || bk.claimedBy?.name || '').trim() || null),
-        claimed_by_phone: bk.claimedByAdmin ? null : (String(bk.assignedDriverPhone || bk.claimedBy?.phone || '').trim() || null),
-        claimed_by_plate: bk.claimedByAdmin ? null : (String(bk.assignedDriverPlate || bk.claimedBy?.plate || '').trim() || null),
-        claimed_at: bk.claimedByAdmin ? null : (bk.assignedAtIso || bk.claimedAtIso || null),
-        assigned_by_admin: Boolean(bk.assignedByAdmin && !bk.claimedByAdmin),
-        shipped_by: String(bk.shippedByName || '').trim() || null,
-        shipped_at: bk.shippedAtIso || null,
-        updated_at: nowIso
-      }));
+    const backfillCandidates = list.filter((bk) => {
+      if (!bk || !bk.id || !bk.bookingId || isBookingCompletedOrContacted(bk) || isBookingCancelled(bk) || activeSyncIdSet.has(String(bk.id))) return false;
+      const bkIsTest = Boolean(bk.isTestOrder || isTestOrderEntity(bk));
+      const bkRoute = String(bk.testRoute || '').trim().toLowerCase();
+      if (IS_TEST_SITE) return bkIsTest && bkRoute !== 'prod';
+      return !bkIsTest || allowTestArchiveOnProd;
+    });
+
+    const mapBackfillBase = (bk) => ({
+      calendar_event_id: String(bk.id).trim(),
+      booking_id: String(bk.bookingId).trim().replace(/^#/, ''),
+      status: 'active',
+      date: String(bk.date || '').trim(),
+      time: String(bk.time || '').trim(),
+      start_iso: bk.startIso || null,
+      pickup: String(bk.pickup || bk.summary || '').trim(),
+      dropoff: String(bk.dropoff || (bk.isManualCalendarBooking ? '日曆手動單' : '')).trim(),
+      stopovers: Array.isArray(bk.stopovers) ? bk.stopovers : [],
+      car_type: String(bk.carType || '的士').trim(),
+      fare_mode: String(bk.fareMode || '正價').trim(),
+      estimated_fare: Number(bk.estimatedFare) || 0,
+      tunnel_note: String(bk.tunnelNote || '無').trim(),
+      passengers: String(bk.passengers || '1 人').trim(),
+      luggages: String(bk.luggages || '0 件').trim(),
+      remarks: String(bk.remarks || '').trim(),
+      customer_name: String(bk.customerName || (bk.isManualCalendarBooking ? '' : '客人')).trim(),
+      customer_phone: String(bk.customerPhone || bk.phone || '').trim(),
+      customer_message: String(bk.isManualCalendarBooking ? (bk.manualDescription || '') : (bk.customerMessage || '')).trim(),
+      is_staff_order: Boolean(bk.isStaffOrder),
+      staff_name: bk.isStaffOrder ? String(bk.staffName || '管理員').trim() : null,
+      discord_message_id: bk.discordMessageId || null,
+      telegram_message_id: bk.telegramMessageId || null,
+      updated_at: nowIso
+    });
+
+    const toBackfill = backfillCandidates.map((bk) => ({
+      ...mapBackfillBase(bk),
+      dispatch_logs: Array.isArray(bk.dispatchLogs) ? bk.dispatchLogs : [],
+      claimed_by_profile_id: bk.claimedByAdmin ? null : (String(bk.assignedDriverId || bk.claimedBy?.id || '').trim() || null),
+      claimed_by_name: bk.claimedByAdmin ? null : (String(bk.assignedDriverName || bk.claimedBy?.name || '').trim() || null),
+      claimed_by_phone: bk.claimedByAdmin ? null : (String(bk.assignedDriverPhone || bk.claimedBy?.phone || '').trim() || null),
+      claimed_by_plate: bk.claimedByAdmin ? null : (String(bk.assignedDriverPlate || bk.claimedBy?.plate || '').trim() || null),
+      claimed_at: bk.claimedByAdmin ? null : (bk.assignedAtIso || bk.claimedAtIso || null),
+      assigned_by_admin: Boolean(bk.assignedByAdmin && !bk.claimedByAdmin),
+      shipped_by: String(bk.shippedByName || '').trim() || null,
+      shipped_at: bk.shippedAtIso || null
+    }));
 
     if (toBackfill.length > 0) {
       try {
@@ -2088,7 +2100,20 @@ exports.handler = async function (event) {
           body: JSON.stringify(toBackfill)
         });
       } catch (bfErr) {
-        console.warn('[BOOKING_SYNC BACKFILL ERR]', bfErr?.message || bfErr);
+        const msg = String(bfErr?.message || '');
+        if (/schema cache|column|does not exist|could not find|foreign key|invalid input syntax/i.test(msg)) {
+          try {
+            await sbRequest('booking_calendar_sync?on_conflict=calendar_event_id', {
+              method: 'POST',
+              headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
+              body: JSON.stringify(backfillCandidates.map(mapBackfillBase))
+            });
+          } catch (bfErr2) {
+            console.warn('[BOOKING_SYNC BACKFILL FALLBACK ERR]', bfErr2?.message || bfErr2);
+          }
+        } else {
+          console.warn('[BOOKING_SYNC BACKFILL ERR]', msg);
+        }
       }
     }
 
@@ -2104,7 +2129,7 @@ exports.handler = async function (event) {
       if (!evId || !bkId) continue;
       const rowIsTestSync = isTestSyncRow(syncRow);
       if (IS_TEST_SITE && !rowIsTestSync) continue;
-      if (!IS_TEST_SITE && rowIsTestSync && !ALLOW_TEST_TO_PROD) continue;
+      if (!IS_TEST_SITE && rowIsTestSync && !allowTestArchiveOnProd) continue;
 
       const existingBk = calMap.get(evId);
       if (existingBk) {
@@ -2146,30 +2171,43 @@ exports.handler = async function (event) {
             (nextClaimedName !== String(syncRow.claimed_by_name || '').trim()) ||
             (nextShippedBy !== String(syncRow.shipped_by || '').trim());
           if (needSyncPatch) {
-            await sbRequest(`booking_calendar_sync?calendar_event_id=eq.${encodeURIComponent(evId)}`, {
-              method: 'PATCH',
-              body: JSON.stringify({
-                date: String(existingBk.date || '').trim(),
-                time: String(existingBk.time || '').trim(),
-                start_iso: existingBk.startIso || syncRow.start_iso || null,
-                pickup: nextPickup || syncRow.pickup || '',
-                dropoff: nextDropoff || syncRow.dropoff || '',
-                remarks: String(existingBk.remarks || '').trim(),
-                estimated_fare: Number(existingBk.estimatedFare) || 0,
-                discord_message_id: nextDc || curDc || null,
-                telegram_message_id: nextTg || curTg || null,
-                dispatch_logs: mergedLogs,
-                claimed_by_profile_id: isOnlyAdminFollow ? null : (String(existingBk.assignedDriverId || existingBk.claimedBy?.id || '').trim() || null),
-                claimed_by_name: nextClaimedName || null,
-                claimed_by_phone: isOnlyAdminFollow ? null : (String(existingBk.assignedDriverPhone || existingBk.claimedBy?.phone || '').trim() || null),
-                claimed_by_plate: isOnlyAdminFollow ? null : (String(existingBk.assignedDriverPlate || existingBk.claimedBy?.plate || '').trim() || null),
-                claimed_at: isOnlyAdminFollow ? null : (existingBk.assignedAtIso || existingBk.claimedAtIso || null),
-                assigned_by_admin: Boolean(existingBk.assignedByAdmin && !isOnlyAdminFollow),
-                shipped_by: nextShippedBy || null,
-                shipped_at: existingBk.shippedAtIso || null,
-                updated_at: nowIso
-              })
-            }).catch(() => {});
+            const basePatchSync = {
+              date: String(existingBk.date || '').trim(),
+              time: String(existingBk.time || '').trim(),
+              start_iso: existingBk.startIso || syncRow.start_iso || null,
+              pickup: nextPickup || syncRow.pickup || '',
+              dropoff: nextDropoff || syncRow.dropoff || '',
+              remarks: String(existingBk.remarks || '').trim(),
+              estimated_fare: Number(existingBk.estimatedFare) || 0,
+              discord_message_id: nextDc || curDc || null,
+              telegram_message_id: nextTg || curTg || null,
+              updated_at: nowIso
+            };
+            const fullPatchSync = {
+              ...basePatchSync,
+              dispatch_logs: mergedLogs,
+              claimed_by_profile_id: isOnlyAdminFollow ? null : (String(existingBk.assignedDriverId || existingBk.claimedBy?.id || '').trim() || null),
+              claimed_by_name: nextClaimedName || null,
+              claimed_by_phone: isOnlyAdminFollow ? null : (String(existingBk.assignedDriverPhone || existingBk.claimedBy?.phone || '').trim() || null),
+              claimed_by_plate: isOnlyAdminFollow ? null : (String(existingBk.assignedDriverPlate || existingBk.claimedBy?.plate || '').trim() || null),
+              claimed_at: isOnlyAdminFollow ? null : (existingBk.assignedAtIso || existingBk.claimedAtIso || null),
+              assigned_by_admin: Boolean(existingBk.assignedByAdmin && !isOnlyAdminFollow),
+              shipped_by: nextShippedBy || null,
+              shipped_at: existingBk.shippedAtIso || null
+            };
+            try {
+              await sbRequest(`booking_calendar_sync?calendar_event_id=eq.${encodeURIComponent(evId)}`, {
+                method: 'PATCH',
+                body: JSON.stringify(fullPatchSync)
+              });
+            } catch (pErr) {
+              if (/schema cache|column|does not exist|could not find|foreign key|invalid input syntax/i.test(String(pErr?.message || ''))) {
+                await sbRequest(`booking_calendar_sync?calendar_event_id=eq.${encodeURIComponent(evId)}`, {
+                  method: 'PATCH',
+                  body: JSON.stringify(basePatchSync)
+                }).catch(() => {});
+              }
+            }
           }
         }
         continue;
@@ -2271,6 +2309,14 @@ exports.handler = async function (event) {
       };
 
       const archived = await archiveCancelledBookingToSupabase(bkObj, '日曆手動刪除', nowIso);
+      if (!archived) {
+        await sbRequest(`booking_calendar_sync?calendar_event_id=eq.${encodeURIComponent(evId)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status: 'active', updated_at: nowIso })
+        }).catch(() => {});
+        console.warn('[CALENDAR MANUAL DELETE ARCHIVE FAILED - ROLLED BACK]', { bookingId: bkId, eventId: evId });
+        continue;
+      }
       await cleanupExternalMessagesOnCancel(
         {
           discord_message_id: syncRow.discord_message_id,
@@ -2282,9 +2328,7 @@ exports.handler = async function (event) {
         { isTest: isTestSyncRow(syncRow), isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD }
       );
 
-      if (archived) {
-        newlyArchivedRows.push(archived);
-      }
+      newlyArchivedRows.push(archived);
       console.log('[CALENDAR MANUAL DELETE SYNCED]', { bookingId: bkId, eventId: evId });
     }
 
@@ -3765,16 +3809,18 @@ exports.handler = async function (event) {
       const sevenDaysAgoIso = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
 
       if (!IS_TEST_SITE) {
-        sbRequest(`instant_orders?created_at=lt.${encodeURIComponent(sevenDaysAgoIso)}`, {
+        const pruneFilter = `and=(created_at.lt.${sevenDaysAgoIso},or(cancelled_at.is.null,cancelled_at.lt.${sevenDaysAgoIso}),or(completed_at.is.null,completed_at.lt.${sevenDaysAgoIso}))`;
+        sbRequest(`instant_orders?${encodeURIComponent(pruneFilter).replace(/%3D/g, '=').replace(/%28/g, '(').replace(/%29/g, ')').replace(/%2C/g, ',')}`, {
           method: 'DELETE'
         }).catch(() => {});
       }
 
       let calendarFetchOk = false;
+      const recentOrFilter = `or=(created_at.gte.${sevenDaysAgoIso},cancelled_at.gte.${sevenDaysAgoIso},completed_at.gte.${sevenDaysAgoIso})`;
       const [rows, drivers, allCalendarBookings] = await Promise.all([
         sbRequest(
-          `instant_orders?created_at=gte.${encodeURIComponent(sevenDaysAgoIso)}&order=created_at.desc&limit=300`
-        ).catch(() => sbRequest('instant_orders?order=created_at.desc&limit=200')),
+          `instant_orders?${encodeURIComponent(recentOrFilter).replace(/%3D/g, '=').replace(/%28/g, '(').replace(/%29/g, ')').replace(/%2C/g, ',')}&order=created_at.desc&limit=300`
+        ).catch(() => sbRequest('instant_orders?order=created_at.desc&limit=250')),
         fetchDriversList().catch(() => []),
         listCalendarBookings({ daysAhead: Number(params.daysAhead) || 4, isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD })
           .then((listRes) => {
@@ -3785,8 +3831,13 @@ exports.handler = async function (event) {
       ]);
 
       const rawList = Array.isArray(rows) ? [...rows] : [];
+      const profileIsTest = isTestAccountProfile(profile);
       if (calendarFetchOk) {
-        const syncedDeletedRows = await syncManuallyDeletedCalendarBookings(allCalendarBookings, Number(params.daysAhead) || 4).catch(() => []);
+        const syncedDeletedRows = await syncManuallyDeletedCalendarBookings(
+          allCalendarBookings,
+          Number(params.daysAhead) || 4,
+          { profileIsTest }
+        ).catch(() => []);
         if (Array.isArray(syncedDeletedRows) && syncedDeletedRows.length > 0) {
           const existingIds = new Set(rawList.map((r) => String(r?.booking_id || '').trim()));
           for (const sr of syncedDeletedRows) {
@@ -3799,7 +3850,6 @@ exports.handler = async function (event) {
         }
       }
       const list = await autoEnforceInstantOrderTimeouts(rawList);
-      const profileIsTest = isTestAccountProfile(profile);
       const scopedList = list.filter((r) => canAccountAccessOrder(profile, isTestOrderEntity(r), ALLOW_TEST_TO_PROD));
       const openRowsAll = scopedList.filter((r) => normalizeOrderStatusBucket(r.status) === 'open');
       const isAdmin = String(profile.role || '').toLowerCase() === 'admin';
