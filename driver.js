@@ -617,7 +617,7 @@ function processBookingsCustomerModifications(rawBookings) {
         (Date.now() - flightUpdMs) <= 15 * 60 * 1000
       );
       if (isOnlyAutoFlightTimeSync) {
-        nextSnapshots[key] = newSnap;
+        snapMap[key] = newSnap;
         // 僅屬機管局自動靜默同步降落時間，唔觸發修改單提示（只喺埋閘先發通知）
       } else {
       const nowIso = new Date().toISOString();
@@ -6843,22 +6843,10 @@ function buildLiveFlightStatusRowHtml(record, atGateTime) {
       iconCls = 'fa-clock';
     }
 
-    const metaParts = [];
-    const syncTimeOnly = String(live.syncedAtDisplay || '').split(' ').pop() || '';
-    if (syncTimeOnly && st !== 'pending_window') {
-      metaParts.push(`機管局 ${syncTimeOnly} 同步`);
-    }
-    const metaSubHtml = metaParts.length > 0
-      ? `<div style="font-size:11px; color:#64748b; text-align:right; line-height:1.35; width:100%;">${escapeDriverHtml(metaParts.join(' · '))}</div>`
-      : '';
-
     return `
-        <div style="display:flex; flex-direction:column; gap:3px; padding-top:6px; border-top:1px solid rgba(2,132,199,0.22);">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-            <span class="booking-time-label" style="color:${valColor};"><i class="fa-solid ${iconCls}"></i> 實時航班</span>
-            <span class="booking-time-val" style="color:${valColor}; background:${badgeBg}; padding:2px 8px; border-radius:999px; font-size:12.5px;">${escapeDriverHtml(live.label)}</span>
-          </div>
-          ${metaSubHtml}
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; padding-top:6px; border-top:1px solid rgba(2,132,199,0.22);">
+          <span class="booking-time-label" style="color:${valColor};"><i class="fa-solid ${iconCls}"></i> 實時航班資訊</span>
+          <span class="booking-time-label" style="color:${valColor}; background:${badgeBg}; padding:2px 10px; border-radius:999px; margin-left:auto; text-align:right;">${escapeDriverHtml(live.label)}</span>
         </div>
       `;
   }
