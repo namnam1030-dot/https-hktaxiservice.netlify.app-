@@ -91,6 +91,8 @@
     .text-xs, .text-\[11px\] { font-size: 18px !important; line-height: 1.5; }
     input, select { padding-top: 0.5rem !important; padding-bottom: 0.5rem !important; }
     #date, #time, #flight_no { padding-top: 0.25rem !important; padding-bottom: 0.25rem !important; }
+    #flight_no { text-transform: uppercase; }
+    #flight_no::placeholder { text-transform: none; }
 
     .order-type-btn {
         width: 100%; font-weight: 700; font-size: 0.875rem; padding: 0.5rem 0;
@@ -339,7 +341,7 @@
                 <div id="field-flight-container" class="hidden">
                     <label class="block text-xs font-bold text-gray-300 mb-0.5"><i class="fa-solid fa-plane text-brand-yellow mr-1.5"></i><span data-i18n="label_flight">航班編號 (選填，如適用)</span></label>
                     <div class="flex items-center gap-2">
-                        <input type="text" id="flight_no" oninput="updateTimeLabel()" data-i18n-placeholder="ph_flight" placeholder="例：CX250 (司機會自動監察航班時間)" class="w-full bg-brand-dark border border-gray-800 rounded-lg py-1 px-3 text-white text-sm focus:outline-none focus:border-brand-yellow transition">
+                        <input type="text" id="flight_no" autocapitalize="characters" autocorrect="off" autocomplete="off" spellcheck="false" oninput="handleFlightNoInput(this)" data-i18n-placeholder="ph_flight" placeholder="例：CX250 (司機會自動監察航班時間)" class="w-full bg-brand-dark border border-gray-800 rounded-lg py-1 px-3 text-white text-sm focus:outline-none focus:border-brand-yellow transition">
                         <button type="button" id="flight-lookup-btn" onclick="lookupFlightArrival()" class="shrink-0 bg-brand-yellow/10 border border-brand-yellow/40 hover:bg-brand-yellow hover:text-black text-brand-yellow px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1">
                             <i class="fa-solid fa-magnifying-glass"></i>
                             <span data-i18n="btn_flight_lookup">查詢</span>
@@ -649,7 +651,7 @@ function validateFullBookingBeforeSend() {
     }
     var date = document.getElementById('date') ? document.getElementById('date').value : '';
     var time = document.getElementById('time') ? document.getElementById('time').value : '';
-    var flightNoForCheck = document.getElementById('flight_no') ? document.getElementById('flight_no').value.trim() : '';
+    var flightNoForCheck = document.getElementById('flight_no') ? document.getElementById('flight_no').value.trim().toUpperCase() : '';
     if (orderType === 'booking') {
         if (!date) { showAppAlert(currentLang === 'en' ? "Please select a date!" : "請選擇預約日期！"); return false; }
         if (!time) { showAppAlert(currentLang === 'en' ? "Please select a time!" : "請選擇預約時間！"); return false; }
@@ -1180,6 +1182,21 @@ function showAppConfirm(msg, onConfirm, onCancel) {
 window.alert = function(msg) {
     showAppAlert(msg);
 };
+
+function handleFlightNoInput(inputEl) {
+    if (inputEl && typeof inputEl.value === 'string') {
+        var upper = inputEl.value.toUpperCase();
+        if (inputEl.value !== upper) {
+            var start = inputEl.selectionStart;
+            var end = inputEl.selectionEnd;
+            inputEl.value = upper;
+            if (typeof start === 'number' && typeof end === 'number' && typeof inputEl.setSelectionRange === 'function') {
+                try { inputEl.setSelectionRange(start, end); } catch(e) {}
+            }
+        }
+    }
+    updateTimeLabel();
+}
 
 function updateTimeLabel() {
     var flightNo = document.getElementById('flight_no') ? document.getElementById('flight_no').value.trim() : '';
@@ -2343,7 +2360,7 @@ function submitBooking(event) {
     var stopoverTexts = [];
     if (routeData.stopovers) routeData.stopovers.forEach(function(s, i) { stopoverTexts.push('中途站' + (i+1) + ': ' + stripTunnelSuffix(s)); });
 
-    var flightNo = document.getElementById('flight_no') ? document.getElementById('flight_no').value.trim() : '';
+    var flightNo = document.getElementById('flight_no') ? document.getElementById('flight_no').value.trim().toUpperCase() : '';
     if (orderType === 'instant' && flightNo && !flightAutoSwitchedToInstant) {
         showAppConfirm(
             currentLang === 'en'
