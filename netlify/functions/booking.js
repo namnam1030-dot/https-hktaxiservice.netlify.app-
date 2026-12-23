@@ -506,6 +506,23 @@ async function patchInstantOrderInSupabase(data, bookingId, discordMessageId, te
       throw new Error(`Supabase instant_orders 更新失敗 (${res.status}): ${errText}`);
     }
   }
+  const patched = await res.json().catch(() => null);
+  return Array.isArray(patched) ? patched[0] : patched;
+}
+
+function buildShortChangedSummary(changedFields, isInstantOrder = false) {
+  if (!changedFields || typeof changedFields !== 'object') return '';
+  const items = [];
+  for (const key of Object.keys(changedFields)) {
+    if (isInstantOrder && (key === 'date' || key === 'time')) continue;
+    const f = changedFields[key];
+    if (!f || !f.label) continue;
+    if (isInstantOrder && (f.label === '日期' || f.label === '時間')) continue;
+    const newVal = (key === 'dropoff' || key === 'pickup') ? stripTunnelSuffix(f.new || '') : (f.new || '');
+    items.push(`${f.label}改為${newVal || '無'}`);
+    if (items.length >= 2) break;
+  }
+  return items.join('、');
 }
 
 async function notifyDispatchNewOrder(event, bookingData, bookingId, insertedRow, options = {}) {
@@ -524,10 +541,13 @@ async function notifyDispatchNewOrder(event, bookingData, bookingId, insertedRow
     const orderType = options.orderType === 'booking' ? 'booking' : 'instant';
     const isConvertedFromInstant = Boolean(options.isConvertedFromInstant);
     const isTestOrder = Boolean(options.isTestOrder);
+    const isModified = Boolean(options.isModified);
+    const modifiedSummary = String(options.modifiedSummary || '').trim();
+    const existingMeta = (options.existingBookingMeta && typeof options.existingBookingMeta === 'object') ? options.existingBookingMeta : {};
     const dispatchUrl = `${proto}://${host}/.netlify/functions/dispatch`;
     const basePayload = insertedRow || {
       booking_id: String(bookingId),
-      status: orderType === 'booking' ? 'pending' : 'open',
+      status: orderType === 'booking' ? (String(existingMeta.dispatchStatus || '').trim() || 'pending') : 'open',
       pickup: stripTunnelSuffix(String(bookingData.pickup || '').trim()),
       dropoff: stripTunnelSuffix(String(bookingData.dropoff || '').trim()),
       car_type: String(bookingData.carType || bookingData.selectedCarName || '的士').trim(),
@@ -539,12 +559,21 @@ async function notifyDispatchNewOrder(event, bookingData, bookingId, insertedRow
     };
     const orderPayload = {
       ...basePayload,
+      ...(existingMeta.dispatchStatus ? { dispatchStatus: String(existingMeta.dispatchStatus) } : {}),
+      ...(existingMeta.assignedDriverId ? { assignedDriverId: String(existingMeta.assignedDriverId) } : {}),
+      ...(existingMeta.assignedDriverLoginCode ? { assignedDriverLoginCode: String(existingMeta.assignedDriverLoginCode) } : {}),
+      ...(existingMeta.assignedDriverName ? { assignedDriverName: String(existingMeta.assignedDriverName) } : {}),
+      ...(existingMeta.followedByName ? { followedByName: String(existingMeta.followedByName) } : {}),
+      ...(existingMeta.shippedAt || existingMeta.shippedByName ? { shipped: true } : {}),
+      ...(existingMeta.contactedAt || existingMeta.contactedByName ? { contacted: true } : {}),
       orderType,
       isBookingOrder: orderType === 'booking',
       date: orderType === 'booking' ? String(bookingData.date || '').trim() : '',
       time: orderType === 'booking' ? String(bookingData.time || '').trim() : '',
       isConvertedFromInstant,
-      isTestOrder
+      isTestOrder,
+      isModified,
+      modifiedSummary
     };
 
     const res = await fetch(dispatchUrl, {
@@ -554,6 +583,8 @@ async function notifyDispatchNewOrder(event, bookingData, bookingId, insertedRow
         action: 'notify_new_order',
         orderType,
         isTestOrder,
+        isModified,
+        modifiedSummary,
         isConvertedFromInstant,
         bookingId: String(bookingId),
         order: orderPayload
@@ -1073,6 +1104,14 @@ exports.handler = async (event) => {
           latestTelegramId,
           updatedCalEvent && updatedCalEvent.start ? updatedCalEvent.start.dateTime : null
         );
+        const latestCalPriv = (updatedCalEvent && updatedCalEvent.extendedProperties && updatedCalEvent.extendedProperties.private) || origPriv;
+        await notifyDispatchNewOrder(event, bookingData, incomingBookingId, null, {
+          orderType: 'booking',
+          isTestOrder: effectiveIsTestEdit,
+          isModified: true,
+          modifiedSummary: buildShortChangedSummary(changedFields, false),
+          existingBookingMeta: latestCalPriv
+        });
         console.log('訂單已更新：', incomingBookingId);
         return ok({ success: true, bookingId: incomingBookingId, updated: true });
       }
@@ -1127,12 +1166,18 @@ exports.handler = async (event) => {
           );
           await notifyNewInstantOrderDispatch(event, bookingData, instantBookingId, insertedInstantRow, isTestOrder);
         } else {
-          await patchInstantOrderInSupabase(
+          const patchedInstantRow = await patchInstantOrderInSupabase(
             bookingData,
             instantBookingId,
             discordMsgId || null,
             (tgResult && tgResult.messageId) || null
           );
+          await notifyDispatchNewOrder(event, bookingData, instantBookingId, patchedInstantRow || null, {
+            orderType: 'instant',
+            isTestOrder,
+            isModified: true,
+            modifiedSummary: buildShortChangedSummary(changedFields, true)
+          });
         }
       } catch (dbErr) {
         console.error('[Supabase Sync] 寫入／更新失敗（不阻斷落單）：', dbErr.message || dbErr);
@@ -1225,6 +1270,13 @@ exports.handler = async (event) => {
         orderType: 'booking',
         isTestOrder,
         isConvertedFromInstant: Boolean(instantIdToCancel)
+      });
+    } else {
+      await notifyDispatchNewOrder(event, bookingData, newBookingId, null, {
+        orderType: 'booking',
+        isTestOrder,
+        isModified: true,
+        modifiedSummary: buildShortChangedSummary(changedFields, false)
       });
     }
 
