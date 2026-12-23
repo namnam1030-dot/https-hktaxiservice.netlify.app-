@@ -32,6 +32,69 @@ function normalizeFlightNoForHkia(raw) {
   return String(raw || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
 }
 
+function extractInstantOrderFlightMeta(row) {
+  if (!row || typeof row !== 'object') {
+    return { flightNo: '', date: '', time: '', startDisplay: '', startIso: null };
+  }
+  const rawRemarks = String(row.remarks || '');
+  const rawMsg = String(row.customer_message || row.summary_text || row.order_summary || row.raw_message || row.full_message || '');
+
+  let flightNo = String(row.flight_no || row.flightNo || '').trim().toUpperCase();
+  if (!flightNo) {
+    const rmMatch = rawRemarks.match(/\[航班\s+([^\]]+)\]/);
+    if (rmMatch && rmMatch[1]) flightNo = rmMatch[1].trim().replace(/\s+/g, '').toUpperCase();
+  }
+  if (!flightNo && rawMsg) {
+    const msgMatch = rawMsg.match(/(?:✈️\s*)?(?:航班編號|航班|Flight)[：:]\s*([A-Za-z0-9\s-]+)/i);
+    if (msgMatch && msgMatch[1]) flightNo = msgMatch[1].trim().replace(/\s+/g, '').toUpperCase();
+  }
+  if (!flightNo) {
+    return { flightNo: '', date: '', time: '', startDisplay: '', startIso: null };
+  }
+
+  let arrivalDate = '';
+  let arrivalTime = '';
+  const timeMatch = rawMsg.match(/(?:⏰\s*)?(?:降落時間|Arrival\s*Time)[：:]\s*(?:(\d{4}-\d{2}-\d{2})\s+)?(\d{1,2}:\d{2})/i);
+  if (timeMatch) {
+    if (timeMatch[1]) arrivalDate = timeMatch[1].trim();
+    if (timeMatch[2]) {
+      const [hh, mm] = timeMatch[2].split(':');
+      arrivalTime = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+    }
+  }
+
+  const createdMs = row.created_at ? Date.parse(row.created_at) : Date.now();
+  const baseMs = Number.isFinite(createdMs) ? createdMs : Date.now();
+  const createdHk = getHkDatePartsFromMsServer(baseMs);
+
+  if (!arrivalDate) {
+    arrivalDate = createdHk.date;
+    if (arrivalTime) {
+      const sameDayMs = Date.parse(`${arrivalDate}T${arrivalTime}:00+08:00`);
+      if (Number.isFinite(sameDayMs)) {
+        if (sameDayMs - baseMs > 12 * 60 * 60 * 1000) {
+          arrivalDate = getHkDatePartsFromMsServer(baseMs - 24 * 60 * 60 * 1000).date;
+        } else if (sameDayMs - baseMs < -12 * 60 * 60 * 1000) {
+          arrivalDate = getHkDatePartsFromMsServer(baseMs + 24 * 60 * 60 * 1000).date;
+        }
+      }
+    }
+  }
+
+  const startDisplay = [arrivalDate, arrivalTime].filter(Boolean).join(' ').trim();
+  const startIso = (arrivalDate && arrivalTime)
+    ? `${arrivalDate}T${arrivalTime}:00+08:00`
+    : (row.created_at || new Date(baseMs).toISOString());
+
+  return {
+    flightNo,
+    date: arrivalDate,
+    time: arrivalTime,
+    startDisplay,
+    startIso
+  };
+}
+
 function isValidBaggageBeltVal(val) {
   const s = String(val || '').trim();
   if (!s) return false;
@@ -254,10 +317,17 @@ async function enrichBookingsWithLiveHkia(bookings) {
     if (matched) {
       const liveInfo = buildHkiaLiveInfoFromMatch(matched, usedFetch.fetchedAtIso);
       bk.flightLive = liveInfo;
+      if (!bk.isBookingOrder) {
+        if (!bk.time && liveInfo.scheduledTime) bk.time = liveInfo.scheduledTime;
+        if (!bk.date && dateStr) bk.date = dateStr;
+        if (bk.date && bk.time && (!bk.startDisplay || bk.startDisplay === bk.date)) {
+          bk.startDisplay = `${bk.date} ${bk.time}`;
+        }
+      }
       if (liveInfo.state === 'at_gate') {
         if (!bk.flightLastStatus) bk.flightLastStatus = liveInfo.rawStatus || 'At gate';
         if (!bk.flightAtGateTime && liveInfo.estTime) bk.flightAtGateTime = liveInfo.estTime;
-        if (isValidBaggageBeltVal(liveInfo.baggage) && !bk.flightBaggageAt) {
+        if (bk.isBookingOrder === true && isValidBaggageBeltVal(liveInfo.baggage) && !bk.flightBaggageAt) {
           const nowBaggageIso = new Date(nowMs).toISOString();
           let resolvedBaggageIso = nowBaggageIso;
           if (!bk.flightAtGateAt && liveInfo.estTime && dateStr) {
@@ -3866,6 +3936,10 @@ exports.handler = async function (event) {
     const archivedFlightNo = flightFromRemarks && flightFromRemarks[1] ? flightFromRemarks[1].trim().toUpperCase() : '';
     const gateFromRemarks = rawRemarksStr.match(/\[埋閘\s+([^\]]+)\]/);
     const archivedAtGateTime = gateFromRemarks && gateFromRemarks[1] ? gateFromRemarks[1].trim() : '';
+    const instantFlightMeta = (!isArchivedManualBooking && !schedFromRemarks)
+      ? extractInstantOrderFlightMeta(row)
+      : { flightNo: '', date: '', time: '', startDisplay: '', startIso: null };
+    const resolvedFlightNo = archivedFlightNo || instantFlightMeta.flightNo || '';
 
     return {
       id: row.id,
@@ -3908,7 +3982,13 @@ exports.handler = async function (event) {
       tunnelNote: row.tunnel_note || '無',
       passengers: row.passengers || '-',
       luggages: row.luggages || '-',
-      ...(archivedFlightNo ? { flightNo: archivedFlightNo } : {}),
+      ...(resolvedFlightNo ? { flightNo: resolvedFlightNo } : {}),
+      ...(!isArchivedManualBooking && !schedFromRemarks && instantFlightMeta.flightNo ? {
+        date: instantFlightMeta.date || '',
+        time: instantFlightMeta.time || '',
+        startDisplay: instantFlightMeta.startDisplay || '',
+        startIso: instantFlightMeta.startIso || null
+      } : {}),
       ...(archivedAtGateTime ? { flightAtGateTime: archivedAtGateTime } : {}),
       remarks: stripReassignmentTag(rawRemarksStr.replace(/\s*\[(?:航班|埋閘)\s+[^\]]*\]/g, '')),
       customerName: (!isAdmin && statusBucket === 'completed') ? '' : (row.customer_name || '客人'),
@@ -4195,7 +4275,6 @@ exports.handler = async function (event) {
 
       const filteredProfileBookings = filterBookingsForProfile(allCalendarBookings, profile, ALLOW_TEST_TO_PROD);
       const activeBookings = filteredProfileBookings.filter((bk) => !isBookingCompletedOrContacted(bk) && !isBookingCancelled(bk));
-      await enrichBookingsWithLiveHkia(activeBookings).catch(() => {});
       const completedBookingOrders = filteredProfileBookings
         .filter((bk) => isBookingCompletedOrContacted(bk))
         .map((bk) => mapCompletedBookingToOrderItem(bk, isAdmin));
@@ -4204,6 +4283,14 @@ exports.handler = async function (event) {
         .map(mapCancelledBookingToOrderItem);
 
       const formattedInstantOrders = filteredRows.map((r) => formatOrderForRole(r, profile.role));
+      const activeFlightInstantOrders = formattedInstantOrders.filter((ord) => (
+        ord &&
+        !ord.isBookingOrder &&
+        Boolean(ord.flightNo) &&
+        ord.statusBucket !== 'completed' &&
+        ord.statusBucket !== 'cancelled'
+      ));
+      await enrichBookingsWithLiveHkia([...activeBookings, ...activeFlightInstantOrders]).catch(() => {});
       const mergedOrders = [...formattedInstantOrders, ...completedBookingOrders, ...cancelledBookingOrders].sort((a, b) => {
         const aMs = Date.parse(a.eventAtIso || a.createdAtIso || '') || 0;
         const bMs = Date.parse(b.eventAtIso || b.createdAtIso || '') || 0;
