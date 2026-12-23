@@ -2936,6 +2936,8 @@ exports.handler = async function (event) {
       (order.isBookingOrder ? 'booking' : 'instant')
     ).trim().toLowerCase();
     const isBooking = orderType === 'booking';
+    const isModified = Boolean(options.isModified || order.isModified);
+    const modifiedSummary = String(options.modifiedSummary || order.modifiedSummary || '').trim();
     const isReleased = Boolean(options.isReleased || order.isReleased);
     const isConvertedFromInstant = Boolean(options.isConvertedFromInstant || order.isConvertedFromInstant);
     const isReminder30 = Boolean(options.isReminder30 || order.isReminder30);
@@ -2950,8 +2952,29 @@ exports.handler = async function (event) {
     const orderIsTest = Boolean(options.isTest !== undefined ? options.isTest : isTestOrderEntity(order));
 
     const activeProfiles = await sbRequest(
-      'profiles?select=id,login_code,role,is_active,is_approved&limit=200'
+      'profiles?select=id,login_code,display_name,role,is_active,is_approved&limit=200'
     ).catch(() => []);
+
+    const rawStatusLower = String(order.dispatchStatus || order.status || '').trim().toLowerCase();
+    const assignedDrvId = String(order.assignedDriverId || order.claimed_by_profile_id || order.claimedBy?.id || '').trim().toLowerCase();
+    const assignedDrvCode = String(order.assignedDriverLoginCode || order.claimedBy?.loginCode || '').trim().toLowerCase();
+    const assignedDrvName = String(order.assignedDriverName || order.claimed_by_name || order.claimedBy?.name || '').trim().toLowerCase();
+    const isInstantClaimed = !isBooking && Boolean(
+      (rawStatusLower && rawStatusLower !== 'open' && rawStatusLower !== 'pending') ||
+      assignedDrvId ||
+      assignedDrvName
+    );
+    const matchesAssignedDriver = (p) => {
+      if (!p) return false;
+      const pId = String(p.id || '').trim().toLowerCase();
+      const pCode = String(p.login_code || '').trim().toLowerCase();
+      const pName = String(p.display_name || '').trim().toLowerCase();
+      return Boolean(
+        (assignedDrvId && pId && pId === assignedDrvId) ||
+        (assignedDrvCode && pCode && pCode === assignedDrvCode) ||
+        (!assignedDrvId && !assignedDrvCode && assignedDrvName && pName && pName === assignedDrvName)
+      );
+    };
 
     const eligibleUserIds = new Set(
       (Array.isArray(activeProfiles) ? activeProfiles : [])
@@ -2962,6 +2985,16 @@ exports.handler = async function (event) {
             return explicitTargetIds.has(String(p.id));
           }
           const isAdmin = String(p.role || '').toLowerCase() === 'admin';
+          if (isModified) {
+            if (isAdmin) return true;
+            if (isBooking) {
+              return p.is_approved !== false && matchesAssignedDriver(p);
+            }
+            if (isInstantClaimed) {
+              return p.is_approved !== false && matchesAssignedDriver(p);
+            }
+            return p.is_approved !== false;
+          }
           if (isBooking) return isAdmin;
           return isAdmin || p.is_approved !== false;
         })
@@ -2998,12 +3031,17 @@ exports.handler = async function (event) {
       : (isManualTextOnly
           ? (rawPickup || rawSummary)
           : `${rawPickup || '未填起點'} → ${rawDropoff || '未填終點'}`);
-    const bodyText = isBooking
+    const baseBodyText = isBooking
       ? `${schedTime ? `${schedTime}｜` : ''}${routeSummary}${fareText}`
       : `${routeSummary}${fareText}`;
+    const bodyText = (isModified && modifiedSummary)
+      ? `${modifiedSummary}｜${baseBodyText}`.slice(0, 220)
+      : baseBodyText;
 
     let titleText = `🚨 新即時單 #${bookingId}`;
-    if (isBooking) {
+    if (isModified) {
+      titleText = isBooking ? `✏️ 預約單已修改 #${bookingId}` : `✏️ 即時單已修改 #${bookingId}`;
+    } else if (isBooking) {
       if (isDriverContactReminder) {
         titleText = `⏰ 請盡快聯絡預約客人${reminderMinutesLeft > 0 ? `（剩餘 ${reminderMinutesLeft} 分鐘）` : ''} #${bookingId}`;
       } else if (isReminder30) {
@@ -3032,10 +3070,10 @@ exports.handler = async function (event) {
     );
     const targetTab = (isDriverContactReminder || isDriverAssigned)
       ? 'bookings'
-      : (isBooking ? (isBookingInProg ? 'claimed' : 'bookings') : 'open');
+      : (isBooking ? (isBookingInProg ? 'claimed' : 'bookings') : (isInstantClaimed ? 'claimed' : 'open'));
     const pushTagPrefix = isDriverContactReminder
       ? 'driver-contact-rem'
-      : (isDriverAssigned ? 'booking-assigned' : (isReminder30 ? 'reminder30' : (isBooking ? 'booking' : 'instant')));
+      : (isDriverAssigned ? 'booking-assigned' : (isReminder30 ? 'reminder30' : (isModified ? 'modified' : (isBooking ? 'booking' : 'instant'))));
     const payload = JSON.stringify({
       title: titleText,
       body: bodyText,
@@ -3054,7 +3092,7 @@ exports.handler = async function (event) {
 
     const fcmCategory = isDriverContactReminder
       ? 'driver_contact'
-      : (isReminder30 ? 'unshipped' : (options.isModified ? 'modified' : (isBooking ? 'booking' : 'instant')));
+      : (isReminder30 ? 'unshipped' : (isModified ? 'modified' : (isBooking ? 'booking' : 'instant')));
     let ttsText = '有新即時訂單，請盡快接單';
     if (fcmCategory === 'driver_contact') {
       ttsText = '有預約訂單將於三十分鐘內出發，尚未聯絡客人，請盡快聯絡';
@@ -3971,6 +4009,8 @@ exports.handler = async function (event) {
         const pushStats = await broadcastNewOrderPush(orderObj, {
           orderType: resolvedType,
           isTest: body.isTestOrder === true || body.isTestOrder === 'true' || isTestOrderEntity(orderObj),
+          isModified: Boolean(body.isModified || orderObj.isModified),
+          modifiedSummary: String(body.modifiedSummary || orderObj.modifiedSummary || '').trim(),
           isReleased: Boolean(body.isReleased),
           isConvertedFromInstant: Boolean(body.isConvertedFromInstant)
         });
