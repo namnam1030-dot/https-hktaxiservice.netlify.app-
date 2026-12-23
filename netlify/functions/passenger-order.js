@@ -666,6 +666,45 @@ exports.handler = async function (event) {
         };
       }
 
+      try {
+        const proto =
+          (event && event.headers && (event.headers['x-forwarded-proto'] || event.headers['X-Forwarded-Proto'])) ||
+          'https';
+        const host =
+          (event && event.headers && (event.headers['x-forwarded-host'] || event.headers['host'] || event.headers['Host'])) ||
+          '';
+        if (host) {
+          const diffItems = [];
+          if (patchData.pickup && patchData.pickup !== String(order.pickup || '').trim()) diffItems.push(`起點改為${patchData.pickup}`);
+          if (patchData.dropoff && patchData.dropoff !== String(order.dropoff || '').trim()) diffItems.push(`終點改為${patchData.dropoff}`);
+          if (patchData.car_type && patchData.car_type !== String(order.car_type || '').trim()) diffItems.push(`車款改為${patchData.car_type}`);
+          if (patchData.remarks !== undefined && patchData.remarks !== String(order.remarks || '').trim()) diffItems.push('備註已更新');
+          const updatedRow = updated[0];
+          const updatedIsTest = isTestOrderRow(updatedRow) || isTestOrderRow(order);
+          await fetch(`${proto}://${host}/.netlify/functions/dispatch`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'notify_new_order',
+              orderType: 'instant',
+              isTestOrder: updatedIsTest,
+              isModified: true,
+              modifiedSummary: diffItems.slice(0, 2).join('、'),
+              bookingId: cleanBookingId,
+              order: {
+                ...updatedRow,
+                orderType: 'instant',
+                isBookingOrder: false,
+                isTestOrder: updatedIsTest,
+                isModified: true
+              }
+            })
+          });
+        }
+      } catch (pushErr) {
+        console.warn('[Passenger Update Push Notify Warn]', pushErr?.message || pushErr);
+      }
+
       return {
         statusCode: 200,
         headers,
