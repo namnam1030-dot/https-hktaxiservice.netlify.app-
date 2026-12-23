@@ -5,6 +5,113 @@ export const config = {
   schedule: '*/5 * * * *'
 };
 
+// ===== 測試模式自動分流（備注含 test / 標題含【測試】、測試帳號 1111/2222/3333...） =====
+const TEST_REMARK_MARKER_RE = /(?:^|[^a-zA-Z])test(?=$|[^a-zA-Z])|【測試】|\[測試\]|測試/i;
+const TEST_TAG_ONLY_RE = /【測試】|\[測試\]/i;
+
+function isTestSiteRuntime() {
+  if (String(process.env.IS_TEST_SITE || '').trim().toLowerCase() === 'true') return true;
+  if (String(process.env.SITE_MODE || '').trim().toLowerCase() === 'test') return true;
+  const envStr = [process.env.URL, process.env.DEPLOY_PRIME_URL, process.env.SITE_NAME].join(' ');
+  return /hktaxiservice-test/i.test(envStr);
+}
+
+function isAllowTestToProdEnabled() {
+  const v = String(process.env.ALLOW_TEST_TO_PROD || '').trim().toLowerCase();
+  return v === 'true' || v === '1' || v === 'yes';
+}
+
+function shouldSiteProcessEvent(ev, isTestSite, allowTestToProd) {
+  const evIsTest = isTestCalendarEvent(ev);
+  const testRoute = String(ev?.extendedProperties?.private?.testRoute || '').trim().toLowerCase();
+  if (!evIsTest) return !isTestSite;
+  if (isTestSite) return testRoute !== 'prod';
+  return Boolean(allowTestToProd && testRoute !== 'test');
+}
+
+function isTestAccountProfile(profile) {
+  if (!profile || typeof profile !== 'object') return false;
+  const code = String(profile.login_code || profile.loginCode || '').trim().toLowerCase();
+  if (!code) return false;
+  const extraRaw = String(process.env.TEST_LOGIN_CODES || '').trim();
+  if (extraRaw) {
+    const extraSet = new Set(extraRaw.split(/[,，\s]+/).map((s) => s.trim().toLowerCase()).filter(Boolean));
+    if (extraSet.has(code)) return true;
+  }
+  return /^([1-9])\1{3}$/.test(code);
+}
+
+function hasTestRemarkLine(text) {
+  const s = String(text || '');
+  if (!s) return false;
+  if (TEST_TAG_ONLY_RE.test(s)) return true;
+  const m = s.match(/(?:📝\s*)?(?:備注|備註|Remarks?)[：:]\s*([^\n]+)/i);
+  if (m && m[1] && TEST_REMARK_MARKER_RE.test(m[1])) return true;
+  return false;
+}
+
+function isTestCalendarEvent(ev) {
+  if (!ev || typeof ev !== 'object') return false;
+  const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
+  if (priv.isTestOrder === 'true' || priv.isTestOrder === true) return true;
+  if (priv.remarks && TEST_REMARK_MARKER_RE.test(String(priv.remarks))) return true;
+  if (priv.pickup && TEST_TAG_ONLY_RE.test(String(priv.pickup))) return true;
+  const summary = String(ev.summary || '').trim();
+  if (summary && TEST_REMARK_MARKER_RE.test(summary)) return true;
+  const desc = String(ev.description || '');
+  const isWebsite = priv.orderType === 'booking' || Boolean(priv.bookingId) || desc.includes('[網站預約]');
+  if (!isWebsite && desc && TEST_REMARK_MARKER_RE.test(desc)) return true;
+  if (hasTestRemarkLine(desc)) return true;
+  return false;
+}
+
+function isTestSyncRow(syncRow) {
+  if (!syncRow || typeof syncRow !== 'object') return false;
+  if (syncRow.remarks && TEST_REMARK_MARKER_RE.test(String(syncRow.remarks))) return true;
+  const pickup = String(syncRow.pickup || '').trim();
+  if (pickup && TEST_TAG_ONLY_RE.test(pickup)) return true;
+  const isManual = String(syncRow.dropoff || '').trim() === '日曆手動單';
+  if (isManual) {
+    if (pickup && TEST_REMARK_MARKER_RE.test(pickup)) return true;
+    if (syncRow.customer_message && TEST_REMARK_MARKER_RE.test(String(syncRow.customer_message))) return true;
+  } else if (hasTestRemarkLine(syncRow.customer_message)) {
+    return true;
+  }
+  return false;
+}
+
+function resolveBookingExternalTargets(isTest, isTestSite, allowTestToProd = false, forceRoute = '') {
+  const prodTargets = {
+    tgToken: process.env.TELEGRAM_BOT_TOKEN || '',
+    tgChatId: process.env.TELEGRAM_CHAT_ID_BOOKING || '',
+    dcWebhook: String(process.env.DISCORD_WEBHOOK_BOOKING || '').trim()
+  };
+  const testOnlyTargets = {
+    tgToken: process.env.TEST_TELEGRAM_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '',
+    tgChatId: process.env.TEST_TELEGRAM_CHAT_ID_BOOKING || '',
+    dcWebhook: String(process.env.TEST_DISCORD_WEBHOOK_BOOKING || '').trim()
+  };
+  const testSiteOwnTargets = {
+    tgToken: process.env.TEST_TELEGRAM_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '',
+    tgChatId: process.env.TEST_TELEGRAM_CHAT_ID_BOOKING || process.env.TELEGRAM_CHAT_ID_BOOKING || '',
+    dcWebhook: String(process.env.TEST_DISCORD_WEBHOOK_BOOKING || process.env.DISCORD_WEBHOOK_BOOKING || '').trim()
+  };
+  const emptyTargets = { tgToken: '', tgChatId: '', dcWebhook: '' };
+
+  if (isTest) {
+    if (isTestSite) {
+      if (forceRoute === 'prod') return emptyTargets;
+      return testSiteOwnTargets;
+    }
+    if (forceRoute === 'test') return testOnlyTargets;
+    if (forceRoute === 'prod') return prodTargets;
+    if (allowTestToProd) return prodTargets;
+    return testOnlyTargets;
+  }
+  if (isTestSite) return emptyTargets;
+  return prodTargets;
+}
+
 function parseServiceAccountJson(rawValue) {
   let text = String(rawValue || '').trim();
   if (!text) return null;
@@ -234,15 +341,21 @@ function parseDiscordWebhook(url) {
   return m ? { id: m[1], token: m[2] } : null;
 }
 
-async function cleanupBookingExternalMessages(meta = {}) {
+async function cleanupBookingExternalMessages(meta = {}, options = {}) {
   if (process.env.SKIP_EXTERNAL_NOTIFY === 'true' || !meta) return;
 
-  const tgToken = process.env.TELEGRAM_BOT_TOKEN;
-  const tgChatId = process.env.TELEGRAM_CHAT_ID_BOOKING;
+  const isTest = options.isTest !== undefined ? Boolean(options.isTest) : isTestSyncRow(meta);
+  const isTestSite = options.isTestSite !== undefined ? Boolean(options.isTestSite) : isTestSiteRuntime();
+  const allowTestToProd = options.allowTestToProd !== undefined ? Boolean(options.allowTestToProd) : isAllowTestToProdEnabled();
+  const forceRoute = String(options.testRoute || meta.testRoute || '').trim().toLowerCase();
+  const targets = resolveBookingExternalTargets(isTest, isTestSite, allowTestToProd, forceRoute);
+
+  const tgToken = targets.tgToken;
+  const tgChatId = targets.tgChatId;
   const tgMsgId = meta.telegram_message_id || '';
 
   const dcMsgId = meta.discord_message_id || '';
-  const dcWebhook = String(process.env.DISCORD_WEBHOOK_BOOKING || '').trim();
+  const dcWebhook = targets.dcWebhook;
 
   const tasks = [];
 
@@ -300,13 +413,19 @@ function escapeHtmlBasic(str) {
     .replace(/>/g, '&gt;');
 }
 
-async function sendAtGateExternalNotification(ev, priv, flightNo, gateTimeDisplay) {
+async function sendAtGateExternalNotification(ev, priv, flightNo, gateTimeDisplay, options = {}) {
   if (process.env.SKIP_EXTERNAL_NOTIFY === 'true') return;
 
-  const tgToken = process.env.TELEGRAM_BOT_TOKEN;
-  const tgChatId = process.env.TELEGRAM_CHAT_ID_BOOKING;
-  const dcWebhook = String(process.env.DISCORD_WEBHOOK_BOOKING || '').trim();
+  const isTest = options.isTest !== undefined ? Boolean(options.isTest) : isTestCalendarEvent(ev);
+  const isTestSite = options.isTestSite !== undefined ? Boolean(options.isTestSite) : isTestSiteRuntime();
+  const allowTestToProd = options.allowTestToProd !== undefined ? Boolean(options.allowTestToProd) : isAllowTestToProdEnabled();
+  const forceRoute = String(options.testRoute || priv.testRoute || '').trim().toLowerCase();
+  const targets = resolveBookingExternalTargets(isTest, isTestSite, allowTestToProd, forceRoute);
+  const tgToken = targets.tgToken;
+  const tgChatId = targets.tgChatId;
+  const dcWebhook = targets.dcWebhook;
   if ((!tgToken || !tgChatId) && !dcWebhook) return;
+  const testPrefix = isTest ? '【測試】' : '';
 
   const bookingId = String(priv.bookingId || buildManualCalendarCode(ev.id) || '').trim();
   const pickup = String(priv.pickup || '香港國際機場').trim();
@@ -340,7 +459,7 @@ async function sendAtGateExternalNotification(ev, priv, flightNo, gateTimeDispla
 
   if (dcWebhook) {
     const dcLines = [
-      `✈️ **【航班已埋閘，請準備接機】** | 🚪 ${gateTimeDisplay || '已埋閘'}`,
+      `${testPrefix}✈️ **【航班已埋閘，請準備接機】** | 🚪 ${gateTimeDisplay || '已埋閘'}`,
       '',
       ...commonLines,
       ...(contactName || phoneLinks.tel
@@ -361,7 +480,7 @@ async function sendAtGateExternalNotification(ev, priv, flightNo, gateTimeDispla
 
   if (tgToken && tgChatId) {
     const tgLines = [
-      `✈️ <b>【航班已埋閘，請準備接機】</b> | 🚪 <b>${escapeHtmlBasic(gateTimeDisplay || '已埋閘')}</b>`,
+      `${testPrefix}✈️ <b>【航班已埋閘，請準備接機】</b> | 🚪 <b>${escapeHtmlBasic(gateTimeDisplay || '已埋閘')}</b>`,
       '',
       ...commonLines.map(escapeHtmlBasic),
       ...(contactName || phoneLinks.tel
@@ -505,7 +624,7 @@ function formatShortHK(isoStr) {
 
 async function archiveManualDeletedBooking(syncRow, nowIso) {
   const cleanId = String(syncRow.booking_id || '').trim().replace(/^#/, '');
-  if (!cleanId) return;
+  if (!cleanId) return false;
 
   const priorLogs = Array.isArray(syncRow.dispatch_logs) ? [...syncRow.dispatch_logs] : [];
   const cancelEntry = {
@@ -538,14 +657,14 @@ async function archiveManualDeletedBooking(syncRow, nowIso) {
           reassignment_logs: [...prevRowLogs, cancelEntry].slice(-20)
         })
       });
-      return;
+      return true;
     }
 
     const schedTag = [syncRow.date, syncRow.time].filter(Boolean).join(' ');
+    const testTag = isTestSyncRow(syncRow) && !TEST_TAG_ONLY_RE.test(String(syncRow.remarks || '')) ? ' [測試]' : '';
     const baseRemarks = String(syncRow.remarks || '').trim();
-    const remarksWithTag = schedTag
-      ? (baseRemarks ? `[預約單 ${schedTag}] ${baseRemarks}` : `[預約單 ${schedTag}]`)
-      : (baseRemarks || '[預約單]');
+    const headerTag = (schedTag ? `[預約單 ${schedTag}]` : '[預約單]') + testTag;
+    const remarksWithTag = baseRemarks ? `${headerTag} ${baseRemarks}` : headerTag;
 
     const baseRow = {
       booking_id: cleanId,
@@ -595,12 +714,14 @@ async function archiveManualDeletedBooking(syncRow, nowIso) {
         body: JSON.stringify(baseRow)
       });
     }
+    return true;
   } catch (e) {
     console.warn('[REMINDER-30M] 歸檔日曆手動刪除預約單失敗：', cleanId, e?.message || e);
+    return false;
   }
 }
 
-async function syncManuallyDeletedCalendarBookings(calendar, calendarItems, nowMs) {
+async function syncManuallyDeletedCalendarBookings(calendar, calendarItems, nowMs, isTestSite = false, allowTestToProd = false) {
   const nowIso = new Date(nowMs).toISOString();
   let activeSyncRows = [];
   try {
@@ -613,63 +734,79 @@ async function syncManuallyDeletedCalendarBookings(calendar, calendarItems, nowM
     return 0;
   }
 
-  const fourteenDaysAgoIso = new Date(nowMs - 14 * 24 * 60 * 60 * 1000).toISOString();
-  sbRequest(`booking_calendar_sync?created_at=lt.${encodeURIComponent(fourteenDaysAgoIso)}`, {
-    method: 'DELETE'
-  }).catch(() => {});
+  if (!isTestSite) {
+    const fourteenDaysAgoIso = new Date(nowMs - 14 * 24 * 60 * 60 * 1000).toISOString();
+    sbRequest(
+      `booking_calendar_sync?status=neq.active&updated_at=lt.${encodeURIComponent(fourteenDaysAgoIso)}`,
+      { method: 'DELETE' }
+    ).catch(() => {});
+    sbRequest(
+      `booking_calendar_sync?start_iso=lt.${encodeURIComponent(fourteenDaysAgoIso)}`,
+      { method: 'DELETE' }
+    ).catch(() => {});
+  }
 
   const validItems = (Array.isArray(calendarItems) ? calendarItems : []).filter(isCalendarTaxiBookingEvent);
   const activeSyncIdSet = new Set(activeSyncRows.map((r) => String(r.calendar_event_id || '').trim()).filter(Boolean));
 
-  const toBackfill = validItems
-    .filter((ev) => {
-      const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
-      const ds = String(priv.dispatchStatus || '').trim().toLowerCase();
-      if (ds === 'completed' || ds === 'cancelled' || ds === 'canceled' || Boolean(priv.completedAt)) {
-        return false;
-      }
-      return !activeSyncIdSet.has(String(ev.id).trim());
-    })
-    .map((ev) => {
-      const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
-      const desc = String(ev.description || '');
-      const isWebsite = priv.orderType === 'booking' || Boolean(priv.bookingId) || desc.includes('[網站預約]') || String(ev.summary || '').startsWith('🚕');
-      const bkId = String(priv.bookingId || buildManualCalendarCode(ev.id)).trim().replace(/^#/, '');
-      return {
-        calendar_event_id: String(ev.id).trim(),
-        booking_id: bkId,
-        status: 'active',
-        date: String(priv.date || '').trim(),
-        time: String(priv.time || '').trim(),
-        start_iso: ev.start?.dateTime || null,
-        pickup: String(priv.pickup || ev.summary || '').trim(),
-        dropoff: String(priv.dropoff || (isWebsite ? '' : '日曆手動單')).trim(),
-        car_type: String(priv.carDisplayText || priv.carType || '的士').trim(),
-        fare_mode: String(priv.feeMode || priv.fareMode || '正價').trim(),
-        estimated_fare: Number(priv.estimatedFare || priv.totalFare || 0) || 0,
-        tunnel_note: String(priv.tunnelNote || '無').trim(),
-        passengers: String(priv.passengers || '1 人').trim(),
-        luggages: String(priv.luggages || '0 件').trim(),
-        remarks: String(priv.remarks || '').trim(),
-        customer_name: [priv.contactSurname, priv.contactTitle].filter(Boolean).join('').trim() || (isWebsite ? '客人' : ''),
-        customer_phone: String(priv.phone || priv.customerPhone || '').trim(),
-        customer_message: isWebsite ? String(priv.customerMessage || '').trim() : desc.trim(),
-        is_staff_order: priv.isStaffOrder === 'true',
-        staff_name: priv.isStaffOrder === 'true' ? String(priv.staffName || '管理員').trim() : null,
-        discord_message_id: String(priv.discordMessageId || '').trim() || null,
-        telegram_message_id: String(priv.telegramMessageId || '').trim() || null,
-        dispatch_logs: decodeCalendarDispatchLogs(priv.dispatchLogs),
-        claimed_by_profile_id: priv.claimedByAdmin === 'true' ? null : (String(priv.assignedDriverId || '').trim() || null),
-        claimed_by_name: priv.claimedByAdmin === 'true' ? null : (String(priv.assignedDriverName || '').trim() || null),
-        claimed_by_phone: priv.claimedByAdmin === 'true' ? null : (String(priv.assignedDriverPhone || '').trim() || null),
-        claimed_by_plate: priv.claimedByAdmin === 'true' ? null : (String(priv.assignedDriverPlate || '').trim() || null),
-        claimed_at: priv.claimedByAdmin === 'true' ? null : (String(priv.assignedAt || '').trim() || null),
-        assigned_by_admin: Boolean(priv.assignedDriverName && priv.claimedByAdmin !== 'true'),
-        shipped_by: String(priv.shippedByName || '').trim() || null,
-        shipped_at: String(priv.shippedAt || '').trim() || null,
-        updated_at: nowIso
-      };
-    });
+  const backfillEvs = validItems.filter((ev) => {
+    const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
+    const ds = String(priv.dispatchStatus || '').trim().toLowerCase();
+    if (ds === 'completed' || ds === 'cancelled' || ds === 'canceled' || Boolean(priv.completedAt)) {
+      return false;
+    }
+    if (activeSyncIdSet.has(String(ev.id).trim())) return false;
+    if (isTestSite) return shouldSiteProcessEvent(ev, true, allowTestToProd);
+    return true;
+  });
+
+  const mapRemBackfillBase = (ev) => {
+    const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
+    const desc = String(ev.description || '');
+    const isWebsite = priv.orderType === 'booking' || Boolean(priv.bookingId) || desc.includes('[網站預約]') || String(ev.summary || '').startsWith('🚕');
+    const bkId = String(priv.bookingId || buildManualCalendarCode(ev.id)).trim().replace(/^#/, '');
+    return {
+      calendar_event_id: String(ev.id).trim(),
+      booking_id: bkId,
+      status: 'active',
+      date: String(priv.date || '').trim(),
+      time: String(priv.time || '').trim(),
+      start_iso: ev.start?.dateTime || null,
+      pickup: String(priv.pickup || ev.summary || '').trim(),
+      dropoff: String(priv.dropoff || (isWebsite ? '' : '日曆手動單')).trim(),
+      car_type: String(priv.carDisplayText || priv.carType || '的士').trim(),
+      fare_mode: String(priv.feeMode || priv.fareMode || '正價').trim(),
+      estimated_fare: Number(priv.estimatedFare || priv.totalFare || 0) || 0,
+      tunnel_note: String(priv.tunnelNote || '無').trim(),
+      passengers: String(priv.passengers || '1 人').trim(),
+      luggages: String(priv.luggages || '0 件').trim(),
+      remarks: String(priv.remarks || '').trim(),
+      customer_name: [priv.contactSurname, priv.contactTitle].filter(Boolean).join('').trim() || (isWebsite ? '客人' : ''),
+      customer_phone: String(priv.phone || priv.customerPhone || '').trim(),
+      customer_message: isWebsite ? String(priv.customerMessage || '').trim() : desc.trim(),
+      is_staff_order: priv.isStaffOrder === 'true',
+      staff_name: priv.isStaffOrder === 'true' ? String(priv.staffName || '管理員').trim() : null,
+      discord_message_id: String(priv.discordMessageId || '').trim() || null,
+      telegram_message_id: String(priv.telegramMessageId || '').trim() || null,
+      updated_at: nowIso
+    };
+  };
+
+  const toBackfill = backfillEvs.map((ev) => {
+    const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
+    return {
+      ...mapRemBackfillBase(ev),
+      dispatch_logs: decodeCalendarDispatchLogs(priv.dispatchLogs),
+      claimed_by_profile_id: priv.claimedByAdmin === 'true' ? null : (String(priv.assignedDriverId || '').trim() || null),
+      claimed_by_name: priv.claimedByAdmin === 'true' ? null : (String(priv.assignedDriverName || '').trim() || null),
+      claimed_by_phone: priv.claimedByAdmin === 'true' ? null : (String(priv.assignedDriverPhone || '').trim() || null),
+      claimed_by_plate: priv.claimedByAdmin === 'true' ? null : (String(priv.assignedDriverPlate || '').trim() || null),
+      claimed_at: priv.claimedByAdmin === 'true' ? null : (String(priv.assignedAt || '').trim() || null),
+      assigned_by_admin: Boolean(priv.assignedDriverName && priv.claimedByAdmin !== 'true'),
+      shipped_by: String(priv.shippedByName || '').trim() || null,
+      shipped_at: String(priv.shippedAt || '').trim() || null
+    };
+  });
 
   if (toBackfill.length > 0) {
     try {
@@ -679,7 +816,20 @@ async function syncManuallyDeletedCalendarBookings(calendar, calendarItems, nowM
         body: JSON.stringify(toBackfill)
       });
     } catch (bfErr) {
-      console.warn('[REMINDER-30M BOOKING_SYNC BACKFILL ERR]', bfErr?.message || bfErr);
+      const msg = String(bfErr?.message || '');
+      if (/schema cache|column|does not exist|could not find|foreign key|invalid input syntax/i.test(msg)) {
+        try {
+          await sbRequest('booking_calendar_sync?on_conflict=calendar_event_id', {
+            method: 'POST',
+            headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
+            body: JSON.stringify(backfillEvs.map(mapRemBackfillBase))
+          });
+        } catch (bfErr2) {
+          console.warn('[REMINDER-30M BOOKING_SYNC BACKFILL FALLBACK ERR]', bfErr2?.message || bfErr2);
+        }
+      } else {
+        console.warn('[REMINDER-30M BOOKING_SYNC BACKFILL ERR]', msg);
+      }
     }
   }
 
@@ -695,6 +845,8 @@ async function syncManuallyDeletedCalendarBookings(calendar, calendarItems, nowM
     const evId = String(syncRow.calendar_event_id || '').trim();
     const bkId = String(syncRow.booking_id || '').trim().replace(/^#/, '');
     if (!evId || !bkId) continue;
+    const rowIsTestSync = isTestSyncRow(syncRow);
+    if (isTestSite && !rowIsTestSync) continue;
 
     const existingEv = calMap.get(evId);
     if (existingEv) {
@@ -788,8 +940,15 @@ async function syncManuallyDeletedCalendarBookings(calendar, calendarItems, nowM
 
     if (!Array.isArray(claimed) || claimed.length === 0) continue;
 
-    await archiveManualDeletedBooking(syncRow, nowIso);
-    await cleanupBookingExternalMessages(syncRow);
+    const archivedOk = await archiveManualDeletedBooking(syncRow, nowIso);
+    if (!archivedOk) {
+      await sbRequest(`booking_calendar_sync?calendar_event_id=eq.${encodeURIComponent(evId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: 'active', updated_at: nowIso })
+      }).catch(() => {});
+      continue;
+    }
+    await cleanupBookingExternalMessages(syncRow, { isTest: isTestSyncRow(syncRow), isTestSite, allowTestToProd });
     syncedCount += 1;
     console.log('[REMINDER-30M] 已自動同步日曆手動刪除：', { bookingId: bkId, eventId: evId });
   }
@@ -799,6 +958,8 @@ async function syncManuallyDeletedCalendarBookings(calendar, calendarItems, nowM
 
 export default async function handler() {
   const nowMs = Date.now();
+  const IS_TEST_SITE = isTestSiteRuntime();
+  const ALLOW_TEST_TO_PROD = isAllowTestToProdEnabled();
   const hasVapid = Boolean(process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY);
   if (hasVapid) {
     webpush.setVapidDetails(
@@ -825,14 +986,14 @@ export default async function handler() {
     const items = Array.isArray(listRes.data?.items) ? listRes.data.items : [];
 
     // 1. 檢查並同步日曆手動刪除嘅預約單（歸檔至已取消 + 刪除 TG / Discord 訊息）
-    const manualDeletedSynced = await syncManuallyDeletedCalendarBookings(calendar, items, nowMs).catch(() => 0);
+    const manualDeletedSynced = await syncManuallyDeletedCalendarBookings(calendar, items, nowMs, IS_TEST_SITE, ALLOW_TEST_TO_PROD).catch(() => 0);
 
     // 2. 檢查「的士預約」日曆內 30 分鐘內出發嘅預約單：
     //    (a) 未指派司機且尚未「已出貨」→ 每 5 分鐘提醒管理員直至已出貨（已指派司機則唔再響管理員）
     //    (b) 已指派司機但司機尚未按「已成功聯絡」→ 每 5 分鐘提醒該司機直至按下已成功聯絡
     const REMINDER30_COOLDOWN_MS = 4.5 * 60 * 1000;
 
-    function isPrivAssignedToDriver(priv, adminIdSet) {
+    function isPrivAssignedToDriver(priv, allAdminIdSet) {
       const st = String(priv.dispatchStatus || '').trim().toLowerCase();
       if (st === 'pending' || st === 'open' || st === 'released' || st === 'completed' || st === 'cancelled' || st === 'canceled') {
         return false;
@@ -896,11 +1057,29 @@ export default async function handler() {
       fcmTokensList = Array.isArray(allFcm) ? allFcm : [];
     }
 
-    const adminIdSet = new Set(
+    const allAdminIdSet = new Set(
       profilesList
         .filter((p) => p && p.is_active !== false && String(p.role || '').toLowerCase() === 'admin')
         .map((p) => String(p.id))
     );
+    const adminIdSet = new Set(
+      profilesList
+        .filter((p) => p && p.is_active !== false && String(p.role || '').toLowerCase() === 'admin' && isTestAccountProfile(p) === IS_TEST_SITE)
+        .map((p) => String(p.id))
+    );
+    function getAdminRecipientIdsForEvent(ev) {
+      const evIsTest = isTestCalendarEvent(ev);
+      if (evIsTest) {
+        return ALLOW_TEST_TO_PROD ? allAdminIdSet : adminIdSet;
+      }
+      return adminIdSet;
+    }
+    function canDriverReceiveEventPush(profile, ev) {
+      if (!profile || profile.is_active === false) return false;
+      const evIsTest = isTestCalendarEvent(ev);
+      if (!evIsTest) return !isTestAccountProfile(profile);
+      return ALLOW_TEST_TO_PROD ? true : isTestAccountProfile(profile);
+    }
 
     // 1.5 實時監察香港機場抵港航班（起點為機場且有航班編號）：
     //     降落前 3 小時至降落後 60 分鐘內自動查詢機管局實時狀態（若已埋閘 At gate 則無需再查），時間差距 >= 10 分鐘即自動更新日曆及發送通知
@@ -911,6 +1090,7 @@ export default async function handler() {
 
     const monitorFlightEvents = items.filter((ev) => {
       if (!isCalendarTaxiBookingEvent(ev)) return false;
+      if (!shouldSiteProcessEvent(ev, IS_TEST_SITE, ALLOW_TEST_TO_PROD)) return false;
       const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
       if (!isAirportFlightBooking(ev, priv)) return false;
       const st = String(priv.dispatchStatus || '').trim().toLowerCase();
@@ -966,7 +1146,7 @@ export default async function handler() {
         }
 
         if (parsed.targetMs !== null && Math.abs(parsed.targetMs - currentStartMs) >= FLIGHT_DIFF_THRESHOLD_MS) {
-          const lockKey = `rem30_lock:flight_upd:${ev.id}:${parsed.targetDate}_${parsed.targetTime}`;
+          const lockKey = `rem30_lock:${IS_TEST_SITE ? 'test:' : ''}flight_upd:${ev.id}:${parsed.targetDate}_${parsed.targetTime}`;
           const acquired = await tryAcquireDistributedPushLock(lockKey, nowMs);
           if (!acquired) continue;
 
@@ -1084,12 +1264,12 @@ export default async function handler() {
 
         const latestPrivAfterGate = (ev.extendedProperties && ev.extendedProperties.private) || priv;
         if (parsed.isAtGate && latestPrivAfterGate.flightAtGateExternalSent !== 'true') {
-          const extGateLockOk = await tryAcquireDistributedPushLock(`rem30_lock:atgate_ext:${ev.id}`, nowMs);
+          const extGateLockOk = await tryAcquireDistributedPushLock(`rem30_lock:${IS_TEST_SITE ? 'test:' : ''}atgate_ext:${ev.id}`, nowMs);
           if (extGateLockOk) {
             const gateTimeLabel = String(
               latestPrivAfterGate.flightAtGateTime || parsed.targetTime || getHkDatePartsFromMs(nowMs).time
             ).trim();
-            await sendAtGateExternalNotification(ev, latestPrivAfterGate, targetFlightNo, gateTimeLabel);
+            await sendAtGateExternalNotification(ev, latestPrivAfterGate, targetFlightNo, gateTimeLabel, { isTest: isTestCalendarEvent(ev), isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD, testRoute: latestPrivAfterGate.testRoute || '' });
             try {
               const markedPriv = { ...latestPrivAfterGate, flightAtGateExternalSent: 'true' };
               await calendar.events.patch({
@@ -1109,6 +1289,7 @@ export default async function handler() {
 
     const dueAdminBookings = items.filter((ev) => {
       if (!isCalendarTaxiBookingEvent(ev)) return false;
+      if (!shouldSiteProcessEvent(ev, IS_TEST_SITE, ALLOW_TEST_TO_PROD)) return false;
       const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
       const desc = String(ev.description || '');
       const st = String(priv.dispatchStatus || '').trim().toLowerCase();
@@ -1117,7 +1298,7 @@ export default async function handler() {
         return false;
       }
       // 已指派俾司機嘅預約單，管理員唔再收未出貨提示
-      if (isPrivAssignedToDriver(priv, adminIdSet)) return false;
+      if (isPrivAssignedToDriver(priv, allAdminIdSet)) return false;
 
       const isShipped =
         st === 'shipped' ||
@@ -1149,13 +1330,14 @@ export default async function handler() {
 
     const dueDriverContactBookings = items.filter((ev) => {
       if (!isCalendarTaxiBookingEvent(ev)) return false;
+      if (!shouldSiteProcessEvent(ev, IS_TEST_SITE, ALLOW_TEST_TO_PROD)) return false;
       const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
       const st = String(priv.dispatchStatus || '').trim().toLowerCase();
 
       if (st === 'completed' || st === 'cancelled' || st === 'canceled' || st === 'cancelled_by_customer' || Boolean(priv.completedAt)) {
         return false;
       }
-      if (!isPrivAssignedToDriver(priv, adminIdSet)) return false;
+      if (!isPrivAssignedToDriver(priv, allAdminIdSet)) return false;
 
       const rawContactedBy = String(priv.contactedByName || '').trim();
       const hasDriverContacted =
@@ -1258,6 +1440,7 @@ export default async function handler() {
     const NEW_MANUAL_WINDOW_MS = 60 * 60 * 1000;
     const newManualBookings = items.filter((ev) => {
       if (!isCalendarTaxiBookingEvent(ev)) return false;
+      if (!shouldSiteProcessEvent(ev, IS_TEST_SITE, ALLOW_TEST_TO_PROD)) return false;
       const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
       const desc = String(ev.description || '');
       const isWebsite =
@@ -1281,7 +1464,7 @@ export default async function handler() {
       const fiveMinSlot = Math.round(nowMs / (5 * 60 * 1000));
       const oneHourAgoIso = new Date(nowMs - 60 * 60 * 1000).toISOString();
       sbRequest(
-        `auth_rate_limits?rate_key=like.${encodeURIComponent('rem30_lock:%')}&updated_at=lt.${encodeURIComponent(oneHourAgoIso)}`,
+        `auth_rate_limits?rate_key=like.${encodeURIComponent(IS_TEST_SITE ? 'rem30_lock:test:%' : 'rem30_lock:%')}&updated_at=lt.${encodeURIComponent(oneHourAgoIso)}`,
         { method: 'DELETE' }
       ).catch(() => {});
 
@@ -1292,8 +1475,10 @@ export default async function handler() {
         const rawDropoff = String(priv.dropoff || '').trim();
         const routeSummary = `${rawPickup || '機場'} → ${rawDropoff || '未填終點'}`;
 
-        const recipientIds = new Set(adminIdSet);
-        if (isPrivAssignedToDriver(priv, adminIdSet)) {
+        const evIsTestNow = isTestCalendarEvent(ev);
+        const evTestPrefix = evIsTestNow ? '【測試】' : '';
+        const recipientIds = new Set(getAdminRecipientIdsForEvent(ev));
+        if (isPrivAssignedToDriver(priv, allAdminIdSet)) {
           const drvIdDirect = String(priv.assignedDriverId || '').trim();
           const drvCode = String(priv.assignedDriverLoginCode || '').trim().toLowerCase();
           const drvName = String(priv.assignedDriverName || '').trim().toLowerCase();
@@ -1305,7 +1490,7 @@ export default async function handler() {
               (drvName && String(p.display_name || '').trim().toLowerCase() === drvName)
             );
           });
-          const targetDriverId = matchedProfile ? String(matchedProfile.id) : drvIdDirect;
+          const targetDriverId = (matchedProfile && canDriverReceiveEventPush(matchedProfile, ev)) ? String(matchedProfile.id) : '';
           if (targetDriverId) recipientIds.add(targetDriverId);
         }
 
@@ -1313,7 +1498,7 @@ export default async function handler() {
         const targetFcm = fcmTokensList.filter((t) => recipientIds.has(String(t.user_id)));
         if (targetSubs.length === 0 && targetFcm.length === 0) continue;
 
-        const pushTitle = `✈️ 航班${changeWord}通知 ${flightNo} #${bookingId}`;
+        const pushTitle = `${evTestPrefix}✈️ 航班${changeWord}通知 ${flightNo} #${bookingId}`;
         const pushBody = `降落時間自動更新：${oldTimeDisplay} → ${newDateDisplay} ${newTimeDisplay}｜${routeSummary}`;
         const targetTab = (String(priv.dispatchStatus || '').trim().toLowerCase() === 'assigned' || Boolean(priv.assignedDriverName || priv.followedByName)) ? 'claimed' : 'bookings';
 
@@ -1348,7 +1533,7 @@ export default async function handler() {
       }
 
       for (const ev of newManualBookings) {
-        const acquired = await tryAcquireDistributedPushLock(`rem30_lock:manual:${ev.id}`, nowMs);
+        const acquired = await tryAcquireDistributedPushLock(`rem30_lock:${IS_TEST_SITE ? 'test:' : ''}manual:${ev.id}`, nowMs);
         if (!acquired) continue;
         const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
         const bookingId = String(buildManualCalendarCode(ev.id) || '').trim();
@@ -1374,11 +1559,14 @@ export default async function handler() {
           console.warn('[REMINDER-30M] 標記 manualPushSent 失敗：', bookingId, patchErr?.message || patchErr);
         }
 
-        const targetSubs = subsList.filter((s) => adminIdSet.has(String(s.user_id)));
-        const targetFcm = fcmTokensList.filter((t) => adminIdSet.has(String(t.user_id)));
+        const evIsTestNow = isTestCalendarEvent(ev);
+        const evTestPrefix = evIsTestNow ? '【測試】' : '';
+        const manualAdminSet = getAdminRecipientIdsForEvent(ev);
+        const targetSubs = subsList.filter((s) => manualAdminSet.has(String(s.user_id)));
+        const targetFcm = fcmTokensList.filter((t) => manualAdminSet.has(String(t.user_id)));
         if (targetSubs.length === 0 && targetFcm.length === 0) continue;
 
-        const pushTitle = `📅 新日曆預約單 #${bookingId}`;
+        const pushTitle = `${evTestPrefix}📅 新日曆預約單 #${bookingId}`;
         const pushBody = `${schedTime ? `${schedTime}｜` : ''}${rawSummary}`;
         const payload = JSON.stringify({
           title: pushTitle,
@@ -1411,7 +1599,7 @@ export default async function handler() {
       }
 
       for (const ev of dueAdminBookings) {
-        const acquired = await tryAcquireDistributedPushLock(`rem30_lock:admin:${ev.id}:${fiveMinSlot}`, nowMs);
+        const acquired = await tryAcquireDistributedPushLock(`rem30_lock:${IS_TEST_SITE ? 'test:' : ''}admin:${ev.id}:${fiveMinSlot}`, nowMs);
         if (!acquired) continue;
         const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
         const bookingId = String(priv.bookingId || buildManualCalendarCode(ev.id) || '').trim();
@@ -1449,19 +1637,22 @@ export default async function handler() {
           console.warn('[REMINDER-30M] 標記 reminder30LastSentAt 失敗：', bookingId, patchErr?.message || patchErr);
         }
 
-        const targetSubs = subsList.filter((s) => adminIdSet.has(String(s.user_id)));
-        const targetFcm = fcmTokensList.filter((t) => adminIdSet.has(String(t.user_id)));
+        const evIsTestNow = isTestCalendarEvent(ev);
+        const evTestPrefix = evIsTestNow ? '【測試】' : '';
+        const admSetForEv = getAdminRecipientIdsForEvent(ev);
+        const targetSubs = subsList.filter((s) => admSetForEv.has(String(s.user_id)));
+        const targetFcm = fcmTokensList.filter((t) => admSetForEv.has(String(t.user_id)));
         if (targetSubs.length === 0 && targetFcm.length === 0) continue;
 
         const isAirportFlight = isAirportFlightBooking(ev, priv);
         const flightNoUpper = String(priv.flightNo || '').trim().toUpperCase();
-        const pushTitle = isAirportFlight
+        const pushTitle = evTestPrefix + (isAirportFlight
           ? (prevCount >= 1
               ? `✈️ 航班已埋閘，請準備接機（未出貨催促）${flightNoUpper ? ` ${flightNoUpper}` : ''} #${bookingId}`
               : `✈️ 航班已埋閘，請準備接機${flightNoUpper ? ` ${flightNoUpper}` : ''} #${bookingId}`)
           : (prevCount >= 1
               ? `⏰ 未出貨催促${minutesLeft > 0 ? `（剩餘 ${minutesLeft} 分鐘）` : ''} #${bookingId}`
-              : `⏰ 預約單30分鐘內出發 #${bookingId}`);
+              : `⏰ 預約單30分鐘內出發 #${bookingId}`));
         const pushBody = `${schedTime ? `${schedTime}｜` : ''}${routeSummary}${fareText}`;
         const adminTtsText = isAirportFlight
           ? '航班已埋閘，請準備接機'
@@ -1499,7 +1690,7 @@ export default async function handler() {
       }
 
       for (const ev of dueDriverContactBookings) {
-        const acquired = await tryAcquireDistributedPushLock(`rem30_lock:driver:${ev.id}:${fiveMinSlot}`, nowMs);
+        const acquired = await tryAcquireDistributedPushLock(`rem30_lock:${IS_TEST_SITE ? 'test:' : ''}driver:${ev.id}:${fiveMinSlot}`, nowMs);
         if (!acquired) continue;
         const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
         const bookingId = String(priv.bookingId || buildManualCalendarCode(ev.id) || '').trim();
@@ -1514,7 +1705,7 @@ export default async function handler() {
             (drvName && String(p.display_name || '').trim().toLowerCase() === drvName)
           );
         });
-        const targetDriverId = matchedProfile ? String(matchedProfile.id) : drvIdDirect;
+        const targetDriverId = (matchedProfile && canDriverReceiveEventPush(matchedProfile, ev)) ? String(matchedProfile.id) : '';
         if (!targetDriverId) continue;
 
         const rawPickup = String(priv.pickup || '').trim();
@@ -1557,9 +1748,10 @@ export default async function handler() {
 
         const isAirportFlight = isAirportFlightBooking(ev, priv);
         const flightNoUpper = String(priv.flightNo || '').trim().toUpperCase();
-        const pushTitle = isAirportFlight
+        const evTestPrefix = isTestCalendarEvent(ev) ? '【測試】' : '';
+        const pushTitle = evTestPrefix + (isAirportFlight
           ? `✈️ 航班已埋閘，請準備接機並聯絡客人${flightNoUpper ? ` ${flightNoUpper}` : ''} #${bookingId}`
-          : `⏰ 請盡快聯絡預約客人${minutesLeft > 0 ? `（剩餘 ${minutesLeft} 分鐘）` : ''} #${bookingId}`;
+          : `⏰ 請盡快聯絡預約客人${minutesLeft > 0 ? `（剩餘 ${minutesLeft} 分鐘）` : ''} #${bookingId}`);
         const pushBody = `${schedTime ? `${schedTime}｜` : ''}${routeSummary}${fareText}`;
         const driverTtsText = isAirportFlight
           ? '航班已埋閘，請準備接機並聯絡客人'
