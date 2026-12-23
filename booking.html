@@ -2458,7 +2458,7 @@ function submitBooking(event) {
 
     pendingBookingData = {
         pickup: stripTunnelSuffix(routeData.pickup), dropoff: stripTunnelSuffix(routeData.dropoff), stopoverTexts: stopoverTexts,
-        flightNo: flightNo, flightAutoSwitchedArrivalTime: (orderType === 'instant' && flightAutoSwitchedToInstant && time) ? time : '',
+        flightNo: flightNo, flightAutoSwitchedArrivalTime: (orderType === 'instant' && flightAutoSwitchedToInstant && (date || time)) ? ([date, time].filter(Boolean).join(' ')) : '',
         date: date, time: time, timeStringFormatted: timeStringFormatted,
         passengers: passengers, passengerCount: passengerCount, luggages: luggages,
         hasPet: hasPet, hasWheelchair: hasWheelchair, remarks: remarks, surname: surname, title: title,
