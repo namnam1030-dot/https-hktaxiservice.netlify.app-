@@ -2824,7 +2824,14 @@ const UNIVERSITY_STATION_LAT = 22.4135;
 
 function getTuenMunRoadAvoidancePoint(pickupVal, dropoffVal, stopoverTexts, originLatLng) {
     const pLatLng = originLatLng || (routeData && routeData.pickupLat ? new google.maps.LatLng(routeData.pickupLat, routeData.pickupLng) : null);
-    const dLatLng = (routeData && routeData.dropoffLat ? new google.maps.LatLng(routeData.dropoffLat, routeData.dropoffLng) : null);
+    const dLatLng = (routeData && routeData.dropoffLat != null && routeData.dropoffLng != null)
+        ? new google.maps.LatLng(parseFloat(routeData.dropoffLat), parseFloat(routeData.dropoffLng))
+        : null;
+
+    const dropoffStr = String(dropoffVal || '');
+    const isDropoffLantauOrTungChung =
+        isLocationInLantau(dropoffStr, dLatLng) ||
+        /逸東|东涌|yat\s*tung|tung\s*chung/i.test(dropoffStr);
 
     if (selectedForcedTunnels.indexOf('屯門公路') >= 0) {
         const startZones = getLocationZone(pickupVal, pLatLng);
@@ -2842,6 +2849,7 @@ function getTuenMunRoadAvoidancePoint(pickupVal, dropoffVal, stopoverTexts, orig
     }
 
     if (selectedForcedTunnels.indexOf("大欖") >= 0 || selectedForcedTunnels.indexOf("屯赤") >= 0) return null;
+    if (isDropoffLantauOrTungChung) return null;
 
     const isFromSZ = pickupVal.includes("深圳灣") || pickupVal.includes("深圳湾");
     const isToSZ = dropoffVal.includes("深圳灣") || dropoffVal.includes("深圳湾");
@@ -2871,14 +2879,14 @@ function getTuenMunRoadAvoidancePoint(pickupVal, dropoffVal, stopoverTexts, orig
         return null;
     }
 
-    if (isLocationInNTW(pickupVal, originLatLng)) return null;
-    if (isLocationInNTW(dropoffVal, null)) return null;
+    if (isLocationInNTW(pickupVal, pLatLng)) return null;
+    if (isLocationInNTW(dropoffVal, dLatLng)) return null;
     for (let i = 0; i < stopoverTexts.length; i++) {
         if (isLocationInNTW(stopoverTexts[i], null)) return null;
     }
 
-    if (isLocationInLantau(pickupVal, originLatLng)) return null;
-    if (isLocationInLantau(dropoffVal, null)) return null;
+    if (isLocationInLantau(pickupVal, pLatLng)) return null;
+    if (isLocationInLantau(dropoffVal, dLatLng)) return null;
     for (let i = 0; i < stopoverTexts.length; i++) {
         if (isLocationInLantau(stopoverTexts[i], null)) return null;
     }
@@ -3710,7 +3718,7 @@ function displaySelectedRoute(directionsResult, routeIndex, isShenzhenBayRoute, 
     if (pathPoints.length > 0) {
         const polyline = new google.maps.Polyline({
             path: pathPoints,
-            strokeColor: '#FFF200',
+            strokeColor: '#2563EB',
             strokeWeight: 5,
             strokeOpacity: 0.9,
             map: map
