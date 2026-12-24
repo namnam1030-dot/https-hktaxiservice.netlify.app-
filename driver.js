@@ -13,7 +13,6 @@ const ORDER_SNAPSHOT_STORAGE_KEY = 'taxi_dispatch_order_snapshots_v1';
 const ORDER_MODIFIED_STORAGE_KEY = 'taxi_dispatch_order_modified_v1';
 const BOOKING_REMINDER30_STORAGE_KEY = 'taxi_dispatch_booking_rem30_v1';
 const DRIVER_CONTACT_REM_STORAGE_KEY = 'taxi_dispatch_driver_contact_rem_v1';
-const INSTANT_ATGATE_REM_STORAGE_KEY = 'taxi_dispatch_inst_atgate_rem_v1';
 const INSTANT_SHIPPED_STORAGE_KEY = 'taxi_dispatch_instant_shipped_v1';
 const CLEAN_BADGE_STATE_PREFIX = 'taxi_clean_badge_v2_';
 const RINGTONE_CHOICE_KEY = 'taxi_driver_ringtone_choice';
@@ -1030,62 +1029,9 @@ function isBookingAssignedToExternalDriver(bk) {
 function isAirportFlightBookingClient(bk) {
   if (!bk || typeof bk !== 'object') return false;
   const pickupText = String(bk.pickup || '').trim();
-  const flightNoText = extractBookingFlightNo(bk);
+  const flightNoText = String(bk.flightNo || bk.flight_no || '').trim();
   if (!pickupText || !flightNoText) return false;
   return /機場|机场|客運大樓|airport|hkia|\bT1\b/i.test(pickupText);
-}
-
-function isInstantOrderAssignedToExternalDriver(order) {
-  if (!order || typeof order !== 'object') return false;
-  if (isOrderCancelled(order) || String(order.status || '').toLowerCase() === 'completed') return false;
-  if (String(order.status || '').toLowerCase() === 'open') return false;
-  const claimedId = String(order.claimedBy?.id || '').trim();
-  const claimedName = String(order.claimedBy?.name || '').trim();
-  if (!claimedId && !claimedName) return false;
-  if (order.claimedByAdmin === true || order.claimedByAdmin === 'true') return false;
-  const isAdminProf = availableDrivers.some(d =>
-    String(d.role || '').toLowerCase() === 'admin' &&
-    ((claimedId && String(d.id || '') === claimedId) || (claimedName && String(d.name || '') === claimedName))
-  );
-  return !isAdminProf;
-}
-
-function getInstantOrderDueAlertInfo(order) {
-  if (!order || typeof order !== 'object') return null;
-  if (order.isBookingOrder || order.orderType === 'booking') return null;
-  if (isOrderCancelled(order) || String(order.status || '').toLowerCase() === 'completed') return null;
-  if (!isAirportFlightBookingClient(order) || !isFlightAtGateClient(order)) return null;
-
-  const isAdmin = isCurrentUserAdmin();
-  const isOpen = String(order.status || '').toLowerCase() === 'open';
-  const isShipped = isInstantOrderShipped(order);
-
-  if (isAdmin) {
-    if (isShipped || isInstantOrderAssignedToExternalDriver(order)) return null;
-    return {
-      isAirport: true,
-      badgeText: '已埋閘・待安排',
-      bannerText: '✈️ 航班已埋閘，請準備接機（未出貨）'
-    };
-  }
-
-  if (isOpen) {
-    return {
-      isAirport: true,
-      badgeText: '已埋閘・待接單',
-      bannerText: '✈️ 航班已埋閘，請準備接機'
-    };
-  }
-
-  if (isInstantOrderActiveInProgress(order) && isOrderAssignedToCurrentUser(order)) {
-    return {
-      isAirport: true,
-      badgeText: '已埋閘・請接機',
-      bannerText: '✈️ 航班已埋閘，請準備接機並聯絡客人'
-    };
-  }
-
-  return null;
 }
 
 function isFlightAtGateClient(bk) {
@@ -1280,8 +1226,8 @@ function getBookingModifiedTimeMs(bk) {
 }
 
 function compareUnreadModifiedFirst(a, b, fallbackComparator) {
-  const aDue = ((a?.isBookingOrder && getBookingDueAlertInfo(a)) || (!a?.isBookingOrder && getInstantOrderDueAlertInfo(a))) ? 1 : 0;
-  const bDue = ((b?.isBookingOrder && getBookingDueAlertInfo(b)) || (!b?.isBookingOrder && getInstantOrderDueAlertInfo(b))) ? 1 : 0;
+  const aDue = (a?.isBookingOrder && getBookingDueAlertInfo(a)) ? 1 : 0;
+  const bDue = (b?.isBookingOrder && getBookingDueAlertInfo(b)) ? 1 : 0;
   if (aDue !== bDue) return bDue - aDue;
   const aUnread = (a?.modifiedUnread || a?.newBookingUnread || a?.releasedPinUnread) ? 1 : 0;
   const bUnread = (b?.modifiedUnread || b?.newBookingUnread || b?.releasedPinUnread) ? 1 : 0;
@@ -1533,29 +1479,6 @@ function markReminderAlertsSeenForBucket(bucketKey) {
       dismissPendingVoiceAlertBanner();
     }
   }
-
-  if (bucketKey === 'open' || bucketKey === 'claimed') {
-    const instRemMap = readUserScopedStorageJsonMap(INSTANT_ATGATE_REM_STORAGE_KEY);
-    let instDirty = false;
-    (Array.isArray(orders) ? orders : []).forEach(ord => {
-      if (!ord || ord.isBookingOrder || !getInstantOrderDueAlertInfo(ord)) return;
-      const ordBucket = String(ord.status || '').toLowerCase() === 'open' ? 'open' : 'claimed';
-      if (ordBucket !== bucketKey) return;
-      const key = getOrderUniqueKey(ord);
-      if (!key || !instRemMap[key]) return;
-      const prev = instRemMap[key];
-      const normalized = typeof prev === 'number'
-        ? { lastMs: prev, count: 1, alertAtMs: prev, seenAtMs: 0 }
-        : Object.assign({ lastMs: 0, count: 0, alertAtMs: 0, seenAtMs: 0 }, prev || {});
-      normalized.seenAtMs = nowMs;
-      instRemMap[key] = normalized;
-      instDirty = true;
-    });
-    if (instDirty) writeUserScopedStorageJsonMap(INSTANT_ATGATE_REM_STORAGE_KEY, instRemMap);
-    if (pendingBlockedVoiceAlert && pendingBlockedVoiceAlert.targetTab === bucketKey) {
-      dismissPendingVoiceAlertBanner();
-    }
-  }
 }
 
 function getUnreadReminderBucketKeys(bucketKey) {
@@ -1594,25 +1517,6 @@ function getUnreadReminderBucketKeys(bucketKey) {
       const seenAtMs = typeof entry === 'number' ? 0 : Number(entry?.seenAtMs || 0);
       if (alertAtMs > seenAtMs) {
         result.push(getBookingBucketAlertKey(bk));
-      }
-    });
-    return result.filter(Boolean);
-  }
-
-  if (bucketKey === 'open' || bucketKey === 'claimed') {
-    const instRemMap = readUserScopedStorageJsonMap(INSTANT_ATGATE_REM_STORAGE_KEY);
-    const result = [];
-    (Array.isArray(orders) ? orders : []).forEach(ord => {
-      if (!ord || ord.isBookingOrder || !getInstantOrderDueAlertInfo(ord)) return;
-      const ordBucket = String(ord.status || '').toLowerCase() === 'open' ? 'open' : 'claimed';
-      if (ordBucket !== bucketKey) return;
-      const key = getOrderUniqueKey(ord);
-      if (!key || !instRemMap[key]) return;
-      const entry = instRemMap[key];
-      const alertAtMs = typeof entry === 'number' ? entry : Number(entry?.alertAtMs || entry?.lastMs || 0);
-      const seenAtMs = typeof entry === 'number' ? 0 : Number(entry?.seenAtMs || 0);
-      if (alertAtMs > seenAtMs) {
-        result.push(bucketKey === 'open' ? getOpenOrderAlertKey(ord) : key);
       }
     });
     return result.filter(Boolean);
@@ -5509,100 +5413,6 @@ function clearDriverBookingContactReminderLocal(...keys) {
   if (dirty) writeUserScopedStorageJsonMap(DRIVER_CONTACT_REM_STORAGE_KEY, remMap);
 }
 
-function clearInstantAtGateReminderLocal(...keys) {
-  const remMap = readUserScopedStorageJsonMap(INSTANT_ATGATE_REM_STORAGE_KEY);
-  let dirty = false;
-  keys.forEach(rawKey => {
-    const k = String(rawKey || '').trim();
-    if (k && Object.prototype.hasOwnProperty.call(remMap, k)) {
-      delete remMap[k];
-      dirty = true;
-    }
-  });
-  if (dirty) writeUserScopedStorageJsonMap(INSTANT_ATGATE_REM_STORAGE_KEY, remMap);
-}
-
-function checkInstantFlightAtGateReminders(allOrders) {
-  if (!currentUser) return { count: 0, isDriverRole: false, targetTab: '' };
-  const list = Array.isArray(allOrders) ? allOrders : [];
-  if (!list.length) return { count: 0, isDriverRole: false, targetTab: '' };
-  const nowMs = Date.now();
-  const isAdmin = isCurrentUserAdmin();
-  const isPageVisible = document.visibilityState === 'visible';
-  const remMap = readUserScopedStorageJsonMap(INSTANT_ATGATE_REM_STORAGE_KEY);
-  let triggered = 0;
-  let targetTab = '';
-  let dirty = false;
-
-  for (const ord of list) {
-    if (!ord || ord.isBookingOrder || ord.orderType === 'booking') continue;
-    const key = getOrderUniqueKey(ord);
-    if (!key) continue;
-
-    const alertInfo = getInstantOrderDueAlertInfo(ord);
-    const shouldAlert = Boolean(
-      alertInfo &&
-      (isAdmin || (isInstantOrderActiveInProgress(ord) && isOrderAssignedToCurrentUser(ord)))
-    );
-
-    if (!shouldAlert) {
-      if (Object.prototype.hasOwnProperty.call(remMap, key)) {
-        delete remMap[key];
-        dirty = true;
-      }
-      continue;
-    }
-
-    const ordBucket = String(ord.status || '').toLowerCase() === 'open' ? 'open' : 'claimed';
-    const prevEntry = remMap[key];
-    const lastMs = typeof prevEntry === 'number' ? prevEntry : Number(prevEntry?.lastMs || 0);
-    const prevCount = typeof prevEntry === 'number' ? 1 : Number(prevEntry?.count || 0);
-    let alertAtMs = typeof prevEntry === 'number' ? prevEntry : Number(prevEntry?.alertAtMs || prevEntry?.lastMs || 0);
-    let seenAtMs = typeof prevEntry === 'number' ? 0 : Number(prevEntry?.seenAtMs || 0);
-
-    const isDueForBadge = !alertAtMs || (nowMs - alertAtMs >= BOOKING_REMINDER30_REPEAT_MS);
-    const isDueForSound = isPageVisible && (!lastMs || (nowMs - lastMs >= BOOKING_REMINDER30_REPEAT_MS));
-
-    if (isDueForBadge) {
-      alertAtMs = nowMs;
-      if (currentTab === ordBucket && isPageVisible) {
-        seenAtMs = nowMs;
-      }
-      dirty = true;
-    }
-
-    if (isDueForSound) {
-      remMap[key] = {
-        lastMs: nowMs,
-        count: prevCount + 1,
-        alertAtMs: alertAtMs || nowMs,
-        seenAtMs: (currentTab === ordBucket) ? nowMs : seenAtMs
-      };
-      dirty = true;
-      triggered += 1;
-      if (!targetTab) targetTab = ordBucket;
-    } else if (isDueForBadge) {
-      remMap[key] = {
-        lastMs,
-        count: prevCount,
-        alertAtMs,
-        seenAtMs
-      };
-    }
-  }
-
-  Object.keys(remMap).forEach(k => {
-    const entry = remMap[k];
-    const ts = typeof entry === 'number' ? entry : Math.max(Number(entry?.lastMs || 0), Number(entry?.alertAtMs || 0));
-    if (ts > 0 && nowMs - ts > SEVEN_DAYS_MS) {
-      delete remMap[k];
-      dirty = true;
-    }
-  });
-  if (dirty) writeUserScopedStorageJsonMap(INSTANT_ATGATE_REM_STORAGE_KEY, remMap);
-  return { count: triggered, isDriverRole: !isAdmin, targetTab: targetTab || 'open' };
-}
-
 function handleNewBookingAlerts(allBookings) {
   if (bookingsError) return 0;
   const admin = isCurrentUserAdmin();
@@ -5972,8 +5782,6 @@ async function refreshOrders() {
       const upcomingRemCount = upcomingRemInfo.count || 0;
       const driverContactRemInfo = checkDriverBookingContactReminders(bookings);
       const driverContactRemCount = driverContactRemInfo.count || 0;
-      const instantAtGateRemInfo = checkInstantFlightAtGateReminders(orders);
-      const instantAtGateRemCount = instantAtGateRemInfo.count || 0;
       const alertEvents = [];
       if (newInstantCount > 0) {
         alertEvents.push({ category: 'instant', voiceType: 'instant' });
@@ -5995,13 +5803,6 @@ async function refreshOrders() {
           category: 'driver_contact',
           voiceType: driverContactRemInfo.hasAirportAtGate ? 'driver_airport_at_gate' : 'driver_contact',
           targetTab: 'bookings'
-        });
-      }
-      if (instantAtGateRemCount > 0) {
-        alertEvents.push({
-          category: instantAtGateRemInfo.isDriverRole ? 'driver_contact' : 'unshipped',
-          voiceType: instantAtGateRemInfo.isDriverRole ? 'driver_airport_at_gate' : 'airport_at_gate',
-          targetTab: instantAtGateRemInfo.targetTab || 'open'
         });
       }
       if (liveModifiedCount > 0) {
@@ -6505,7 +6306,6 @@ function extractExtraCustomerFields(order) {
     order.isManualCalendarBooking ||
     /^\[預約單\b/.test(String(order.remarks || '').trim())
   );
-  const hasFlightHeaderBox = isBookingCard || Boolean(extractBookingFlightNo(order));
 
   const rawMessage = getOrderRawMessage(order);
   if (rawMessage) {
@@ -6521,7 +6321,7 @@ function extractExtraCustomerFields(order) {
         const rawVal = kvMatch[2].trim();
         const plainKey = rawKey.replace(/^[^\u4e00-\u9fffA-Za-z0-9]+/u, '').trim();
         const canonicalKey = normalizeCanonicalFieldKey(rawKey);
-        if (hasFlightHeaderBox && (canonicalKey === 'date' || canonicalKey === 'time' || canonicalKey === 'flight')) {
+        if (isBookingCard && (canonicalKey === 'date' || canonicalKey === 'time' || canonicalKey === 'flight')) {
           continue;
         }
         if (rawKey && rawVal && !/^(起點|終點|中途站\d*|車款|預約車款|收費模式|預計車費|預計車費總額|備注|備註|聯絡人|電話)$/i.test(plainKey)) {
@@ -6557,7 +6357,7 @@ function extractExtraCustomerFields(order) {
     paxNum === 1 ||
     /^(?:1(?:\s*(?:人|位|pax))?|一人|一位)$/i.test(String(passengersVal ?? '').trim());
 
-  if (!hasFlightHeaderBox) {
+  if (!isBookingCard) {
     addItem('📅 日期', dateVal);
     addItem(flightVal ? '⏰ 降落時間' : '⏰ 時間', timeVal);
     addItem('✈️ 航班編號', flightVal);
@@ -7795,40 +7595,13 @@ function buildOrderCardHtml(order, isAdmin) {
     isManualCalOrder
   );
   const schedFromRemMatch = String(order.remarks || '').match(/^\[預約單\s+([^\]]+)\]/);
-  const orderFlightNo = extractBookingFlightNo(order);
-  let rawInstantArrivalVal = '';
-  if (!isBookingCardOrder && orderFlightNo) {
-    const rawMsgForFlight = getOrderRawMessage(order);
-    const arrMatch = rawMsgForFlight.match(/(?:⏰\s*)?(?:降落時間|Arrival\s*Time)[：:]\s*([^\n]+)/i);
-    if (arrMatch && arrMatch[1]) {
-      rawInstantArrivalVal = arrMatch[1].trim();
-    } else if (order.flightLive && order.flightLive.scheduledTime) {
-      rawInstantArrivalVal = order.flightLive.scheduledTime;
-    }
-    if (rawInstantArrivalVal && /^\d{1,2}:\d{2}$/.test(rawInstantArrivalVal) && order.createdAtIso) {
-      const createdDt = new Date(order.createdAtIso);
-      if (!Number.isNaN(createdDt.getTime())) {
-        const hkDateOnly = formatDateParts24Hk(createdDt, true).split(' ')[0];
-        if (hkDateOnly) rawInstantArrivalVal = `${hkDateOnly} ${rawInstantArrivalVal}`;
-      }
-    }
-  }
   const bookingTimeVal = normalize24HourTimeStr(
     [order.date, order.time].filter(Boolean).join(' ') ||
     order.startDisplay ||
-    (schedFromRemMatch && schedFromRemMatch[1] ? schedFromRemMatch[1].trim() : '') ||
-    rawInstantArrivalVal
+    (schedFromRemMatch && schedFromRemMatch[1] ? schedFromRemMatch[1].trim() : '')
   );
-  const bookingTimeBoxHtml = ((isBookingCardOrder && bookingTimeVal) || Boolean(orderFlightNo))
-    ? buildBookingTimeBoxHtml(order, bookingTimeVal || '-')
-    : '';
-  const instantDueAlertInfo = (!isBookingCardOrder && !isCancelled && order.status !== 'completed')
-    ? getInstantOrderDueAlertInfo(order)
-    : null;
-  const instantDueAlertBannerHtml = instantDueAlertInfo
-    ? `<div class="due-alert-banner is-airport">
-         <span><i class="fa-solid fa-bell fa-shake"></i> ${escapeDriverHtml(instantDueAlertInfo.bannerText)}</span>
-       </div>`
+  const bookingTimeBoxHtml = (isBookingCardOrder && bookingTimeVal)
+    ? buildBookingTimeBoxHtml(order, bookingTimeVal)
     : '';
   const stripContactForDriverDone = (txt) => String(txt || '')
     .split(/\r?\n/)
@@ -7873,7 +7646,7 @@ function buildOrderCardHtml(order, isAdmin) {
     : '';
 
   return `
-    <div class="order-card ${escapeDriverHtml(visualStatus)} ${hasOrderModifiedUnread ? 'has-modified-unread' : ''} ${instantDueAlertInfo ? 'has-due-alert' : ''}">
+    <div class="order-card ${escapeDriverHtml(visualStatus)} ${hasOrderModifiedUnread ? 'has-modified-unread' : ''}">
       <div class="order-header">
         <div class="order-header-top">
           <div class="order-header-left">
@@ -7889,7 +7662,6 @@ function buildOrderCardHtml(order, isAdmin) {
         ${ordSubHtml}
       </div>
 
-      ${instantDueAlertBannerHtml}
       ${orderModifiedBoxHtml}
       ${auditSectionHtml}
       ${driverTrackSection}
@@ -8049,7 +7821,6 @@ async function adminAssignOrder(bookingId, targetDriverLoginCode, mode = 'assign
       alert(data.error || '指派失敗');
       return;
     }
-    clearInstantAtGateReminderLocal(bookingId);
     recordLocalOrderAudit(bookingId, 'claimed', driver?.name || targetDriverLoginCode);
     await refreshOrders();
   } catch (e) {
@@ -8177,8 +7948,6 @@ async function shippedOrder(bookingId) {
       return;
     }
     setInstantOrderShippedLocal(targetId, actorName, actorPhone);
-    clearInstantAtGateReminderLocal(targetId);
-    dismissPendingVoiceAlertBanner();
     recordLocalOrderAudit(targetId, 'shipped', actorName);
     switchTab('claimed');
     await refreshOrders();
@@ -8259,7 +8028,6 @@ async function completeOrder(bookingId, options = {}) {
     ].filter(Boolean)));
     keysToRecord.forEach(k => {
       clearInstantOrderShippedLocal(k);
-      clearInstantAtGateReminderLocal(k);
       recordLocalOrderAudit(k, 'completed', actorName, '', {
         byAdmin: Boolean(adminActor || options?.fromAdminManage)
       });
@@ -8291,7 +8059,6 @@ async function cancelOrder(bookingId) {
       return;
     }
     clearInstantOrderShippedLocal(bookingId);
-    clearInstantAtGateReminderLocal(bookingId);
     recordLocalOrderAudit(bookingId, 'cancelled', currentUser.name);
     await refreshOrders();
   } catch (e) {
