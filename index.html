@@ -2823,24 +2823,42 @@ const NORTH_NTW_WAYPOINT = { lat: 22.482000, lng: 114.060000 };
 const UNIVERSITY_STATION_LAT = 22.4135;
 
 function getTuenMunRoadAvoidancePoint(pickupVal, dropoffVal, stopoverTexts, originLatLng) {
-    const pLatLng = originLatLng || (routeData && routeData.pickupLat ? new google.maps.LatLng(routeData.pickupLat, routeData.pickupLng) : null);
+    const pLatLng = originLatLng || (routeData && routeData.pickupLat != null && routeData.pickupLng != null
+        ? new google.maps.LatLng(parseFloat(routeData.pickupLat), parseFloat(routeData.pickupLng))
+        : null);
     const dLatLng = (routeData && routeData.dropoffLat != null && routeData.dropoffLng != null)
         ? new google.maps.LatLng(parseFloat(routeData.dropoffLat), parseFloat(routeData.dropoffLng))
         : null;
 
+    const pickupStr = String(pickupVal || '');
     const dropoffStr = String(dropoffVal || '');
+    const stopsArr = Array.isArray(stopoverTexts) ? stopoverTexts : [];
+
+    const isFromSZ = pickupStr.includes("深圳灣") || pickupStr.includes("深圳湾") || /shenzhen\s*bay/i.test(pickupStr);
+    const isToSZ = dropoffStr.includes("深圳灣") || dropoffStr.includes("深圳湾") || /shenzhen\s*bay/i.test(dropoffStr);
+    const stopoverHasSZ = stopsArr.some(s => s.includes("深圳灣") || s.includes("深圳湾") || /shenzhen\s*bay/i.test(s));
+
+    const isPickupLantauOrTungChung =
+        isLocationInLantau(pickupStr, pLatLng) ||
+        /逸東|东涌|yat\s*tung|tung\s*chung/i.test(pickupStr);
     const isDropoffLantauOrTungChung =
         isLocationInLantau(dropoffStr, dLatLng) ||
         /逸東|东涌|yat\s*tung|tung\s*chung/i.test(dropoffStr);
+    const stopoverHasLantauOrTungChung = stopsArr.some(s =>
+        isLocationInLantau(s, null) || /逸東|东涌|yat\s*tung|tung\s*chung/i.test(s)
+    );
+
+    // 雙向豁免：深圳灣 ↔ 逸東／東涌路線唔插屯門公路／屯盛街避開點
+    if ((isFromSZ && (isDropoffLantauOrTungChung || stopoverHasLantauOrTungChung)) ||
+        (isToSZ && (isPickupLantauOrTungChung || stopoverHasLantauOrTungChung))) {
+        return null;
+    }
 
     if (selectedForcedTunnels.indexOf('屯門公路') >= 0) {
         const startZones = getLocationZone(pickupVal, pLatLng);
         const endZones = getLocationZone(dropoffVal, dLatLng);
         const isStartEast = startZones.includes('NTE') || startZones.includes('NTE_S') || startZones.includes('KLN');
         const isEndEast = endZones.includes('NTE') || endZones.includes('NTE_S') || endZones.includes('KLN');
-
-        const isFromSZ = pickupVal.includes("深圳灣") || pickupVal.includes("深圳湾");
-        const isToSZ = dropoffVal.includes("深圳灣") || dropoffVal.includes("深圳湾");
 
         if (isStartEast && isEndEast && !isFromSZ && !isToSZ) {
             return null;
@@ -2849,11 +2867,6 @@ function getTuenMunRoadAvoidancePoint(pickupVal, dropoffVal, stopoverTexts, orig
     }
 
     if (selectedForcedTunnels.indexOf("大欖") >= 0 || selectedForcedTunnels.indexOf("屯赤") >= 0) return null;
-    if (isDropoffLantauOrTungChung) return null;
-
-    const isFromSZ = pickupVal.includes("深圳灣") || pickupVal.includes("深圳湾");
-    const isToSZ = dropoffVal.includes("深圳灣") || dropoffVal.includes("深圳湾");
-    const stopoverHasSZ = stopoverTexts.some(s => s.includes("深圳灣") || s.includes("深圳湾"));
 
     if (!isFromSZ && !isToSZ && !stopoverHasSZ) return null;
 
@@ -2873,22 +2886,22 @@ function getTuenMunRoadAvoidancePoint(pickupVal, dropoffVal, stopoverTexts, orig
         return NORTH_NTW_WAYPOINT;
     }
 
-    const isFromHG = pickupVal.includes("皇崗") || pickupVal.includes("皇岗");
-    const isToHG = dropoffVal.includes("皇崗") || dropoffVal.includes("皇岗");
+    const isFromHG = pickupStr.includes("皇崗") || pickupStr.includes("皇岗");
+    const isToHG = dropoffStr.includes("皇崗") || dropoffStr.includes("皇岗");
     if ((isFromHG && isToSZ) || (isFromHG && isFromSZ)) {
         return null;
     }
 
     if (isLocationInNTW(pickupVal, pLatLng)) return null;
     if (isLocationInNTW(dropoffVal, dLatLng)) return null;
-    for (let i = 0; i < stopoverTexts.length; i++) {
-        if (isLocationInNTW(stopoverTexts[i], null)) return null;
+    for (let i = 0; i < stopsArr.length; i++) {
+        if (isLocationInNTW(stopsArr[i], null)) return null;
     }
 
     if (isLocationInLantau(pickupVal, pLatLng)) return null;
     if (isLocationInLantau(dropoffVal, dLatLng)) return null;
-    for (let i = 0; i < stopoverTexts.length; i++) {
-        if (isLocationInLantau(stopoverTexts[i], null)) return null;
+    for (let i = 0; i < stopsArr.length; i++) {
+        if (isLocationInLantau(stopsArr[i], null)) return null;
     }
 
     return TUEN_MUN_ROAD_POINT;
