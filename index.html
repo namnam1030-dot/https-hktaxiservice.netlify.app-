@@ -2854,6 +2854,11 @@ function getTuenMunRoadAvoidancePoint(pickupVal, dropoffVal, stopoverTexts, orig
         return null;
     }
 
+    // 雙向豁免：由深圳灣出發且未指定「屯門公路」時，直接交由 Google 規劃最快路線，唔硬塞屯門公路／屯盛街點
+    if (isFromSZ && selectedForcedTunnels.indexOf('屯門公路') < 0) {
+        return null;
+    }
+
     if (selectedForcedTunnels.indexOf('屯門公路') >= 0) {
         const startZones = getLocationZone(pickupVal, pLatLng);
         const endZones = getLocationZone(dropoffVal, dLatLng);
