@@ -117,7 +117,45 @@ async function fetchHkiaArrivalFlightsCached(dateStr) {
   }
 }
 
-function buildHkiaLiveInfoFromMatch(matchedFlight, fetchedAtIso) {
+function formatFlightElapsedHk(diffMs) {
+  const mins = Math.max(0, Math.floor(diffMs / 60000));
+  if (mins < 1) return '剛剛';
+  if (mins < 60) return `${mins} 分鐘`;
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem > 0 ? `${hrs} 小時 ${rem} 分鐘` : `${hrs} 小時`;
+}
+
+function parseHkiaStatusTimestampMs(rawStatus, baseDateStr, schedTime) {
+  const status = String(rawStatus || '').trim();
+  const timeMatch = status.match(/(\d{1,2}):(\d{2})/);
+  if (!timeMatch) return null;
+  const hh = String(timeMatch[1]).padStart(2, '0');
+  const mm = String(timeMatch[2]).padStart(2, '0');
+  const timeStr = `${hh}:${mm}`;
+
+  let dateStr = String(baseDateStr || '').trim();
+  const fullDateMatch = status.match(/\((\d{2})\/(\d{2})\/(\d{4})\)/);
+  if (fullDateMatch) {
+    dateStr = `${fullDateMatch[3]}-${fullDateMatch[2]}-${fullDateMatch[1]}`;
+  } else if (dateStr && schedTime) {
+    const normSched = schedTime.length === 5 ? `${schedTime}:00` : schedTime;
+    const schedMs = Date.parse(`${dateStr}T${normSched}+08:00`);
+    const sameDayMs = Date.parse(`${dateStr}T${timeStr}:00+08:00`);
+    if (Number.isFinite(schedMs) && Number.isFinite(sameDayMs)) {
+      if (sameDayMs - schedMs < -6 * 60 * 60 * 1000) {
+        dateStr = getHkDatePartsFromMsServer(schedMs + 24 * 60 * 60 * 1000).date;
+      } else if (sameDayMs - schedMs > 18 * 60 * 60 * 1000) {
+        dateStr = getHkDatePartsFromMsServer(schedMs - 24 * 60 * 60 * 1000).date;
+      }
+    }
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return null;
+  const ms = Date.parse(`${dateStr}T${timeStr}:00+08:00`);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function buildHkiaLiveInfoFromMatch(matchedFlight, fetchedAtIso, matchedDateStr = '') {
   const rawStatus = String(matchedFlight?.status || '').trim();
   const schedTime = String(matchedFlight?.time || '').trim();
   const baggage = String(matchedFlight?.baggage || '').trim();
@@ -127,24 +165,41 @@ function buildHkiaLiveInfoFromMatch(matchedFlight, fetchedAtIso) {
   const statusTime = timeMatch ? timeMatch[1].padStart(5, '0') : '';
   const dateSuffixMatch = rawStatus.match(/\((\d{2}\/\d{2})\/\d{4}\)/);
   const dateSuffix = dateSuffixMatch ? ` (${dateSuffixMatch[1]})` : '';
+  const statusTimeMs = parseHkiaStatusTimestampMs(rawStatus, matchedDateStr, schedTime);
+  const nowMs = Date.now();
 
   let state = 'scheduled';
   let label = schedTime ? `按原定時間 ${schedTime}` : '按原定時間';
+  let arrivedAtMs = null;
+  let estAtMs = null;
 
   if (/^At gate\b/i.test(rawStatus)) {
     state = 'at_gate';
-    label = statusTime ? `已埋閘 ${statusTime}${dateSuffix}` : '已埋閘';
+    arrivedAtMs = statusTimeMs;
+    if (Number.isFinite(arrivedAtMs) && nowMs >= arrivedAtMs) {
+      label = `已抵港 ${formatFlightElapsedHk(nowMs - arrivedAtMs)}`;
+    } else {
+      label = statusTime ? `已抵港 ${statusTime}${dateSuffix}` : '已抵港';
+    }
   } else if (/^Landed\b/i.test(rawStatus)) {
     state = 'landed';
-    label = statusTime ? `已降落 ${statusTime}${dateSuffix}` : '已降落';
+    arrivedAtMs = statusTimeMs;
+    if (Number.isFinite(arrivedAtMs) && nowMs >= arrivedAtMs) {
+      label = `已抵港 ${formatFlightElapsedHk(nowMs - arrivedAtMs)}`;
+    } else {
+      label = statusTime ? `已抵港 ${statusTime}${dateSuffix}` : '已抵港';
+    }
   } else if (/^Approaching\b/i.test(rawStatus)) {
     state = 'approaching';
+    estAtMs = statusTimeMs;
     label = statusTime ? `即將降落 ${statusTime}` : '即將降落';
   } else if (/^Est at\b/i.test(rawStatus)) {
     state = 'est';
+    estAtMs = statusTimeMs;
     label = statusTime ? `預計抵港 ${statusTime}${dateSuffix}` : rawStatus;
   } else if (/^Delayed\b/i.test(rawStatus)) {
     state = 'delayed';
+    estAtMs = statusTimeMs;
     label = statusTime ? `航班延誤 ${statusTime}${dateSuffix}` : '航班延誤';
   } else if (/^Cancelled\b/i.test(rawStatus)) {
     state = 'cancelled';
@@ -154,6 +209,7 @@ function buildHkiaLiveInfoFromMatch(matchedFlight, fetchedAtIso) {
     label = '轉飛其他機場';
   } else if (rawStatus) {
     state = 'est';
+    estAtMs = statusTimeMs;
     label = rawStatus;
   }
 
@@ -163,6 +219,8 @@ function buildHkiaLiveInfoFromMatch(matchedFlight, fetchedAtIso) {
     rawStatus,
     scheduledTime: schedTime,
     estTime: statusTime,
+    arrivedAtMs,
+    estAtMs,
     baggage,
     hall,
     stand,
@@ -243,17 +301,19 @@ async function enrichBookingsWithLiveHkia(bookings) {
 
     let matched = findMatch(primary.list);
     let usedFetch = primary;
+    let usedDateStr = dateStr;
     if (!matched && prevDateStr) {
       const prevRes = hkiaMap.get(prevDateStr) || { ok: false, list: [], fetchedAtIso: null };
       const prevMatched = findMatch(prevRes.list);
       if (prevMatched) {
         matched = prevMatched;
         usedFetch = prevRes;
+        usedDateStr = prevDateStr;
       }
     }
 
     if (matched) {
-      const liveInfo = buildHkiaLiveInfoFromMatch(matched, usedFetch.fetchedAtIso);
+      const liveInfo = buildHkiaLiveInfoFromMatch(matched, usedFetch.fetchedAtIso, usedDateStr);
       bk.flightLive = liveInfo;
       if (liveInfo.state === 'at_gate') {
         if (!bk.flightLastStatus) bk.flightLastStatus = liveInfo.rawStatus || 'At gate';
