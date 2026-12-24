@@ -733,7 +733,20 @@
 
 <script>
 const DISPATCH_API_URL = '/.netlify/functions/dispatch';
-const DRIVERS_STORAGE_KEY = 'taxi_dispatch_drivers_v1';
+const DRIVERS_STORAGE_KEY_BASE = 'taxi_dispatch_drivers_v1';
+let lastDriversSyncSource = 'local'; // 'backend' | 'local'
+
+function isTestCodeClient(code) {
+  const c = String(code || '').trim().toLowerCase();
+  return /^([1-9])\1{3}$/.test(c);
+}
+
+function getDriversStorageKey() {
+  const u = getCurrentUserFromSession();
+  if (!u || !u.id) return DRIVERS_STORAGE_KEY_BASE + '_guest';
+  const mode = (u.role === 'admin' && isTestCodeClient(u.loginCode)) ? 'test_admin' : (isTestCodeClient(u.loginCode) ? 'test_driver' : 'prod');
+  return `${DRIVERS_STORAGE_KEY_BASE}_${mode}_${u.id}`;
+}
 const DRIVER_ADMIN_UNLOCK_KEY = 'taxi_driver_admin_unlocked_v1';
 const DRIVER_ADMIN_PIN_SESSION_KEY = 'taxi_driver_admin_pin_v1';
 const DEFAULT_DRIVER_ADMIN_PIN = '852852';
@@ -1044,23 +1057,25 @@ function normalizeDriverItem(item, i = 0) {
 }
 
 function loadDrivers() {
+  const key = getDriversStorageKey();
   try {
-    const raw = localStorage.getItem(DRIVERS_STORAGE_KEY);
+    const raw = localStorage.getItem(key);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
+      if (Array.isArray(parsed)) {
         drivers = parsed.map((d, idx) => normalizeDriverItem(d, idx)).filter(d => d.name);
+        lastDriversSyncSource = 'local';
         return;
       }
     }
   } catch (e) {}
-  drivers = INITIAL_DRIVERS.map((d, idx) => normalizeDriverItem(d, idx));
-  saveDriversLocal();
+  drivers = [];
+  lastDriversSyncSource = 'local';
 }
 
 function saveDriversLocal() {
   try {
-    localStorage.setItem(DRIVERS_STORAGE_KEY, JSON.stringify(drivers));
+    localStorage.setItem(getDriversStorageKey(), JSON.stringify(drivers));
   } catch (e) {}
 }
 
@@ -1071,20 +1086,27 @@ function updateBanner(msg) {
 
 async function syncFromBackend() {
   const user = getCurrentUserFromSession();
-  if (!user || !user.id) return;
+  if (!user || !user.id) {
+    updateBanner('未偵測到登入帳號，現顯示本機暫存；建議先喺接單中心登入再重新載入。');
+    return;
+  }
+  updateBanner(`正在同步後端帳號名冊（${user.name || user.loginCode}）...`);
   try {
-    const res = await fetch(`${DISPATCH_API_URL}?userId=${encodeURIComponent(user.id)}`);
+    const res = await fetch(`${DISPATCH_API_URL}?userId=${encodeURIComponent(user.id)}&_t=${Date.now()}`, { cache: 'no-store' });
     const data = await res.json().catch(() => ({}));
     if (res.ok && data.success && Array.isArray(data.drivers)) {
-      const normalized = data.drivers.map((d, idx) => normalizeDriverItem(d, idx)).filter(d => d.name);
-      if (normalized.length > 0) {
-        drivers = normalized;
-        saveDriversLocal();
-        renderDrivers();
-      }
-      updateBanner('已同步最新後端司機與帳號名冊。');
+      drivers = data.drivers.map((d, idx) => normalizeDriverItem(d, idx)).filter(d => d.name);
+      lastDriversSyncSource = 'backend';
+      saveDriversLocal();
+      renderDrivers();
+      const modeLabel = isTestCodeClient(user.loginCode) ? '測試分流' : '正式分流';
+      updateBanner(`已同步後端名冊（${modeLabel} · ${user.loginCode}），共 ${drivers.length} 個帳號。`);
+    } else {
+      updateBanner(`後端同步失敗（${data.error || res.status}），現顯示本機暫存。`);
     }
-  } catch (e) {}
+  } catch (e) {
+    updateBanner('未能連線後端，現顯示本機暫存。');
+  }
 }
 
 async function postAdminAction(action, extraPayload = {}) {
@@ -1467,6 +1489,7 @@ function updateThemeLabel() {
 updateThemeLabel();
 
 (function initGate() {
+  try { localStorage.removeItem(DRIVERS_STORAGE_KEY_BASE); } catch (e) {}
   let unlockedInSession = false;
   let savedPin = '';
   try {
