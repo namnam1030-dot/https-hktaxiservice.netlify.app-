@@ -240,7 +240,7 @@ function getHkDatePartsFromMs(ms) {
 async function fetchHkiaArrivalFlightsByDate(dateStr) {
   const cleanDate = String(dateStr || '').trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) return [];
-  const url = `https://www.hongkongairport.com/flightinfo-rest/rest/flights/past?date=${encodeURIComponent(cleanDate)}&lang=en&cargo=false&arrival=true`;
+  const url = `https://www.hongkongairport.com/flightinfo-rest/rest/flights/past?date=${encodeURIComponent(cleanDate)}&lang=en&cargo=false&arrival=true&_t=${Date.now()}`;
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 8000);
@@ -248,7 +248,8 @@ async function fetchHkiaArrivalFlightsByDate(dateStr) {
       cache: 'no-store',
       headers: {
         Accept: 'application/json',
-        'Cache-Control': 'no-cache',
+        'Cache-Control': 'no-cache, no-store, max-age=0',
+        Pragma: 'no-cache',
         'User-Agent': 'HKTaxiDispatch/1.0'
       },
       signal: controller.signal
@@ -463,13 +464,28 @@ async function sendAtGateExternalNotification(ev, priv, flightNo, gateTimeDispla
   const phoneLinks = formatIntlPhoneForExternal(priv.phone || priv.customerPhone || '');
   const remarks = String(priv.remarks || '').trim();
   const editUrl = bookingId ? `https://hktaxiservice.netlify.app/booking.html?edit=${encodeURIComponent(bookingId)}` : '';
+  const triggerMode = String(options.triggerMode || 'at_gate').trim().toLowerCase();
+  const isLandedMode = triggerMode === 'landed';
+  const isFallbackMode = triggerMode === 'eta_fallback';
+  const headlineText = isLandedMode
+    ? '【航班已降落，請準備接機】'
+    : (isFallbackMode ? '【航班預計已抵港，請準備接機】' : '【航班已埋閘，請準備接機】');
+  const timeIcon = isLandedMode ? '🛬' : (isFallbackMode ? '⏰' : '🚪');
+  const timeTagDisplay = isLandedMode
+    ? (gateTimeDisplay || '已降落')
+    : (isFallbackMode ? (gateTimeDisplay ? `預計 ${gateTimeDisplay}` : '預計已抵港') : (gateTimeDisplay || '已埋閘'));
+  const timeDetailLine = isLandedMode
+    ? `🛬 降落時間：${gateTimeDisplay || '已降落'}`
+    : (isFallbackMode
+        ? `⏰ 預計降落：${gateTimeDisplay || '-'}（機管局尚未更新狀態）`
+        : `🚪 埋閘時間：${gateTimeDisplay || '已埋閘'}`);
 
   const commonLines = [
     `📍 起點：${pickup}`,
     ...(stopovers ? [`🛑 中途站：${stopovers}`] : []),
     ...(dropoffLine ? [`🏁 終點：${dropoffLine}`] : []),
     `✈️ 航班編號：${flightNo}`,
-    `🚪 埋閘時間：${gateTimeDisplay || '已埋閘'}`,
+    timeDetailLine,
     ...(carType ? [`🚘 預約車款：${carType}`] : []),
     ...(fareMode ? [`💎 收費模式：${fareMode}`] : []),
     ...(fareVal && Number(fareVal) > 0 ? [`💰 預計車費總額：HK$${fareVal}`] : []),
@@ -480,7 +496,7 @@ async function sendAtGateExternalNotification(ev, priv, flightNo, gateTimeDispla
 
   if (dcWebhook) {
     const dcLines = [
-      `${testPrefix}✈️ **【航班已埋閘，請準備接機】** | 🚪 ${gateTimeDisplay || '已埋閘'}`,
+      `${testPrefix}✈️ **${headlineText}** | ${timeIcon} ${timeTagDisplay}`,
       '',
       ...commonLines,
       ...(contactName || phoneLinks.tel
@@ -501,7 +517,7 @@ async function sendAtGateExternalNotification(ev, priv, flightNo, gateTimeDispla
 
   if (tgToken && tgChatId) {
     const tgLines = [
-      `${testPrefix}✈️ <b>【航班已埋閘，請準備接機】</b> | 🚪 <b>${escapeHtmlBasic(gateTimeDisplay || '已埋閘')}</b>`,
+      `${testPrefix}✈️ <b>${escapeHtmlBasic(headlineText)}</b> | ${timeIcon} <b>${escapeHtmlBasic(timeTagDisplay)}</b>`,
       '',
       ...commonLines.map(escapeHtmlBasic),
       ...(contactName || phoneLinks.tel
@@ -1103,9 +1119,11 @@ export default async function handler() {
     }
 
     // 1.5 實時監察香港機場抵港航班（起點為機場且有航班編號）：
-    //     降落前 3 小時至降落後 60 分鐘內自動查詢機管局實時狀態（若已埋閘 At gate 則無需再查），時間差距 >= 10 分鐘即自動更新日曆及發送通知
+    //     降落前 3 小時至降落後 120 分鐘內自動查詢機管局實時狀態，時間差距 >= 10 分鐘即自動靜默更新日曆；
+    //     一旦機管局顯示「已降落 (Landed)」或「已埋閘 (At gate)」，或已過最新預計降落時間 10 分鐘（保底），即觸發接機通知
     const FLIGHT_DIFF_THRESHOLD_MS = 10 * 60 * 1000;
-    const hkiaAtGateEventIds = new Set();
+    const AIRPORT_FALLBACK_PAST_ETA_MS = 10 * 60 * 1000;
+    const hkiaTriggerStateByEventId = new Map();
     const flightUpdateNotices = [];
     let flightAutoUpdatedCount = 0;
 
@@ -1176,10 +1194,44 @@ export default async function handler() {
             dayFlightsCount: dayFlights.length,
             matched: false
           });
+          const savedSt = String(priv.flightLastStatus || '').trim();
+          const isSavedCancelledOrDiverted = /^(?:Cancelled|Diverted)\b/i.test(savedSt);
+          if (!isSavedCancelledOrDiverted && (nowMs - currentStartMs) >= AIRPORT_FALLBACK_PAST_ETA_MS) {
+            const fbMode = /^At gate\b/i.test(savedSt)
+              ? 'at_gate'
+              : (/^Landed\b/i.test(savedSt) ? 'landed' : 'eta_fallback');
+            const fbTimeLabel = String(priv.flightAtGateTime || curHk.time || '').trim();
+            hkiaTriggerStateByEventId.set(String(ev.id), { mode: fbMode, timeDisplay: fbTimeLabel });
+            if (priv.flightAtGateExternalSent !== 'true') {
+              const extFallbackLockOk = await tryAcquireDistributedPushLock(`rem30_lock:${IS_TEST_SITE ? 'test:' : ''}atgate_ext:${ev.id}`, nowMs);
+              if (extFallbackLockOk) {
+                await sendAtGateExternalNotification(ev, priv, targetFlightNo, fbTimeLabel, {
+                  isTest: isTestCalendarEvent(ev),
+                  isTestSite: IS_TEST_SITE,
+                  allowTestToProd: ALLOW_TEST_TO_PROD,
+                  testRoute: priv.testRoute || '',
+                  triggerMode: fbMode
+                });
+                try {
+                  const markedPrivFb = { ...priv, flightAtGateExternalSent: 'true' };
+                  await calendar.events.patch({
+                    calendarId: process.env.GOOGLE_CALENDAR_ID,
+                    eventId: ev.id,
+                    resource: { extendedProperties: { private: markedPrivFb } },
+                    sendUpdates: 'none'
+                  });
+                  ev.extendedProperties = { ...(ev.extendedProperties || {}), private: markedPrivFb };
+                } catch (markErr) {
+                  console.warn('[REMINDER-30M FALLBACK EXT MARK ERR]', targetFlightNo, markErr?.message || markErr);
+                }
+              }
+            }
+          }
           continue;
         }
 
         const parsed = parseHkiaStatusTime(matchedFlight.status, curHk.date, matchedFlight.time || curHk.time);
+        const isDiverted = /^Diverted\b/i.test(String(parsed.status || '').trim());
         const baggageBeltStr = isValidBaggageBeltVal(matchedFlight.baggage) ? String(matchedFlight.baggage).trim() : '';
         console.log('[REMINDER-30M FLIGHT CHECK]', {
           bookingId: priv.bookingId || ev.id,
@@ -1188,13 +1240,11 @@ export default async function handler() {
           matched: true,
           hkiaStatus: matchedFlight.status || '',
           isAtGate: parsed.isAtGate,
+          isLanded: parsed.isLanded,
           baggage: baggageBeltStr,
           targetTime: parsed.targetTime || ''
         });
         let didPatchForTimeChange = false;
-        if (parsed.isAtGate) {
-          hkiaAtGateEventIds.add(String(ev.id));
-        }
 
         const shouldTryTimeUpdate = parsed.targetMs !== null && Math.abs(parsed.targetMs - currentStartMs) >= FLIGHT_DIFF_THRESHOLD_MS;
         const acquiredTimeUpd = shouldTryTimeUpdate
@@ -1288,9 +1338,11 @@ export default async function handler() {
           }
         }
 
-        const needAtGatePatch = parsed.isAtGate && !didPatchForTimeChange && !/^At gate\b/i.test(String(priv.flightLastStatus || '').trim());
+        const prevStatusClean = String(priv.flightLastStatus || '').trim();
+        const needAtGatePatch = parsed.isAtGate && !didPatchForTimeChange && !/^At gate\b/i.test(prevStatusClean);
+        const needLandedPatch = !parsed.isAtGate && parsed.isLanded && !didPatchForTimeChange && !/^(?:At gate|Landed)\b/i.test(prevStatusClean);
         const needBaggagePatch = parsed.isAtGate && Boolean(baggageBeltStr) && !priv.flightBaggageAt;
-        if (needAtGatePatch || (needBaggagePatch && !didPatchForTimeChange)) {
+        if (needAtGatePatch || needLandedPatch || (needBaggagePatch && !didPatchForTimeChange)) {
           try {
             const gateNowIso = new Date(nowMs).toISOString();
             const latestPrivBeforeGate = (ev.extendedProperties && ev.extendedProperties.private) || priv;
@@ -1303,11 +1355,13 @@ export default async function handler() {
               ...latestPrivBeforeGate,
               flightLastStatus: parsed.status,
               flightUpdatedAt: gateNowIso,
-              flightAtGateTime: latestPrivBeforeGate.flightAtGateTime || (parsed.targetTime || getHkDatePartsFromMs(nowMs).time),
-              flightAtGateAt: latestPrivBeforeGate.flightAtGateAt || gateNowIso,
-              ...(baggageBeltStr ? {
-                flightBaggageBelt: latestPrivBeforeGate.flightBaggageBelt || baggageBeltStr,
-                flightBaggageAt: resolvedBaggageAtIso
+              ...(parsed.isAtGate ? {
+                flightAtGateTime: latestPrivBeforeGate.flightAtGateTime || (parsed.targetTime || getHkDatePartsFromMs(nowMs).time),
+                flightAtGateAt: latestPrivBeforeGate.flightAtGateAt || gateNowIso,
+                ...(baggageBeltStr ? {
+                  flightBaggageBelt: latestPrivBeforeGate.flightBaggageBelt || baggageBeltStr,
+                  flightBaggageAt: resolvedBaggageAtIso
+                } : {})
               } : {})
             };
             await calendar.events.patch({
@@ -1323,13 +1377,41 @@ export default async function handler() {
         }
 
         const latestPrivAfterGate = (ev.extendedProperties && ev.extendedProperties.private) || priv;
-        if (parsed.isAtGate && latestPrivAfterGate.flightAtGateExternalSent !== 'true') {
+        const effectiveStartMsAfterUpdate = parseBookingStartMs(ev, latestPrivAfterGate) ?? currentStartMs;
+        const refEtaMs = (!parsed.isAtGate && !parsed.isLanded && parsed.targetMs !== null)
+          ? Math.max(effectiveStartMsAfterUpdate, parsed.targetMs)
+          : effectiveStartMsAfterUpdate;
+
+        let resolvedTriggerMode = '';
+        let resolvedTriggerTime = '';
+        if (parsed.isAtGate) {
+          resolvedTriggerMode = 'at_gate';
+          resolvedTriggerTime = String(latestPrivAfterGate.flightAtGateTime || parsed.targetTime || getHkDatePartsFromMs(nowMs).time).trim();
+        } else if (parsed.isLanded) {
+          resolvedTriggerMode = 'landed';
+          resolvedTriggerTime = String(parsed.targetTime || getHkDatePartsFromMs(nowMs).time).trim();
+        } else if (!parsed.isCancelled && !isDiverted && Number.isFinite(refEtaMs) && (nowMs - refEtaMs) >= AIRPORT_FALLBACK_PAST_ETA_MS) {
+          resolvedTriggerMode = 'eta_fallback';
+          resolvedTriggerTime = String(parsed.targetTime || getHkDatePartsFromMs(refEtaMs).time).trim();
+        }
+
+        if (resolvedTriggerMode) {
+          hkiaTriggerStateByEventId.set(String(ev.id), {
+            mode: resolvedTriggerMode,
+            timeDisplay: resolvedTriggerTime
+          });
+        }
+
+        if (resolvedTriggerMode && latestPrivAfterGate.flightAtGateExternalSent !== 'true') {
           const extGateLockOk = await tryAcquireDistributedPushLock(`rem30_lock:${IS_TEST_SITE ? 'test:' : ''}atgate_ext:${ev.id}`, nowMs);
           if (extGateLockOk) {
-            const gateTimeLabel = String(
-              latestPrivAfterGate.flightAtGateTime || parsed.targetTime || getHkDatePartsFromMs(nowMs).time
-            ).trim();
-            await sendAtGateExternalNotification(ev, latestPrivAfterGate, targetFlightNo, gateTimeLabel, { isTest: isTestCalendarEvent(ev), isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD, testRoute: latestPrivAfterGate.testRoute || '' });
+            await sendAtGateExternalNotification(ev, latestPrivAfterGate, targetFlightNo, resolvedTriggerTime, {
+              isTest: isTestCalendarEvent(ev),
+              isTestSite: IS_TEST_SITE,
+              allowTestToProd: ALLOW_TEST_TO_PROD,
+              testRoute: latestPrivAfterGate.testRoute || '',
+              triggerMode: resolvedTriggerMode
+            });
             try {
               const markedPriv = { ...latestPrivAfterGate, flightAtGateExternalSent: 'true' };
               await calendar.events.patch({
@@ -1345,6 +1427,17 @@ export default async function handler() {
           }
         }
       }
+    }
+
+    function resolveAirportTriggerModeForEvent(ev, priv, startMs) {
+      const liveTrig = hkiaTriggerStateByEventId.get(String(ev.id));
+      if (liveTrig && liveTrig.mode) return liveTrig.mode;
+      const lastSt = String(priv.flightLastStatus || '').trim();
+      if (/^At gate\b/i.test(lastSt)) return 'at_gate';
+      if (/^Landed\b/i.test(lastSt)) return 'landed';
+      if (/^(?:Cancelled|Diverted)\b/i.test(lastSt)) return '';
+      if (startMs !== null && (nowMs - startMs) >= AIRPORT_FALLBACK_PAST_ETA_MS) return 'eta_fallback';
+      return '';
     }
 
     const dueAdminBookings = items.filter((ev) => {
@@ -1370,12 +1463,10 @@ export default async function handler() {
       if (startMs === null) return false;
       const isAirportFlight = isAirportFlightBooking(ev, priv);
       if (isAirportFlight) {
-        // 機場起點且有航班編號：只喺機管局顯示已埋閘（At gate）後先開始每 5 分鐘提示，直至行李輸送帶起計 1 小時
-        const isHkiaAtGate =
-          hkiaAtGateEventIds.has(String(ev.id)) ||
-          /^At gate\b/i.test(String(priv.flightLastStatus || '').trim());
+        // 機場起點且有航班編號：機管局顯示已降落／已埋閘，或已過預計降落時間 10 分鐘（保底）後開始每 5 分鐘提示
+        const triggerMode = resolveAirportTriggerModeForEvent(ev, priv, startMs);
         const airportCutoffMs = resolveAirportReminderCutoffMs(startMs, priv);
-        if (!isHkiaAtGate || nowMs > airportCutoffMs) return false;
+        if (!triggerMode || nowMs > airportCutoffMs) return false;
       } else {
         const diffMs = startMs - nowMs;
         if (!(diffMs > 0 && diffMs <= 30 * 60 * 1000)) return false;
@@ -1409,11 +1500,9 @@ export default async function handler() {
       if (startMs === null) return false;
       const isAirportFlight = isAirportFlightBooking(ev, priv);
       if (isAirportFlight) {
-        const isHkiaAtGate =
-          hkiaAtGateEventIds.has(String(ev.id)) ||
-          /^At gate\b/i.test(String(priv.flightLastStatus || '').trim());
+        const triggerMode = resolveAirportTriggerModeForEvent(ev, priv, startMs);
         const airportCutoffMs = resolveAirportReminderCutoffMs(startMs, priv);
-        if (!isHkiaAtGate || nowMs > airportCutoffMs) return false;
+        if (!triggerMode || nowMs > airportCutoffMs) return false;
       } else {
         const diffMs = startMs - nowMs;
         if (!(diffMs > 0 && diffMs <= 30 * 60 * 1000)) return false;
@@ -1705,17 +1794,21 @@ export default async function handler() {
         if (targetSubs.length === 0 && targetFcm.length === 0) continue;
 
         const isAirportFlight = isAirportFlightBooking(ev, priv);
+        const airportTriggerMode = isAirportFlight ? resolveAirportTriggerModeForEvent(ev, priv, startMs) : '';
+        const airportPhrase = airportTriggerMode === 'landed'
+          ? '航班已降落，請準備接機'
+          : (airportTriggerMode === 'eta_fallback' ? '航班預計已抵港，請準備接機' : '航班已埋閘，請準備接機');
         const flightNoUpper = String(priv.flightNo || '').trim().toUpperCase();
         const pushTitle = evTestPrefix + (isAirportFlight
           ? (prevCount >= 1
-              ? `✈️ 航班已埋閘，請準備接機（未出貨催促）${flightNoUpper ? ` ${flightNoUpper}` : ''} #${bookingId}`
-              : `✈️ 航班已埋閘，請準備接機${flightNoUpper ? ` ${flightNoUpper}` : ''} #${bookingId}`)
+              ? `✈️ ${airportPhrase}（未出貨催促）${flightNoUpper ? ` ${flightNoUpper}` : ''} #${bookingId}`
+              : `✈️ ${airportPhrase}${flightNoUpper ? ` ${flightNoUpper}` : ''} #${bookingId}`)
           : (prevCount >= 1
               ? `⏰ 未出貨催促${minutesLeft > 0 ? `（剩餘 ${minutesLeft} 分鐘）` : ''} #${bookingId}`
               : `⏰ 預約單30分鐘內出發 #${bookingId}`));
         const pushBody = `${schedTime ? `${schedTime}｜` : ''}${routeSummary}${fareText}`;
         const adminTtsText = isAirportFlight
-          ? '航班已埋閘，請準備接機'
+          ? airportPhrase
           : (prevCount >= 1 ? '有未出貨預約訂單即將出發，請盡快出貨' : '有預約訂單將於三十分鐘內出發，請盡快跟進');
         const targetTab = (String(priv.dispatchStatus || '').trim().toLowerCase() === 'assigned' || Boolean(priv.assignedDriverName || priv.followedByName)) ? 'claimed' : 'bookings';
 
@@ -1807,14 +1900,18 @@ export default async function handler() {
         if (targetSubs.length === 0 && targetFcm.length === 0) continue;
 
         const isAirportFlight = isAirportFlightBooking(ev, priv);
+        const airportTriggerMode = isAirportFlight ? resolveAirportTriggerModeForEvent(ev, priv, startMs) : '';
+        const driverAirportPhrase = airportTriggerMode === 'landed'
+          ? '航班已降落，請準備接機並聯絡客人'
+          : (airportTriggerMode === 'eta_fallback' ? '航班預計已抵港，請準備接機並聯絡客人' : '航班已埋閘，請準備接機並聯絡客人');
         const flightNoUpper = String(priv.flightNo || '').trim().toUpperCase();
         const evTestPrefix = isTestCalendarEvent(ev) ? '【測試】' : '';
         const pushTitle = evTestPrefix + (isAirportFlight
-          ? `✈️ 航班已埋閘，請準備接機並聯絡客人${flightNoUpper ? ` ${flightNoUpper}` : ''} #${bookingId}`
+          ? `✈️ ${driverAirportPhrase}${flightNoUpper ? ` ${flightNoUpper}` : ''} #${bookingId}`
           : `⏰ 請盡快聯絡預約客人${minutesLeft > 0 ? `（剩餘 ${minutesLeft} 分鐘）` : ''} #${bookingId}`);
         const pushBody = `${schedTime ? `${schedTime}｜` : ''}${routeSummary}${fareText}`;
         const driverTtsText = isAirportFlight
-          ? '航班已埋閘，請準備接機並聯絡客人'
+          ? driverAirportPhrase
           : '有預約訂單將於三十分鐘內出發，尚未聯絡客人，請盡快聯絡';
         const payload = JSON.stringify({
           title: pushTitle,
