@@ -62,6 +62,7 @@
 
 <link rel="preconnect" href="https://cdnjs.cloudflare.com">
 <link rel="preconnect" href="https://maps.googleapis.com">
+<link rel="preconnect" href="https://maps.gstatic.com" crossorigin>
 
 <title>車費預計結果 | 八五折的士 | 路線規劃 | 24小時網約的士</title>
 <meta name="description" content="查看您的士路線規劃同預計車費。系統自動偵測隧道費，支援八五折優惠。24小時機場口岸接送，豪華六座位的士。">
@@ -182,6 +183,11 @@ let currentRouteResults = null;
 let routeOverlays = [];
 
 let _originLatLngCache = null;
+let _routeRequestSeq = 0;
+let _tunnelDebounceTimer = null;
+let _sharedGeocoder = null;
+let _sharedPlacesService = null;
+const _locationResolveCache = new Map();
 
 const TUEN_MUN_ROAD_POINT = { lat: 22.365444, lng: 114.050028 };
 
@@ -864,13 +870,23 @@ function toggleTunnel(name) {
         selectedForcedTunnels.push(name);
     }
     renderTunnelButtons();
-    calculateFareWithGoogle();
+    if (_tunnelDebounceTimer) clearTimeout(_tunnelDebounceTimer);
+    _tunnelDebounceTimer = setTimeout(() => {
+        _tunnelDebounceTimer = null;
+        calculateFareWithGoogle();
+    }, 300);
 }
 
-// 找出路線點列中，距離目標坐標 <= radius 米嘅最早/最晚索引
-function findMatchingIndices(pathPoints, targetLatLng, radiusMeters) {
+// 找出路線點列中，距離目標坐標 <= radius 米嘅最早/最晚索引（先用經緯度外框快速篩選，結果與全量距離計算完全一致）
+function findMatchingIndices(pathPoints, targetLatLng, radiusMeters, lats, lngs) {
     const indices = [];
+    const tLat = targetLatLng.lat();
+    const tLng = targetLatLng.lng();
+    const degMargin = (radiusMeters / 90000) + 0.002;
     for (let i = 0; i < pathPoints.length; i++) {
+        const pLat = lats ? lats[i] : pathPoints[i].lat();
+        const pLng = lngs ? lngs[i] : pathPoints[i].lng();
+        if (Math.abs(pLat - tLat) > degMargin || Math.abs(pLng - tLng) > degMargin) continue;
         const dist = google.maps.geometry.spherical.computeDistanceBetween(pathPoints[i], targetLatLng);
         if (dist <= radiusMeters) {
             indices.push(i);
@@ -879,21 +895,37 @@ function findMatchingIndices(pathPoints, targetLatLng, radiusMeters) {
     return indices;
 }
 
-// 檢查某組方向點位（start -> end）係咪按先後次序經過同一組兩個點
-function hasPassedOrderedPair(pathPoints, pair) {
+// 檢查某組方向點位（start -> end）係咪按先後次序經過同一組兩個點（找到第一個 start 後提早中斷檢查 end）
+function hasPassedOrderedPair(pathPoints, pair, lats, lngs) {
     const radius = pair.radius || 150;
-    const startPt = new google.maps.LatLng(pair.start.lat, pair.start.lng);
-    const endPt = new google.maps.LatLng(pair.end.lat, pair.end.lng);
+    const degMargin = (radius / 90000) + 0.002;
+    if (!pair._startLatLng) pair._startLatLng = new google.maps.LatLng(pair.start.lat, pair.start.lng);
+    if (!pair._endLatLng) pair._endLatLng = new google.maps.LatLng(pair.end.lat, pair.end.lng);
 
-    const startIndices = findMatchingIndices(pathPoints, startPt, radius);
-    const endIndices = findMatchingIndices(pathPoints, endPt, radius);
+    const sLat = pair.start.lat, sLng = pair.start.lng;
+    const eLat = pair.end.lat, eLng = pair.end.lng;
 
-    if (startIndices.length === 0 || endIndices.length === 0) {
-        return false;
+    let firstStartIdx = -1;
+    for (let i = 0; i < pathPoints.length; i++) {
+        const pLat = lats ? lats[i] : pathPoints[i].lat();
+        const pLng = lngs ? lngs[i] : pathPoints[i].lng();
+        if (Math.abs(pLat - sLat) > degMargin || Math.abs(pLng - sLng) > degMargin) continue;
+        if (google.maps.geometry.spherical.computeDistanceBetween(pathPoints[i], pair._startLatLng) <= radius) {
+            firstStartIdx = i;
+            break;
+        }
     }
+    if (firstStartIdx < 0) return false;
 
-    const firstStartIdx = startIndices[0];
-    return endIndices.some(endIdx => endIdx > firstStartIdx);
+    for (let j = firstStartIdx + 1; j < pathPoints.length; j++) {
+        const pLat = lats ? lats[j] : pathPoints[j].lat();
+        const pLng = lngs ? lngs[j] : pathPoints[j].lng();
+        if (Math.abs(pLat - eLat) > degMargin || Math.abs(pLng - eLng) > degMargin) continue;
+        if (google.maps.geometry.spherical.computeDistanceBetween(pathPoints[j], pair._endLatLng) <= radius) {
+            return true;
+        }
+    }
+    return false;
 }
 
 function checkTunnelsForRoute(route, isDiscount = false) {
@@ -913,7 +945,9 @@ function checkTunnelsForRoute(route, isDiscount = false) {
             if (leg.start_location) pts.push(leg.start_location);
             if (leg.steps) {
                 leg.steps.forEach(step => {
-                    if (step.path) pts = pts.concat(step.path);
+                    if (step.path) {
+                        for (let k = 0; k < step.path.length; k++) pts.push(step.path[k]);
+                    }
                 });
             }
             if (leg.end_location) pts.push(leg.end_location);
@@ -926,14 +960,26 @@ function checkTunnelsForRoute(route, isDiscount = false) {
 
     const tunnelCounts = new Map();
     legPointSets.forEach(pts => {
+        const len = pts.length;
+        const lats = new Float64Array(len);
+        const lngs = new Float64Array(len);
+        for (let i = 0; i < len; i++) {
+            lats[i] = pts[i].lat();
+            lngs[i] = pts[i].lng();
+        }
+
         tunnelDatabase.forEach(tunnel => {
             let triggered = false;
             if (Array.isArray(tunnel.directionalPairs) && tunnel.directionalPairs.length > 0) {
-                triggered = tunnel.directionalPairs.some(pair => hasPassedOrderedPair(pts, pair));
+                triggered = tunnel.directionalPairs.some(pair => hasPassedOrderedPair(pts, pair, lats, lngs));
             } else {
-                let tunnelLatLng = new google.maps.LatLng(tunnel.lat, tunnel.lng);
-                for (let i = 0; i < pts.length; i++) {
-                    let distance = google.maps.geometry.spherical.computeDistanceBetween(pts[i], tunnelLatLng);
+                if (!tunnel._latLng) tunnel._latLng = new google.maps.LatLng(tunnel.lat, tunnel.lng);
+                const tLat = tunnel.lat;
+                const tLng = tunnel.lng;
+                const degMargin = (tunnel.radius / 90000) + 0.002;
+                for (let i = 0; i < len; i++) {
+                    if (Math.abs(lats[i] - tLat) > degMargin || Math.abs(lngs[i] - tLng) > degMargin) continue;
+                    let distance = google.maps.geometry.spherical.computeDistanceBetween(pts[i], tunnel._latLng);
                     if (distance <= tunnel.radius) { triggered = true; break; }
                 }
             }
@@ -1015,20 +1061,53 @@ function calculateFareWithGoogle() {
     let isShenzhenBayRoute = pickupVal.includes("深圳灣") || dropoffVal.includes("深圳灣") || stopoverTexts.some(s => s.includes("深圳灣"));
     let isHuanggangRoute = pickupVal.includes("皇崗") || pickupVal.includes("皇岗") || dropoffVal.includes("皇崗") || dropoffVal.includes("皇岗") || stopoverTexts.some(s => s.includes("皇崗") || s.includes("皇岗"));
 
+    const reqId = ++_routeRequestSeq;
     if (stopoverTexts.length > 0) {
-        calculateWithSegments(pickupVal, dropoffVal, stopoverTexts, isShenzhenBayRoute, isHuanggangRoute);
+        calculateWithSegments(pickupVal, dropoffVal, stopoverTexts, isShenzhenBayRoute, isHuanggangRoute, reqId);
     } else {
-        calculateSingleRequest(pickupVal, dropoffVal, stopoverTexts, isShenzhenBayRoute, isHuanggangRoute);
+        calculateSingleRequest(pickupVal, dropoffVal, stopoverTexts, isShenzhenBayRoute, isHuanggangRoute, reqId);
     }
 }
 
-function geocodeAddressToLatLng(address) {
+function getSharedGeocoder() {
+    if (!_sharedGeocoder && window.google && google.maps.Geocoder) {
+        _sharedGeocoder = new google.maps.Geocoder();
+    }
+    return _sharedGeocoder;
+}
+
+function getSharedPlacesService() {
+    if (!_sharedPlacesService && window.google && google.maps.places && google.maps.places.PlacesService) {
+        _sharedPlacesService = new google.maps.places.PlacesService(document.createElement('div'));
+    }
+    return _sharedPlacesService;
+}
+
+function geocodePlaceIdToLatLng(placeId) {
     return new Promise((resolve) => {
+        const geocoder = getSharedGeocoder();
+        if (!placeId || !geocoder) return resolve(null);
+        geocoder.geocode({ placeId: placeId }, function(results, status) {
+            if (status === 'OK' && results && results[0] && results[0].geometry) {
+                resolve(results[0].geometry.location);
+            } else {
+                resolve(null);
+            }
+        });
+    });
+}
+
+function geocodeAddressToLatLng(address) {
+    const cacheKey = 'addr:' + String(address || '').trim();
+    if (_locationResolveCache.has(cacheKey)) {
+        return _locationResolveCache.get(cacheKey);
+    }
+    const promise = new Promise((resolve) => {
         if (!window.google) return resolve(address);
 
-        if (google.maps.places && google.maps.places.PlacesService) {
-            var dummyDiv = document.createElement('div');
-            var service = new google.maps.places.PlacesService(dummyDiv);
+        const service = getSharedPlacesService();
+        const geocoder = getSharedGeocoder();
+        if (service) {
             service.textSearch({
                 query: address,
                 location: new google.maps.LatLng(22.3193, 114.1694),
@@ -1037,57 +1116,80 @@ function geocodeAddressToLatLng(address) {
             }, function(results, status) {
                 if (status === google.maps.places.PlacesServiceStatus.OK && results && results[0] && results[0].geometry) {
                     resolve(results[0].geometry.location);
+                } else if (geocoder) {
+                    geocoder.geocode({ address: address, region: 'HK', language: 'zh-HK', componentRestrictions: { country: 'HK' } }, function(gResults, gStatus) {
+                        if (gStatus === 'OK' && gResults && gResults[0] && gResults[0].geometry) {
+                            resolve(gResults[0].geometry.location);
+                        } else {
+                            resolve(address);
+                        }
+                    });
                 } else {
-                    if (google.maps.Geocoder) {
-                        var geocoder = new google.maps.Geocoder();
-                        geocoder.geocode({ address: address, region: 'HK', language: 'zh-HK', componentRestrictions: { country: 'HK' } }, function(gResults, gStatus) {
-                            if (gStatus === 'OK' && gResults && gResults[0] && gResults[0].geometry) {
-                                resolve(gResults[0].geometry.location);
-                            } else {
-                                resolve(address);
-                            }
-                        });
-                    } else {
-                        resolve(address);
-                    }
+                    resolve(address);
                 }
             });
-        } else if (google.maps.Geocoder) {
-             var geocoder = new google.maps.Geocoder();
-             geocoder.geocode({ address: address, region: 'HK', language: 'zh-HK', componentRestrictions: { country: 'HK' } }, function(results, status) {
-                 if (status === 'OK' && results && results[0] && results[0].geometry) {
-                     resolve(results[0].geometry.location);
-                 } else {
-                     resolve(address);
-                 }
-             });
+        } else if (geocoder) {
+            geocoder.geocode({ address: address, region: 'HK', language: 'zh-HK', componentRestrictions: { country: 'HK' } }, function(results, status) {
+                if (status === 'OK' && results && results[0] && results[0].geometry) {
+                    resolve(results[0].geometry.location);
+                } else {
+                    resolve(address);
+                }
+            });
         } else {
             resolve(address);
         }
     });
+    _locationResolveCache.set(cacheKey, promise);
+    return promise;
 }
 
-async function getLocationObjectAsync(textVal, isPickup, placeIdKey, latKey, lngKey) {
+// ⭐ 統一解析地點（支援直接傳入 placeId / lat / lng 或從 routeData 讀取，並快取避免重複查 API）
+async function resolvePointLocation(textVal, isPickup, placeId, latVal, lngVal) {
     var norm = normalizeLocation(textVal, isPickup);
     if (typeof norm !== 'string') return norm;
 
-    if (routeData && routeData[latKey] != null && routeData[lngKey] != null) {
-        return new google.maps.LatLng(routeData[latKey], routeData[lngKey]);
+    if (latVal != null && lngVal != null && !isNaN(parseFloat(latVal)) && !isNaN(parseFloat(lngVal))) {
+        return new google.maps.LatLng(parseFloat(latVal), parseFloat(lngVal));
     }
 
-    if (routeData && routeData[placeIdKey]) {
+    if (placeId) {
         if (isPickup) {
+            const pidKey = 'pid:' + placeId;
+            if (!_locationResolveCache.has(pidKey)) {
+                _locationResolveCache.set(pidKey, geocodePlaceIdToLatLng(placeId));
+            }
+            const pidLoc = await _locationResolveCache.get(pidKey);
+            if (pidLoc) return pidLoc;
             return await geocodeAddressToLatLng(textVal);
         }
-        return { placeId: routeData[placeIdKey] };
+        return { placeId: placeId };
     }
 
     return await geocodeAddressToLatLng(textVal);
 }
 
-async function calculateSingleRequest(pickupVal, dropoffVal, stopoverTexts, isShenzhenBayRoute, isHuanggangRoute) {
-    let targetPickup = await getLocationObjectAsync(pickupVal, true, 'pickupPlaceId', 'pickupLat', 'pickupLng');
-    let targetDropoff = await getLocationObjectAsync(dropoffVal, false, 'dropoffPlaceId', 'dropoffLat', 'dropoffLng');
+async function getLocationObjectAsync(textVal, isPickup, placeIdKey, latKey, lngKey) {
+    const placeId = (routeData && placeIdKey) ? routeData[placeIdKey] : '';
+    const latVal = (routeData && latKey) ? routeData[latKey] : null;
+    const lngVal = (routeData && lngKey) ? routeData[lngKey] : null;
+    return resolvePointLocation(textVal, isPickup, placeId, latVal, lngVal);
+}
+
+async function calculateSingleRequest(pickupVal, dropoffVal, stopoverTexts, isShenzhenBayRoute, isHuanggangRoute, reqId) {
+    // ⭐ 起點、終點及中途站全部並行解析，唔再排隊等
+    const [targetPickup, targetDropoff, resolvedStopovers] = await Promise.all([
+        getLocationObjectAsync(pickupVal, true, 'pickupPlaceId', 'pickupLat', 'pickupLng'),
+        getLocationObjectAsync(dropoffVal, false, 'dropoffPlaceId', 'dropoffLat', 'dropoffLng'),
+        Promise.all(stopoverTexts.map((s, i) => {
+            const stopPlaceId = routeData && routeData.stopoverPlaceIds ? routeData.stopoverPlaceIds[i] : '';
+            const stopLat = routeData && routeData.stopoverLats ? routeData.stopoverLats[i] : null;
+            const stopLng = routeData && routeData.stopoverLngs ? routeData.stopoverLngs[i] : null;
+            return resolvePointLocation(s, false, stopPlaceId, stopLat, stopLng);
+        }))
+    ]);
+
+    if (reqId != null && reqId !== _routeRequestSeq) return;
 
     if (targetPickup && typeof targetPickup.lat === 'function') {
         _originLatLngCache = targetPickup;
@@ -1109,18 +1211,7 @@ async function calculateSingleRequest(pickupVal, dropoffVal, stopoverTexts, isSh
         }
     }
 
-    let waypoints = [];
-    for (let i = 0; i < stopoverTexts.length; i++) {
-        let s = stopoverTexts[i];
-        let stopObj = normalizeLocation(s, false);
-        let stopPlaceId = routeData.stopoverPlaceIds ? routeData.stopoverPlaceIds[i] : '';
-        if (typeof stopObj === 'string' && stopPlaceId) {
-            stopObj = { placeId: stopPlaceId };
-        } else if (typeof stopObj === 'string') {
-            stopObj = await geocodeAddressToLatLng(s);
-        }
-        waypoints.push({ location: stopObj, stopover: true });
-    }
+    let waypoints = resolvedStopovers.map(stopObj => ({ location: stopObj, stopover: true }));
 
     const tunnelWaypoints = collectTunnelWaypoints(pickupVal, dropoffVal, _originLatLngCache);
 
@@ -1147,13 +1238,14 @@ async function calculateSingleRequest(pickupVal, dropoffVal, stopoverTexts, isSh
 
     let requestTimedOut = false;
     const timeoutId = setTimeout(() => {
+        if (reqId != null && reqId !== _routeRequestSeq) return;
         requestTimedOut = true;
         alert(currentLang === 'en' ? "Route calculation is taking too long." : "路線計算太耐，請稍後再試。");
     }, 15000);
 
     directionsService.route(request, (result, status) => {
         clearTimeout(timeoutId);
-        if (requestTimedOut) return;
+        if (requestTimedOut || (reqId != null && reqId !== _routeRequestSeq)) return;
         if (status === google.maps.DirectionsStatus.OK) {
             renderRouteResult(result, isShenzhenBayRoute, isHuanggangRoute);
         } else {
@@ -1164,40 +1256,66 @@ async function calculateSingleRequest(pickupVal, dropoffVal, stopoverTexts, isSh
     });
 }
 
-async function calculateWithSegments(pickupVal, dropoffVal, stopoverTexts, isShenzhenBayRoute, isHuanggangRoute) {
+async function calculateWithSegments(pickupVal, dropoffVal, stopoverTexts, isShenzhenBayRoute, isHuanggangRoute, reqId) {
+    // ⭐ 修正中途站 placeId / lat / lng 讀取方式，並一次性並行解析所有點位（唔再每個中途站重覆查兩次）
     const allPoints = [
-        { text: pickupVal, isPickup: true, pId: 'pickupPlaceId', lat: 'pickupLat', lng: 'pickupLng' },
-        ...stopoverTexts.map((s, i) => ({ text: s, isPickup: false, pId: 'stopoverPlaceIds_' + i, lat: '', lng: '' })),
-        { text: dropoffVal, isPickup: false, pId: 'dropoffPlaceId', lat: 'dropoffLat', lng: 'dropoffLng' }
+        {
+            text: pickupVal,
+            isPickup: true,
+            placeId: routeData ? (routeData.pickupPlaceId || '') : '',
+            lat: routeData ? routeData.pickupLat : null,
+            lng: routeData ? routeData.pickupLng : null
+        },
+        ...stopoverTexts.map((s, i) => ({
+            text: s,
+            isPickup: false,
+            placeId: (routeData && routeData.stopoverPlaceIds) ? (routeData.stopoverPlaceIds[i] || '') : '',
+            lat: (routeData && routeData.stopoverLats) ? routeData.stopoverLats[i] : null,
+            lng: (routeData && routeData.stopoverLngs) ? routeData.stopoverLngs[i] : null
+        })),
+        {
+            text: dropoffVal,
+            isPickup: false,
+            placeId: routeData ? (routeData.dropoffPlaceId || '') : '',
+            lat: routeData ? routeData.dropoffLat : null,
+            lng: routeData ? routeData.dropoffLng : null
+        }
     ];
+
+    const resolvedLocations = await Promise.all(
+        allPoints.map(pt => resolvePointLocation(pt.text, pt.isPickup, pt.placeId, pt.lat, pt.lng))
+    );
+
+    if (reqId != null && reqId !== _routeRequestSeq) return;
+
+    const firstLoc = resolvedLocations[0];
+    if (firstLoc && typeof firstLoc.lat === 'function') {
+        _originLatLngCache = firstLoc;
+        if (routeData) {
+            if (!routeData.pickupLat || isNaN(parseFloat(routeData.pickupLat))) {
+                routeData.pickupLat = firstLoc.lat();
+            }
+            if (!routeData.pickupLng || isNaN(parseFloat(routeData.pickupLng))) {
+                routeData.pickupLng = firstLoc.lng();
+            }
+        }
+    }
+    const lastLoc = resolvedLocations[resolvedLocations.length - 1];
+    if (lastLoc && typeof lastLoc.lat === 'function' && routeData) {
+        if (!routeData.dropoffLat || isNaN(parseFloat(routeData.dropoffLat))) {
+            routeData.dropoffLat = lastLoc.lat();
+        }
+        if (!routeData.dropoffLng || isNaN(parseFloat(routeData.dropoffLng))) {
+            routeData.dropoffLng = lastLoc.lng();
+        }
+    }
 
     const segments = [];
     for (let i = 0; i < allPoints.length - 1; i++) {
         const segStart = allPoints[i];
         const segEnd = allPoints[i + 1];
-
-        let segOrigin = await getLocationObjectAsync(segStart.text, segStart.isPickup, segStart.pId, segStart.lat, segStart.lng);
-        let segDest = await getLocationObjectAsync(segEnd.text, segEnd.isPickup, segEnd.pId, segEnd.lat, segEnd.lng);
-
-        if (i === 0 && segOrigin && typeof segOrigin.lat === 'function') {
-            _originLatLngCache = segOrigin;
-            if (routeData) {
-                if (!routeData.pickupLat || isNaN(parseFloat(routeData.pickupLat))) {
-                    routeData.pickupLat = segOrigin.lat();
-                }
-                if (!routeData.pickupLng || isNaN(parseFloat(routeData.pickupLng))) {
-                    routeData.pickupLng = segOrigin.lng();
-                }
-            }
-        }
-        if (i === allPoints.length - 2 && segDest && typeof segDest.lat === 'function' && routeData) {
-            if (!routeData.dropoffLat || isNaN(parseFloat(routeData.dropoffLat))) {
-                routeData.dropoffLat = segDest.lat();
-            }
-            if (!routeData.dropoffLng || isNaN(parseFloat(routeData.dropoffLng))) {
-                routeData.dropoffLng = segDest.lng();
-            }
-        }
+        const segOrigin = resolvedLocations[i];
+        const segDest = resolvedLocations[i + 1];
 
         const segTunnelWaypoints = [];
         const segTunnelWaypointsList = collectTunnelWaypoints(segStart.text, segEnd.text, segOrigin);
@@ -1226,6 +1344,7 @@ async function calculateWithSegments(pickupVal, dropoffVal, stopoverTexts, isShe
 
     let requestTimedOut = false;
     const timeoutId = setTimeout(() => {
+        if (reqId != null && reqId !== _routeRequestSeq) return;
         requestTimedOut = true;
         alert(currentLang === 'en' ? "Route calculation is taking too long." : "路線計算太耐，請稍後再試。");
     }, 20000);
@@ -1245,11 +1364,11 @@ async function calculateWithSegments(pickupVal, dropoffVal, stopoverTexts, isShe
         });
     })).then(results => {
         clearTimeout(timeoutId);
-        if (requestTimedOut) return;
+        if (requestTimedOut || (reqId != null && reqId !== _routeRequestSeq)) return;
 
         const failed = results.filter(r => r.status !== 'OK');
         if (failed.length > 0) {
-            fallbackToSingleRequest(pickupVal, dropoffVal, stopoverTexts, isShenzhenBayRoute, isHuanggangRoute);
+            fallbackToSingleRequest(pickupVal, dropoffVal, stopoverTexts, isShenzhenBayRoute, isHuanggangRoute, reqId);
             return;
         }
 
@@ -1303,11 +1422,12 @@ async function calculateWithSegments(pickupVal, dropoffVal, stopoverTexts, isShe
             const mergedResult = { routes: mergedRoutes };
             renderRouteResult(mergedResult, isShenzhenBayRoute, isHuanggangRoute);
         } catch(err) {
-            fallbackToSingleRequest(pickupVal, dropoffVal, stopoverTexts, isShenzhenBayRoute, isHuanggangRoute);
+            fallbackToSingleRequest(pickupVal, dropoffVal, stopoverTexts, isShenzhenBayRoute, isHuanggangRoute, reqId);
         }
     }).catch(err => {
         clearTimeout(timeoutId);
-        fallbackToSingleRequest(pickupVal, dropoffVal, stopoverTexts, isShenzhenBayRoute, isHuanggangRoute);
+        if (reqId != null && reqId !== _routeRequestSeq) return;
+        fallbackToSingleRequest(pickupVal, dropoffVal, stopoverTexts, isShenzhenBayRoute, isHuanggangRoute, reqId);
     });
 }
 
@@ -1351,9 +1471,19 @@ function mergeSegmentsFromRoutes(routesArr) {
     return merged;
 }
 
-async function fallbackToSingleRequest(pickupVal, dropoffVal, stopoverTexts, isShenzhenBayRoute, isHuanggangRoute) {
-    let targetPickup = await getLocationObjectAsync(pickupVal, true, 'pickupPlaceId', 'pickupLat', 'pickupLng');
-    let targetDropoff = await getLocationObjectAsync(dropoffVal, false, 'dropoffPlaceId', 'dropoffLat', 'dropoffLng');
+async function fallbackToSingleRequest(pickupVal, dropoffVal, stopoverTexts, isShenzhenBayRoute, isHuanggangRoute, reqId) {
+    const [targetPickup, targetDropoff, resolvedStopovers] = await Promise.all([
+        getLocationObjectAsync(pickupVal, true, 'pickupPlaceId', 'pickupLat', 'pickupLng'),
+        getLocationObjectAsync(dropoffVal, false, 'dropoffPlaceId', 'dropoffLat', 'dropoffLng'),
+        Promise.all(stopoverTexts.map((s, i) => {
+            const stopPlaceId = routeData && routeData.stopoverPlaceIds ? routeData.stopoverPlaceIds[i] : '';
+            const stopLat = routeData && routeData.stopoverLats ? routeData.stopoverLats[i] : null;
+            const stopLng = routeData && routeData.stopoverLngs ? routeData.stopoverLngs[i] : null;
+            return resolvePointLocation(s, false, stopPlaceId, stopLat, stopLng);
+        }))
+    ]);
+
+    if (reqId != null && reqId !== _routeRequestSeq) return;
 
     if (targetPickup && typeof targetPickup.lat === 'function') {
         _originLatLngCache = targetPickup;
@@ -1371,18 +1501,7 @@ async function fallbackToSingleRequest(pickupVal, dropoffVal, stopoverTexts, isS
         }
     }
 
-    let waypoints = [];
-    for (let i = 0; i < stopoverTexts.length; i++) {
-        let s = stopoverTexts[i];
-        let stopObj = normalizeLocation(s, false);
-        let stopPlaceId = routeData.stopoverPlaceIds ? routeData.stopoverPlaceIds[i] : '';
-        if (typeof stopObj === 'string' && stopPlaceId) {
-            stopObj = { placeId: stopPlaceId };
-        } else if (typeof stopObj === 'string') {
-            stopObj = await geocodeAddressToLatLng(s);
-        }
-        waypoints.push({ location: stopObj, stopover: true });
-    }
+    let waypoints = resolvedStopovers.map(stopObj => ({ location: stopObj, stopover: true }));
 
     const request = {
         origin: targetPickup,
@@ -1393,6 +1512,7 @@ async function fallbackToSingleRequest(pickupVal, dropoffVal, stopoverTexts, isS
     };
 
     directionsService.route(request, (result, status) => {
+        if (reqId != null && reqId !== _routeRequestSeq) return;
         if (status === google.maps.DirectionsStatus.OK) {
             renderRouteResult(result, isShenzhenBayRoute, isHuanggangRoute);
         } else {
@@ -1464,6 +1584,8 @@ function displaySelectedRoute(directionsResult, routeIndex, isShenzhenBayRoute, 
             disableDefaultUI: true,
             zoomControl: true
         });
+    } else {
+        try { google.maps.event.trigger(map, 'resize'); } catch(e) {}
     }
 
     routeOverlays.forEach(o => o.setMap(null));
@@ -1745,6 +1867,19 @@ function initMap() {
     selectedForcedTunnels = [];
     detectedTunnels = [];
     _originLatLngCache = null;
+    _locationResolveCache.clear();
+
+    // ⭐ 提早建立 DirectionsService 與預熱 Map，與路線計算並行載入
+    if (!directionsService) directionsService = new google.maps.DirectionsService();
+    const mapEl = document.getElementById('map');
+    if (mapEl && !map) {
+        map = new google.maps.Map(mapEl, {
+            zoom: 12,
+            center: { lat: 22.3193, lng: 114.1694 },
+            disableDefaultUI: true,
+            zoomControl: true
+        });
+    }
 
     routeData = loadRouteDataFromLocalStorage();
     if (routeData && routeData.pickup) {

@@ -62,6 +62,8 @@
 
 <link rel="preconnect" href="https://cdnjs.cloudflare.com">
 <link rel="preconnect" href="https://maps.googleapis.com">
+<link rel="preconnect" href="https://maps.gstatic.com" crossorigin>
+<link rel="prefetch" href="result.html" as="document">
 
 <title>八五折的士 | 長途跨區・機場口岸接送 | 豪華六座位的士 | 大的士・大尾箱的士 | 24小時網約的士</title>
 
@@ -678,7 +680,12 @@
    ⭐ Google Maps 動態載入
    ============================================ */
 var _googleMapsLoadPromise = null;
+var _sharedGeocoder = null;
 function loadGoogleMaps() {
+    if (window.google && google.maps && google.maps.places) {
+        if (typeof initAutocomplete === 'function') initAutocomplete();
+        return Promise.resolve();
+    }
     if (_googleMapsLoadPromise) return _googleMapsLoadPromise;
     _googleMapsLoadPromise = new Promise(function(resolve, reject) {
         var script = document.createElement('script');
@@ -692,6 +699,7 @@ function loadGoogleMaps() {
         };
         script.onerror = function() {
             console.error('[Google Maps] 載入失敗');
+            _googleMapsLoadPromise = null;
             reject(new Error('Failed to load Google Maps'));
         };
         document.head.appendChild(script);
@@ -703,7 +711,7 @@ function saveRouteDataToLocalStorage() {
     var pickupEl = document.getElementById('calc-pickup');
     var dropoffEl = document.getElementById('calc-dropoff');
 
-    // ⭐ 新增 pickupLat / pickupLng / dropoffLat / dropoffLng
+    // ⭐ 同步儲存起點、終點及中途站經緯度，跳轉後免重複 Geocode
     var data = {
         pickup: pickupEl ? pickupEl.value.trim() : '',
         pickupPlaceId: pickupEl ? (pickupEl.dataset.placeId || '') : '',
@@ -714,7 +722,9 @@ function saveRouteDataToLocalStorage() {
         dropoffLat: dropoffEl && dropoffEl.dataset.lat ? parseFloat(dropoffEl.dataset.lat) : null,
         dropoffLng: dropoffEl && dropoffEl.dataset.lng ? parseFloat(dropoffEl.dataset.lng) : null,
         stopovers: [],
-        stopoverPlaceIds: []
+        stopoverPlaceIds: [],
+        stopoverLats: [],
+        stopoverLngs: []
     };
 
     for (var i = 1; i <= 3; i++) {
@@ -723,6 +733,8 @@ function saveRouteDataToLocalStorage() {
         if (v) {
             data.stopovers.push(v);
             data.stopoverPlaceIds.push(el.dataset.placeId || '');
+            data.stopoverLats.push(el.dataset.lat ? parseFloat(el.dataset.lat) : null);
+            data.stopoverLngs.push(el.dataset.lng ? parseFloat(el.dataset.lng) : null);
         }
     }
 
@@ -769,6 +781,12 @@ function loadRouteDataFromLocalStorage() {
                 input.value = stop;
                 var pid = (data.stopoverPlaceIds || [])[index];
                 if (pid) input.dataset.placeId = pid;
+                var slat = (data.stopoverLats || [])[index];
+                var slng = (data.stopoverLngs || [])[index];
+                if (slat != null && slng != null) {
+                    input.dataset.lat = slat;
+                    input.dataset.lng = slng;
+                }
                 toggleClearBtn('calc-stopover-' + i, 'clear-stop-' + i + '-btn');
                 currentStopCount = Math.max(currentStopCount, i);
             }
@@ -864,24 +882,12 @@ function calculateAndGoToResult() {
         }
     });
 
-    // ⭐ 只對「冇 placeId」嘅欄位做 geocode；pickup/dropoff 同時補上經緯度
-    var runGeocodeTasks = function() {
-        var tasks = [];
-        fields.forEach(function(f) {
-            if (!f.el.dataset.placeId) {
-                tasks.push(
-                    geocodeSilently(f.val).then(function(result) {
-                        if (result) {
-                            if (result.placeId) f.el.dataset.placeId = result.placeId;
-                            if (result.lat != null) f.el.dataset.lat = result.lat;
-                            if (result.lng != null) f.el.dataset.lng = result.lng;
-                        }
-                    })
-                );
-            }
-        });
-        return Promise.all(tasks);
-    };
+    // ⭐ 只對「同時冇座標又冇 placeId」嘅欄位做 geocode；已有座標即刻跳轉免等
+    var fieldsNeedingGeocode = fields.filter(function(f) {
+        var hasCoords = !!(f.el.dataset.lat && f.el.dataset.lng);
+        var hasPlaceId = !!f.el.dataset.placeId;
+        return !hasCoords && !hasPlaceId;
+    });
 
     var btn = document.getElementById('calc-fare-btn');
     if (btn) {
@@ -909,6 +915,24 @@ function calculateAndGoToResult() {
         window.location.href = 'result.html';
     }
 
+    if (fieldsNeedingGeocode.length === 0) {
+        markRouteUpdatedAndRedirect();
+        return;
+    }
+
+    var runGeocodeTasks = function() {
+        var tasks = fieldsNeedingGeocode.map(function(f) {
+            return geocodeSilently(f.val).then(function(result) {
+                if (result) {
+                    if (result.placeId) f.el.dataset.placeId = result.placeId;
+                    if (result.lat != null) f.el.dataset.lat = result.lat;
+                    if (result.lng != null) f.el.dataset.lng = result.lng;
+                }
+            });
+        });
+        return Promise.all(tasks);
+    };
+
     var mapsReady = (window.google && google.maps && google.maps.Geocoder)
         ? Promise.resolve()
         : loadGoogleMaps().catch(function() {});
@@ -924,10 +948,11 @@ function geocodeSilently(text) {
         var settled = false;
         var done = function(v) { if (!settled) { settled = true; resolve(v); } };
 
-        var timeout = setTimeout(function() { done(null); }, 4000);
+        var timeout = setTimeout(function() { done(null); }, 2500);
 
         try {
-            var geocoder = new google.maps.Geocoder();
+            if (!_sharedGeocoder) _sharedGeocoder = new google.maps.Geocoder();
+            var geocoder = _sharedGeocoder;
             geocoder.geocode(
                 {
                     address: text,
@@ -1023,12 +1048,26 @@ function swapStopoverValues(fromIndex, toIndex) {
     if (fromInput && toInput) {
         var tempVal = fromInput.value;
         var tempId = fromInput.dataset.placeId || '';
+        var tempLat = fromInput.dataset.lat || '';
+        var tempLng = fromInput.dataset.lng || '';
+
         fromInput.value = toInput.value;
         toInput.value = tempVal;
+
         if (toInput.dataset.placeId) fromInput.dataset.placeId = toInput.dataset.placeId;
         else delete fromInput.dataset.placeId;
         if (tempId) toInput.dataset.placeId = tempId;
         else delete toInput.dataset.placeId;
+
+        if (toInput.dataset.lat) fromInput.dataset.lat = toInput.dataset.lat;
+        else delete fromInput.dataset.lat;
+        if (toInput.dataset.lng) fromInput.dataset.lng = toInput.dataset.lng;
+        else delete fromInput.dataset.lng;
+
+        if (tempLat) toInput.dataset.lat = tempLat;
+        else delete toInput.dataset.lat;
+        if (tempLng) toInput.dataset.lng = tempLng;
+        else delete toInput.dataset.lng;
 
         toggleClearBtn('calc-stopover-' + fromIndex, 'clear-stop-' + fromIndex + '-btn');
         toggleClearBtn('calc-stopover-' + toIndex, 'clear-stop-' + toIndex + '-btn');
@@ -1051,6 +1090,7 @@ function startVoiceRecognition() {
         return;
     }
 
+    loadGoogleMaps();
     var recognition = new SpeechRecognition();
     recognition.lang = 'zh-HK';
     recognition.interimResults = false;
@@ -1127,6 +1167,8 @@ function startVoiceRecognition() {
             if (el2) {
                 el2.value = stopover;
                 delete el2.dataset.placeId;
+                delete el2.dataset.lat;
+                delete el2.dataset.lng;
                 toggleClearBtn('calc-stopover-1', 'clear-stop-1-btn');
             }
         }
@@ -1147,7 +1189,7 @@ function startVoiceRecognition() {
             micText.innerText = translations[currentLang].voice_btn_text;
             micIcon.className = "fa-solid fa-microphone text-base";
             calculateAndGoToResult();
-        }, 1000);
+        }, 250);
     };
 
     recognition.onerror = function(event) {
@@ -1368,47 +1410,124 @@ function applyLanguage() {
    pac-container 動態處理
    ============================================ */
 var pushedMap = new Map();
+var _pacWatcherStarted = false;
 
 function setupPacWatcher() {
-    console.log('[TaxiRoute] setupPacWatcher 已啟動');
+    if (_pacWatcherStarted) return;
+    _pacWatcherStarted = true;
+    console.log('[TaxiRoute] setupPacWatcher 已啟動 (事件驅動版)');
 
-    setInterval(function() {
-        var allPacs = document.querySelectorAll('.pac-container');
-        var seenPacs = new Set();
+    var rafId = null;
+    var isUpdating = false;
+    var observedPacs = new WeakSet();
 
-        allPacs.forEach(function(pc) {
-            var items = pc.querySelectorAll('.pac-item');
-            var hasItems = items.length > 0;
-            var rect = pc.getBoundingClientRect();
+    function updatePacLayout() {
+        rafId = null;
+        if (isUpdating) return;
+        isUpdating = true;
 
-            if (!hasItems || rect.height < 40) {
-                pc.style.setProperty('display', 'none', 'important');
-                return;
+        try {
+            var allPacs = document.querySelectorAll('.pac-container');
+            var seenPacs = new Set();
+
+            allPacs.forEach(function(pc) {
+                observeSinglePac(pc);
+                var items = pc.querySelectorAll('.pac-item');
+                var hasItems = items.length > 0;
+                var isHiddenByGoogle = pc.style.display === 'none';
+
+                if (!hasItems || isHiddenByGoogle) {
+                    if (pc.style.getPropertyValue('display') !== 'none' || pc.style.getPropertyPriority('display') !== 'important') {
+                        pc.style.setProperty('display', 'none', 'important');
+                    }
+                    return;
+                }
+
+                var rect = pc.getBoundingClientRect();
+                if (rect.height < 40) {
+                    pc.style.setProperty('display', 'none', 'important');
+                    return;
+                }
+
+                seenPacs.add(pc);
+
+                var input = findInputForPac(pc);
+                if (!input) return;
+
+                var container = input.closest('.relative');
+                if (!container) return;
+
+                var pushAmount = Math.ceil(rect.height) + 16;
+                var nextMargin = pushAmount + 'px';
+                if (container.style.marginBottom !== nextMargin) {
+                    container.style.marginBottom = nextMargin;
+                }
+                if (!container.classList.contains('pac-pushed')) {
+                    container.classList.add('pac-pushed');
+                }
+                pushedMap.set(container, pc);
+            });
+
+            pushedMap.forEach(function(pc, container) {
+                if (!seenPacs.has(pc)) {
+                    container.style.marginBottom = '';
+                    container.classList.remove('pac-pushed');
+                    pushedMap.delete(container);
+                }
+            });
+        } finally {
+            isUpdating = false;
+        }
+    }
+
+    function scheduleUpdate() {
+        if (isUpdating || rafId !== null) return;
+        rafId = requestAnimationFrame(updatePacLayout);
+    }
+
+    function observeSinglePac(pc) {
+        if (!pc || observedPacs.has(pc)) return;
+        observedPacs.add(pc);
+        var pacObserver = new MutationObserver(function() {
+            if (!isUpdating) {
+                if (pc.querySelector('.pac-item') && pc.style.getPropertyPriority('display') === 'important') {
+                    isUpdating = true;
+                    pc.style.removeProperty('display');
+                    isUpdating = false;
+                }
+                scheduleUpdate();
             }
-
-            pc.style.removeProperty('display');
-            seenPacs.add(pc);
-
-            var input = findInputForPac(pc);
-            if (!input) return;
-
-            var container = input.closest('.relative');
-            if (!container) return;
-
-            var pushAmount = Math.ceil(rect.height) + 16;
-            container.style.marginBottom = pushAmount + 'px';
-            container.classList.add('pac-pushed');
-            pushedMap.set(container, pc);
         });
+        pacObserver.observe(pc, { childList: true, attributes: true, attributeFilter: ['style'] });
+    }
 
-        pushedMap.forEach(function(pc, container) {
-            if (!seenPacs.has(pc)) {
-                container.style.marginBottom = '';
-                container.classList.remove('pac-pushed');
-                pushedMap.delete(container);
+    // 監聽 Google Places 新增嘅 .pac-container
+    var bodyObserver = new MutationObserver(function(mutations) {
+        var found = false;
+        for (var i = 0; i < mutations.length; i++) {
+            var added = mutations[i].addedNodes;
+            for (var j = 0; j < added.length; j++) {
+                var node = added[j];
+                if (node.nodeType === 1 && node.classList && node.classList.contains('pac-container')) {
+                    observeSinglePac(node);
+                    found = true;
+                }
             }
-        });
-    }, 150);
+        }
+        if (found) scheduleUpdate();
+    });
+    bodyObserver.observe(document.body, { childList: true });
+
+    document.querySelectorAll('.pac-container').forEach(observeSinglePac);
+
+    ['calc-pickup', 'calc-dropoff', 'calc-stopover-1', 'calc-stopover-2', 'calc-stopover-3'].forEach(function(id) {
+        var input = document.getElementById(id);
+        if (!input) return;
+        input.addEventListener('input', scheduleUpdate);
+        input.addEventListener('focus', scheduleUpdate);
+        input.addEventListener('blur', function() { setTimeout(scheduleUpdate, 160); });
+    });
+    window.addEventListener('resize', scheduleUpdate);
 }
 
 function findInputForPac(pc) {
@@ -1533,7 +1652,9 @@ function removeStopoverField(index) {
         if (el && container && !container.classList.contains('hidden')) {
             values.push({
                 value: el.value,
-                placeId: el.dataset.placeId || ''
+                placeId: el.dataset.placeId || '',
+                lat: el.dataset.lat || '',
+                lng: el.dataset.lng || ''
             });
         }
     }
@@ -1550,10 +1671,16 @@ function removeStopoverField(index) {
             el2.value = v.value;
             if (v.placeId) el2.dataset.placeId = v.placeId;
             else delete el2.dataset.placeId;
+            if (v.lat) el2.dataset.lat = v.lat;
+            else delete el2.dataset.lat;
+            if (v.lng) el2.dataset.lng = v.lng;
+            else delete el2.dataset.lng;
             container2.classList.remove('hidden');
         } else {
             el2.value = '';
             delete el2.dataset.placeId;
+            delete el2.dataset.lat;
+            delete el2.dataset.lng;
             container2.classList.add('hidden');
         }
         toggleClearBtn('calc-stopover-' + j, 'clear-stop-' + j + '-btn');
@@ -1824,7 +1951,14 @@ document.addEventListener('DOMContentLoaded', function() {
 
     setupStopoverDragging();
 
-    // ⭐ 綁定輸入框 focus / click 觸發 Google Maps 動態載入，以及手動輸入即時清除舊座標避免跳去 result 頁用錯舊位置
+    // ⭐ 首屏算繪後喺背景預載 Google Maps SDK，客人一撳輸入框即彈搜尋建議
+    if ('requestIdleCallback' in window) {
+        requestIdleCallback(function() { loadGoogleMaps().catch(function() {}); }, { timeout: 1000 });
+    } else {
+        setTimeout(function() { loadGoogleMaps().catch(function() {}); }, 400);
+    }
+
+    // ⭐ 綁定輸入框 focus / click 觸發 Google Maps 動態載入（作後備），以及手動輸入即時清除舊座標避免跳去 result 頁用錯舊位置
     ['calc-pickup', 'calc-dropoff', 'calc-stopover-1', 'calc-stopover-2', 'calc-stopover-3'].forEach(function(id) {
         var el = document.getElementById(id);
         if (el) {
