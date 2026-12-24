@@ -1290,44 +1290,17 @@ function swapStopoverValues(fromIndex, toIndex) {
 }
 
 /* ============================================
-   語音辨識（$0 免費補丁：iOS getUserMedia 預熱喚醒 + 失敗自動重試）
+   語音辨識（iOS Safari / PWA 穩定修正版）
    ============================================ */
 var _activeRecognition = null;
-var _voiceWakingUp = false;
 var _voiceNoSpeechTimer = null;
 var _voiceSilenceTimer = null;
 var _voiceNavTimer = null;
-var _voiceUiResetTimer = null;
-var _voiceUsageCount = 0;
-
-function _isIOSDevice() {
-    var ua = navigator.userAgent || '';
-    var isClassicIOS = /iPad|iPhone|iPod/.test(ua);
-    var isIPadDesktop = navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1;
-    return isClassicIOS || isIPadDesktop;
-}
-
-function _hasUsedVoiceBefore() {
-    if (_voiceUsageCount > 0) return true;
-    try {
-        return sessionStorage.getItem('taxiVoiceUsedInTab') === '1';
-    } catch (e) {
-        return false;
-    }
-}
-
-function _markVoiceUsed() {
-    _voiceUsageCount += 1;
-    try {
-        sessionStorage.setItem('taxiVoiceUsedInTab', '1');
-    } catch (e) {}
-}
 
 function _clearVoiceTimers() {
     if (_voiceNoSpeechTimer) { clearTimeout(_voiceNoSpeechTimer); _voiceNoSpeechTimer = null; }
     if (_voiceSilenceTimer)  { clearTimeout(_voiceSilenceTimer);  _voiceSilenceTimer = null; }
     if (_voiceNavTimer)      { clearTimeout(_voiceNavTimer);      _voiceNavTimer = null; }
-    if (_voiceUiResetTimer)  { clearTimeout(_voiceUiResetTimer);  _voiceUiResetTimer = null; }
 }
 
 function _resetVoiceUI() {
@@ -1341,102 +1314,16 @@ function _resetVoiceUI() {
     if (micIcon) micIcon.className = "fa-solid fa-microphone text-base";
 }
 
-function _showVoiceTempStatus(msg, iconClass, durationMs) {
-    var micBtn = document.getElementById('voice-btn');
-    var micText = document.getElementById('mic-text');
-    var micIcon = document.getElementById('mic-icon');
-    if (micBtn) micBtn.classList.remove('bg-brand-yellow', 'text-black');
-    if (micText) micText.innerText = msg;
-    if (micIcon) micIcon.className = iconClass || "fa-solid fa-microphone-slash text-base";
-    if (_voiceUiResetTimer) clearTimeout(_voiceUiResetTimer);
-    _voiceUiResetTimer = setTimeout(function() {
-        _voiceUiResetTimer = null;
-        if (!_activeRecognition && !_voiceWakingUp) _resetVoiceUI();
-    }, durationMs || 2800);
-}
-
 function _abortActiveRecognition() {
     _clearVoiceTimers();
-    _voiceWakingUp = false;
     if (_activeRecognition) {
         try { _activeRecognition.onstart = null; } catch(e) {}
-        try { _activeRecognition.onaudiostart = null; } catch(e) {}
-        try { _activeRecognition.onspeechstart = null; } catch(e) {}
         try { _activeRecognition.onresult = null; } catch(e) {}
         try { _activeRecognition.onerror = null; } catch(e) {}
         try { _activeRecognition.onend = null; } catch(e) {}
         try { _activeRecognition.abort(); } catch(e) {}
         _activeRecognition = null;
     }
-}
-
-// ⭐ $0 核心補丁：透過標準 getUserMedia + AudioContext 短暫拉起 iOS AVAudioSession 硬件收音通道，再即刻停軌交還
-function _wakeIOSAudioSession() {
-    return new Promise(function(resolve) {
-        var startedAt = Date.now();
-        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-            return resolve({ ok: false, reason: 'unsupported', elapsedMs: 0 });
-        }
-
-        var settled = false;
-        var finish = function(result) {
-            if (!settled) {
-                settled = true;
-                resolve(result);
-            }
-        };
-
-        var safetyTimer = setTimeout(function() {
-            finish({ ok: false, reason: 'timeout', elapsedMs: Date.now() - startedAt });
-        }, 4000);
-
-        navigator.mediaDevices.getUserMedia({
-            audio: {
-                echoCancellation: true,
-                noiseSuppression: true,
-                autoGainControl: true
-            }
-        }).then(function(stream) {
-            clearTimeout(safetyTimer);
-
-            var audioCtx = null;
-            try {
-                var AudioCtx = window.AudioContext || window.webkitAudioContext;
-                if (AudioCtx) {
-                    audioCtx = new AudioCtx();
-                    var src = audioCtx.createMediaStreamSource(stream);
-                    var gain = audioCtx.createGain();
-                    gain.gain.value = 0;
-                    src.connect(gain);
-                    if (audioCtx.state === 'suspended' && audioCtx.resume) {
-                        audioCtx.resume().catch(function() {});
-                    }
-                }
-            } catch (ctxErr) {}
-
-            // 讓 iOS 硬件收音真正起動 120ms，再停軌釋放並緩衝 80ms 交還俾 SpeechRecognition
-            setTimeout(function() {
-                try {
-                    stream.getTracks().forEach(function(t) {
-                        try { t.stop(); } catch (e) {}
-                    });
-                } catch (e) {}
-                if (audioCtx) {
-                    try { audioCtx.close(); } catch (e) {}
-                }
-                setTimeout(function() {
-                    finish({ ok: true, elapsedMs: Date.now() - startedAt });
-                }, 80);
-            }, 120);
-        }).catch(function(err) {
-            clearTimeout(safetyTimer);
-            finish({
-                ok: false,
-                reason: (err && err.name) ? err.name : 'error',
-                elapsedMs: Date.now() - startedAt
-            });
-        });
-    });
 }
 
 // 離開頁面或切到背景時強制釋放 iOS 麥克風 session；返回頁面時確保狀態乾淨
@@ -1448,7 +1335,7 @@ window.addEventListener('pageshow', function() {
     _resetVoiceUI();
 });
 document.addEventListener('visibilitychange', function() {
-    if (document.hidden && (_activeRecognition || _voiceWakingUp)) {
+    if (document.hidden && _activeRecognition) {
         _abortActiveRecognition();
         _resetVoiceUI();
     }
@@ -1467,34 +1354,51 @@ function startVoiceRecognition() {
         return;
     }
 
-    // ⭐ 如果已經收緊音／喚醒緊，再撳一次就立即取消並釋放麥克風
-    if (_activeRecognition || _voiceWakingUp) {
+    // ⭐ 如果已經收緊音，再撳一次就立即取消並釋放麥克風
+    if (_activeRecognition) {
         _abortActiveRecognition();
         _resetVoiceUI();
         return;
     }
 
-    if (_voiceUiResetTimer) {
-        clearTimeout(_voiceUiResetTimer);
-        _voiceUiResetTimer = null;
-    }
+    var recognition = new SpeechRecognition();
+    _activeRecognition = recognition;
+
+    recognition.lang = 'zh-HK';
+    recognition.continuous = false;
+    recognition.interimResults = true; // ⭐ iOS 必開：避免卡死唔出 final result
+    recognition.maxAlternatives = 1;
 
     var micBtn = document.getElementById('voice-btn');
     var micText = document.getElementById('mic-text');
     var micIcon = document.getElementById('mic-icon');
-    var isIOS = _isIOSDevice();
-    var hasRetriedWake = false;
-    var sessionCancelled = false;
+
+    var latestTranscript = "";
+    var isFinalizing = false;
+    var hasNavigated = false;
 
     if (micBtn) micBtn.classList.add('bg-brand-yellow', 'text-black');
-    if (micText) micText.innerText = currentLang === 'en' ? "Starting microphone..." : "正在啟動麥克風...";
+    if (micText) micText.innerText = "正在啟動麥克風...";
     if (micIcon) micIcon.className = "fa-solid fa-spinner fa-spin text-base";
 
+    function armNoSpeechTimeout() {
+        if (_voiceNoSpeechTimer) clearTimeout(_voiceNoSpeechTimer);
+        _voiceNoSpeechTimer = setTimeout(function() {
+            if (_activeRecognition === recognition && !latestTranscript && !isFinalizing) {
+                _abortActiveRecognition();
+                if (micText) micText.innerText = "🔇 未偵測到語音，請直接於下方輸入地點";
+                if (micIcon) micIcon.className = "fa-solid fa-microphone-slash text-base";
+                if (micBtn) micBtn.classList.remove('bg-brand-yellow', 'text-black');
+                setTimeout(_resetVoiceUI, 2500);
+            }
+        }, 8000);
+    }
+
     function applyTranscriptAndGo(speechResult) {
+        if (hasNavigated) return;
+        hasNavigated = true;
         _clearVoiceTimers();
         _activeRecognition = null;
-        _voiceWakingUp = false;
-        _markVoiceUsed();
 
         var pickup = "", dropoff = "", stopover = "";
         var text = speechResult;
@@ -1571,213 +1475,109 @@ function startVoiceRecognition() {
         calculateAndGoToResult();
     }
 
-    function retryAfterWakeup() {
-        if (hasRetriedWake || sessionCancelled) return;
-        hasRetriedWake = true;
-        _abortActiveRecognition();
-        _voiceWakingUp = true;
-
-        if (micBtn) micBtn.classList.add('bg-brand-yellow', 'text-black');
-        if (micText) micText.innerText = currentLang === 'en' ? "🔄 Waking microphone..." : "🔄 正在重新喚醒麥克風...";
-        if (micIcon) micIcon.className = "fa-solid fa-spinner fa-spin text-base";
-
-        _wakeIOSAudioSession().then(function(wakeRes) {
-            if (!_voiceWakingUp) return; // 用家手動取消咗
-            _voiceWakingUp = false;
-            if (!wakeRes.ok && (wakeRes.reason === 'NotAllowedError' || wakeRes.reason === 'PermissionDeniedError')) {
-                _showVoiceTempStatus("❌ 麥克風權限被拒絕，請到瀏覽器設定允許麥克風權限。", "fa-solid fa-microphone-slash text-base", 3200);
-                return;
-            }
-            launchRecognition(true);
-        });
+    function finishWithTranscript() {
+        if (isFinalizing) return;
+        isFinalizing = true;
+        _clearVoiceTimers();
+        try { recognition.stop(); } catch(e) {}
+        // ⭐ 等 iOS 觸發 onend 釋放完 AudioSession 先跳頁；若 700ms 內未觸發 onend 則照樣繼續
+        _voiceNavTimer = setTimeout(function() {
+            applyTranscriptAndGo(latestTranscript);
+        }, 700);
     }
 
-    function launchRecognition(isRetryAttempt) {
-        var recognition = new SpeechRecognition();
-        _activeRecognition = recognition;
+    recognition.onstart = function() {
+        if (_activeRecognition !== recognition) return;
+        if (micText) micText.innerText = "🎤 請講出完整行程...";
+        armNoSpeechTimeout();
+    };
 
-        recognition.lang = 'zh-HK';
-        recognition.continuous = false;
-        recognition.interimResults = true;
-        recognition.maxAlternatives = 1;
+    recognition.onresult = function(event) {
+        if (_activeRecognition !== recognition || isFinalizing) return;
+        if (_voiceNoSpeechTimer) { clearTimeout(_voiceNoSpeechTimer); _voiceNoSpeechTimer = null; }
 
-        var latestTranscript = "";
-        var isFinalizing = false;
-        var hasNavigated = false;
-        var hasVoiceActivity = false;
-
-        function armWatchdog() {
-            if (_voiceNoSpeechTimer) clearTimeout(_voiceNoSpeechTimer);
-            // ⭐ iOS 第一次嘗試如果 4.2 秒內完全冇語音活動，自動觸發一次 getUserMedia 喚醒重試
-            var waitMs = (isIOS && !hasRetriedWake && !isRetryAttempt) ? 4200 : 7500;
-            _voiceNoSpeechTimer = setTimeout(function() {
-                if (_activeRecognition !== recognition || latestTranscript || isFinalizing) return;
-                if (isIOS && !hasRetriedWake && !isRetryAttempt && !hasVoiceActivity) {
-                    console.warn('[Voice] iOS 無語音反應，嘗試 getUserMedia 喚醒並自動重試');
-                    retryAfterWakeup();
-                } else {
-                    _abortActiveRecognition();
-                    _markVoiceUsed();
-                    _showVoiceTempStatus(
-                        currentLang === 'en' ? "🔇 No speech detected. Please try again." : "🔇 未偵測到語音，請再試一次。",
-                        "fa-solid fa-microphone-slash text-base",
-                        2600
-                    );
-                }
-            }, waitMs);
+        var transcript = "";
+        var gotFinal = false;
+        for (var i = 0; i < event.results.length; i++) {
+            transcript += event.results[i][0].transcript;
+            if (event.results[i].isFinal) gotFinal = true;
         }
+        transcript = transcript.trim();
+        if (!transcript) return;
 
-        function finishWithTranscript() {
-            if (isFinalizing) return;
-            isFinalizing = true;
-            _clearVoiceTimers();
-            try { recognition.stop(); } catch(e) {}
-            _voiceNavTimer = setTimeout(function() {
-                if (!hasNavigated) {
-                    hasNavigated = true;
-                    applyTranscriptAndGo(latestTranscript);
-                }
-            }, 650);
+        latestTranscript = transcript;
+        if (micText) micText.innerText = "聽到：「" + latestTranscript + "」";
+
+        if (gotFinal) {
+            finishWithTranscript();
+        } else {
+            // ⭐ iOS 未主動判 isFinal 時，停口 1.2 秒自動完成
+            if (_voiceSilenceTimer) clearTimeout(_voiceSilenceTimer);
+            _voiceSilenceTimer = setTimeout(function() {
+                if (latestTranscript && !isFinalizing) finishWithTranscript();
+            }, 1200);
         }
+    };
 
-        recognition.onstart = function() {
-            if (_activeRecognition !== recognition) return;
-            if (micBtn) micBtn.classList.add('bg-brand-yellow', 'text-black');
-            if (micText) micText.innerText = currentLang === 'en' ? "🎤 Speak your trip..." : "🎤 請講出完整行程...";
-            if (micIcon) micIcon.className = "fa-solid fa-microphone text-base animate-pulse";
-            armWatchdog();
-        };
+    recognition.onerror = function(event) {
+        if (_activeRecognition !== recognition) return;
+        if (isFinalizing && latestTranscript) return; // 已經拎到字就唔理收尾 error
+        _clearVoiceTimers();
+        _activeRecognition = null;
 
-        recognition.onspeechstart = function() {
-            if (_activeRecognition !== recognition) return;
-            hasVoiceActivity = true;
-        };
+        var errMsg = "未能識別語音，請重試或以文字輸入";
+        switch (event.error) {
+            case 'not-allowed':
+            case 'service-not-allowed':
+                errMsg = "❌ 麥克風權限被拒絕。請到瀏覽器設定允許麥克風權限。";
+                break;
+            case 'no-speech':
+                errMsg = "🔇 未偵測到語音，請直接於下方輸入地點";
+                break;
+            case 'audio-capture':
+                errMsg = "🎤 找不到麥克風裝置，請檢查麥克風。";
+                break;
+            case 'network':
+                errMsg = "🌐 網絡錯誤，語音辨識需要連線至 Google。";
+                break;
+            case 'aborted':
+                errMsg = "語音辨識已取消。";
+                break;
+            default:
+                errMsg = "語音辨識失敗：" + event.error;
+        }
+        if (micText) micText.innerText = errMsg;
+        if (micIcon) micIcon.className = "fa-solid fa-microphone-slash text-base";
+        if (micBtn) micBtn.classList.remove('bg-brand-yellow', 'text-black');
 
-        recognition.onresult = function(event) {
-            if (_activeRecognition !== recognition || isFinalizing) return;
-            hasVoiceActivity = true;
-            if (_voiceNoSpeechTimer) { clearTimeout(_voiceNoSpeechTimer); _voiceNoSpeechTimer = null; }
+        setTimeout(_resetVoiceUI, 3000);
+    };
 
-            var transcript = "";
-            var gotFinal = false;
-            for (var i = 0; i < event.results.length; i++) {
-                transcript += event.results[i][0].transcript;
-                if (event.results[i].isFinal) gotFinal = true;
-            }
-            transcript = transcript.trim();
-            if (!transcript) return;
-
-            latestTranscript = transcript;
-            if (micText) micText.innerText = "聽到：「" + latestTranscript + "」";
-
-            if (gotFinal) {
-                finishWithTranscript();
-            } else {
-                if (_voiceSilenceTimer) clearTimeout(_voiceSilenceTimer);
-                _voiceSilenceTimer = setTimeout(function() {
-                    if (latestTranscript && !isFinalizing) finishWithTranscript();
-                }, 1200);
-            }
-        };
-
-        recognition.onerror = function(event) {
-            if (_activeRecognition !== recognition) return;
-            if (isFinalizing && latestTranscript) return;
-
-            var code = event && event.error ? event.error : 'unknown';
-
-            // ⭐ 若喺 iOS 第一次嘗試出現 no-speech / audio-capture / aborted，自動用 getUserMedia 喚醒重試一次
-            if (isIOS && !hasRetriedWake && !isRetryAttempt && (code === 'no-speech' || code === 'audio-capture' || code === 'aborted')) {
-                console.warn('[Voice] iOS error (' + code + ')，嘗試 getUserMedia 喚醒並自動重試');
-                retryAfterWakeup();
-                return;
-            }
-
-            _clearVoiceTimers();
+    recognition.onend = function() {
+        if (_activeRecognition === recognition) {
             _activeRecognition = null;
-            _markVoiceUsed();
-
-            var errMsg = "未能識別語音，請重試或以文字輸入";
-            switch (code) {
-                case 'not-allowed':
-                case 'service-not-allowed':
-                    errMsg = "❌ 麥克風權限被拒絕。請到瀏覽器設定允許麥克風權限。";
-                    break;
-                case 'no-speech':
-                    errMsg = "🔇 未偵測到語音，請再試一次。";
-                    break;
-                case 'audio-capture':
-                    errMsg = "🎤 找不到麥克風裝置，請檢查麥克風。";
-                    break;
-                case 'network':
-                    errMsg = "🌐 網絡錯誤，語音辨識需要連線至 Google。";
-                    break;
-                case 'aborted':
-                    errMsg = "語音辨識已取消。";
-                    break;
-                default:
-                    errMsg = "語音辨識失敗：" + code;
-            }
-            _showVoiceTempStatus(errMsg, "fa-solid fa-microphone-slash text-base", 3000);
-        };
-
-        recognition.onend = function() {
-            if (_activeRecognition === recognition) {
-                _activeRecognition = null;
-            }
-            if (latestTranscript && !hasNavigated) {
-                if (_voiceNavTimer) clearTimeout(_voiceNavTimer);
-                _voiceNavTimer = setTimeout(function() {
-                    if (!hasNavigated) {
-                        hasNavigated = true;
-                        applyTranscriptAndGo(latestTranscript);
-                    }
-                }, 80);
-            } else if (!hasNavigated && !_voiceWakingUp) {
-                _clearVoiceTimers();
-                _markVoiceUsed();
-                _resetVoiceUI();
-            }
-        };
-
-        try {
-            recognition.start();
-            armWatchdog();
-            loadGoogleMaps().catch(function() {});
-        } catch (e) {
-            _abortActiveRecognition();
-            if (isRetryAttempt) {
-                // 若自動重試因超過 iOS 用戶手勢時限被拒，提示再撳一下即可直接收音
-                _showVoiceTempStatus(
-                    currentLang === 'en' ? "✅ Mic reset — tap again to speak" : "✅ 麥克風已喚醒，請再按一次講話",
-                    "fa-solid fa-microphone text-base",
-                    3200
-                );
-            } else if (isIOS && !hasRetriedWake) {
-                retryAfterWakeup();
-            } else {
-                alert("語音辨識啟動失敗：" + e.message);
-                _resetVoiceUI();
-            }
         }
-    }
+        if (latestTranscript && !hasNavigated) {
+            // ⭐ iOS 已正式釋放麥克風，等 80ms 確保底層收尾後即跳頁
+            if (_voiceNavTimer) clearTimeout(_voiceNavTimer);
+            _voiceNavTimer = setTimeout(function() {
+                applyTranscriptAndGo(latestTranscript);
+            }, 80);
+        } else if (!hasNavigated) {
+            _clearVoiceTimers();
+            _resetVoiceUI();
+        }
+    };
 
-    // ⭐ 喺 iOS 第二次起使用語音搜尋時，先用 getUserMedia 預熱／喚醒系統音訊通道，再即刻啟動 SpeechRecognition
-    if (isIOS && _hasUsedVoiceBefore()) {
-        _voiceWakingUp = true;
-        if (micText) micText.innerText = currentLang === 'en' ? "Waking microphone..." : "正在喚醒麥克風...";
-        _wakeIOSAudioSession().then(function(wakeRes) {
-            if (!_voiceWakingUp) return; // 用家手動取消咗
-            _voiceWakingUp = false;
-            if (!wakeRes.ok && (wakeRes.reason === 'NotAllowedError' || wakeRes.reason === 'PermissionDeniedError')) {
-                _showVoiceTempStatus("❌ 麥克風權限被拒絕，請到瀏覽器設定允許麥克風權限。", "fa-solid fa-microphone-slash text-base", 3200);
-                return;
-            }
-            // 若剛才第一次彈權限確認令耗時較長，啟動失敗時 launchRecognition 會溫和提示再撳一下
-            launchRecognition(false);
-        });
-    } else {
-        launchRecognition(false);
+    try {
+        // ⭐ 先喺點擊手勢內同步啟動麥克風，再背景預載 Google Maps
+        recognition.start();
+        armNoSpeechTimeout();
+        loadGoogleMaps();
+    } catch (e) {
+        _abortActiveRecognition();
+        alert("語音辨識啟動失敗：" + e.message);
+        _resetVoiceUI();
     }
 }
 
