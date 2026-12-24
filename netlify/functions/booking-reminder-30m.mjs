@@ -80,27 +80,21 @@ function isTestSyncRow(syncRow) {
   return false;
 }
 
-function resolveBookingExternalTargets(isTest, isTestSite, allowTestToProd = false, forceRoute = '', channelType = 'booking') {
-  const isInstantCh = String(channelType || '').trim().toLowerCase() === 'instant';
+function resolveBookingExternalTargets(isTest, isTestSite, allowTestToProd = false, forceRoute = '') {
   const prodTargets = {
     tgToken: process.env.TELEGRAM_BOT_TOKEN || '',
-    tgChatId: isInstantCh ? (process.env.TELEGRAM_CHAT_ID_INSTANT || '') : (process.env.TELEGRAM_CHAT_ID_BOOKING || ''),
-    dcWebhook: String(isInstantCh ? (process.env.DISCORD_WEBHOOK_INSTANT || '') : (process.env.DISCORD_WEBHOOK_BOOKING || '')).trim()
+    tgChatId: process.env.TELEGRAM_CHAT_ID_BOOKING || '',
+    dcWebhook: String(process.env.DISCORD_WEBHOOK_BOOKING || '').trim()
   };
   const testOnlyTargets = {
     tgToken: process.env.TEST_TELEGRAM_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '',
-    tgChatId: isInstantCh ? (process.env.TEST_TELEGRAM_CHAT_ID_INSTANT || '') : (process.env.TEST_TELEGRAM_CHAT_ID_BOOKING || ''),
-    dcWebhook: String(isInstantCh ? (process.env.TEST_DISCORD_WEBHOOK_INSTANT || '') : (process.env.TEST_DISCORD_WEBHOOK_BOOKING || '')).trim()
+    tgChatId: process.env.TEST_TELEGRAM_CHAT_ID_BOOKING || '',
+    dcWebhook: String(process.env.TEST_DISCORD_WEBHOOK_BOOKING || '').trim()
   };
   const testSiteOwnTargets = {
     tgToken: process.env.TEST_TELEGRAM_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '',
-    tgChatId: isInstantCh
-      ? (process.env.TEST_TELEGRAM_CHAT_ID_INSTANT || process.env.TELEGRAM_CHAT_ID_INSTANT || '')
-      : (process.env.TEST_TELEGRAM_CHAT_ID_BOOKING || process.env.TELEGRAM_CHAT_ID_BOOKING || ''),
-    dcWebhook: String(isInstantCh
-      ? (process.env.TEST_DISCORD_WEBHOOK_INSTANT || process.env.DISCORD_WEBHOOK_INSTANT || '')
-      : (process.env.TEST_DISCORD_WEBHOOK_BOOKING || process.env.DISCORD_WEBHOOK_BOOKING || '')
-    ).trim()
+    tgChatId: process.env.TEST_TELEGRAM_CHAT_ID_BOOKING || process.env.TELEGRAM_CHAT_ID_BOOKING || '',
+    dcWebhook: String(process.env.TEST_DISCORD_WEBHOOK_BOOKING || process.env.DISCORD_WEBHOOK_BOOKING || '').trim()
   };
   const emptyTargets = { tgToken: '', tgChatId: '', dcWebhook: '' };
 
@@ -223,59 +217,6 @@ function resolveAirportReminderCutoffMs(startMs, priv = {}) {
     return atGateAtMs + 90 * 60 * 1000;
   }
   return startMs + 120 * 60 * 1000;
-}
-
-function extractInstantFlightInfoForReminder(row) {
-  if (!row || typeof row !== 'object') return null;
-  const pickupText = String(row.pickup || '').trim();
-  if (!/機場|机场|客運大樓|airport|hkia|\bT1\b/i.test(pickupText)) return null;
-  const rawRemarks = String(row.remarks || '');
-  const rawMsg = String(row.customer_message || '');
-
-  let flightNo = String(row.flight_no || '').trim().toUpperCase();
-  if (!flightNo) {
-    const rmMatch = rawRemarks.match(/\[航班\s+([^\]]+)\]/);
-    if (rmMatch && rmMatch[1]) flightNo = rmMatch[1].trim().replace(/\s+/g, '').toUpperCase();
-  }
-  if (!flightNo && rawMsg) {
-    const m = rawMsg.match(/(?:✈️\s*)?(?:航班編號|航班|Flight)[：:]\s*([A-Za-z0-9\s-]+)/i);
-    if (m && m[1]) flightNo = m[1].trim().replace(/\s+/g, '').toUpperCase();
-  }
-  const normFlight = normalizeFlightNo(flightNo);
-  if (!normFlight) return null;
-
-  let arrivalDate = '';
-  let arrivalTime = '';
-  const tm = rawMsg.match(/(?:⏰\s*)?(?:降落時間|Arrival\s*Time)[：:]\s*(?:(\d{4}-\d{2}-\d{2})\s+)?(\d{1,2}:\d{2})/i);
-  if (tm) {
-    if (tm[1]) arrivalDate = tm[1].trim();
-    if (tm[2]) {
-      const [hh, mm] = tm[2].split(':');
-      arrivalTime = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
-    }
-  }
-  const createdMs = row.created_at ? Date.parse(row.created_at) : Date.now();
-  const baseMs = Number.isFinite(createdMs) ? createdMs : Date.now();
-  const createdHk = getHkDatePartsFromMs(baseMs);
-  if (!arrivalDate) {
-    arrivalDate = createdHk.date;
-    if (arrivalTime) {
-      const sameDayMs = Date.parse(`${arrivalDate}T${arrivalTime}:00+08:00`);
-      if (Number.isFinite(sameDayMs)) {
-        if (sameDayMs - baseMs > 12 * 60 * 60 * 1000) {
-          arrivalDate = getHkDatePartsFromMs(baseMs - 24 * 60 * 60 * 1000).date;
-        } else if (sameDayMs - baseMs < -12 * 60 * 60 * 1000) {
-          arrivalDate = getHkDatePartsFromMs(baseMs + 24 * 60 * 60 * 1000).date;
-        }
-      }
-    }
-  }
-  return {
-    flightNo: normFlight,
-    date: arrivalDate,
-    time: arrivalTime || createdHk.time,
-    schedDisplay: [arrivalDate, arrivalTime].filter(Boolean).join(' ').trim()
-  };
 }
 
 function getHkDatePartsFromMs(ms) {
@@ -500,7 +441,7 @@ async function sendAtGateExternalNotification(ev, priv, flightNo, gateTimeDispla
   const isTestSite = options.isTestSite !== undefined ? Boolean(options.isTestSite) : isTestSiteRuntime();
   const allowTestToProd = options.allowTestToProd !== undefined ? Boolean(options.allowTestToProd) : isAllowTestToProdEnabled();
   const forceRoute = String(options.testRoute || priv.testRoute || '').trim().toLowerCase();
-  const targets = resolveBookingExternalTargets(isTest, isTestSite, allowTestToProd, forceRoute, options.channelType || 'booking');
+  const targets = resolveBookingExternalTargets(isTest, isTestSite, allowTestToProd, forceRoute);
   const tgToken = targets.tgToken;
   const tgChatId = targets.tgChatId;
   const dcWebhook = targets.dcWebhook;
@@ -521,8 +462,7 @@ async function sendAtGateExternalNotification(ev, priv, flightNo, gateTimeDispla
   const contactName = [priv.contactSurname, priv.contactTitle].filter(Boolean).join(' ').trim();
   const phoneLinks = formatIntlPhoneForExternal(priv.phone || priv.customerPhone || '');
   const remarks = String(priv.remarks || '').trim();
-  const isInstantAtGate = String(options.channelType || '').trim().toLowerCase() === 'instant';
-  const editUrl = (!isInstantAtGate && bookingId) ? `https://hktaxiservice.netlify.app/booking.html?edit=${encodeURIComponent(bookingId)}` : '';
+  const editUrl = bookingId ? `https://hktaxiservice.netlify.app/booking.html?edit=${encodeURIComponent(bookingId)}` : '';
 
   const commonLines = [
     `📍 起點：${pickup}`,
@@ -1579,99 +1519,12 @@ export default async function handler() {
       return true;
     });
 
-    // 3.5 實時監察進行中／待接嘅機場航班「即時單」：一旦機管局顯示已埋閘（At gate），發送 TG/Discord 埋閘通知及每 5 分鐘推播
-    const instantAtGateAlerts = [];
-    try {
-      const fourHoursAgoIso = new Date(nowMs - 4 * 60 * 60 * 1000).toISOString();
-      const activeInstantRows = await sbRequest(
-        `instant_orders?status=in.(open,claimed,matched,matching,shipped)&created_at=gte.${encodeURIComponent(fourHoursAgoIso)}&order=created_at.desc&limit=50`
-      ).catch(() => []);
-      const flightInstantCandidates = (Array.isArray(activeInstantRows) ? activeInstantRows : [])
-        .map((row) => ({ row, info: extractInstantFlightInfoForReminder(row) }))
-        .filter(({ row, info }) => {
-          if (!info) return false;
-          const rowIsTest = isTestSyncRow(row);
-          if (IS_TEST_SITE) return rowIsTest;
-          return !rowIsTest || ALLOW_TEST_TO_PROD;
-        });
-
-      if (flightInstantCandidates.length > 0) {
-        const instDates = new Set();
-        flightInstantCandidates.forEach(({ info }) => {
-          instDates.add(info.date);
-          if (/^0[0-5]:/.test(info.time)) {
-            const dMs = Date.parse(`${info.date}T00:00:00+08:00`);
-            if (Number.isFinite(dMs)) instDates.add(getHkDatePartsFromMs(dMs - 24 * 60 * 60 * 1000).date);
-          }
-        });
-        const instHkiaByDate = new Map();
-        await Promise.all(
-          [...instDates].map(async (dStr) => {
-            const list = await fetchHkiaArrivalFlightsByDate(dStr);
-            instHkiaByDate.set(dStr, list);
-          })
-        );
-
-        for (const { row, info } of flightInstantCandidates) {
-          const findInArr = (arr) =>
-            (Array.isArray(arr) ? arr : []).find((item) => {
-              const flightsArr = Array.isArray(item?.flight) ? item.flight : [];
-              return flightsArr.some((f) => normalizeFlightNo(f?.no) === info.flightNo);
-            });
-          let matched = findInArr(instHkiaByDate.get(info.date) || []);
-          if (!matched && /^0[0-5]:/.test(info.time)) {
-            const dMs = Date.parse(`${info.date}T00:00:00+08:00`);
-            if (Number.isFinite(dMs)) {
-              const prevD = getHkDatePartsFromMs(dMs - 24 * 60 * 60 * 1000).date;
-              matched = findInArr(instHkiaByDate.get(prevD) || []);
-            }
-          }
-          if (!matched) continue;
-          const parsed = parseHkiaStatusTime(matched.status, info.date, matched.time || info.time);
-          if (!parsed.isAtGate) continue;
-
-          const rowIsTest = isTestSyncRow(row);
-          const gateTimeLabel = String(parsed.targetTime || getHkDatePartsFromMs(nowMs).time).trim();
-          const extLockOk = await tryAcquireDistributedPushLock(
-            `rem30_lock:${IS_TEST_SITE ? 'test:' : ''}inst_atgate_ext:${row.booking_id}`,
-            nowMs
-          );
-          if (extLockOk) {
-            const pseudoPriv = {
-              bookingId: row.booking_id,
-              pickup: row.pickup,
-              dropoff: row.dropoff,
-              tunnelNote: row.tunnel_note,
-              stopovers: Array.isArray(row.stopovers) ? row.stopovers.join('、') : '',
-              carType: row.car_type,
-              feeMode: row.fare_mode,
-              estimatedFare: row.estimated_fare,
-              contactSurname: row.customer_name,
-              phone: row.customer_phone,
-              remarks: row.remarks
-            };
-            await sendAtGateExternalNotification(
-              { id: row.booking_id },
-              pseudoPriv,
-              info.flightNo,
-              gateTimeLabel,
-              { isTest: rowIsTest, isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD, channelType: 'instant' }
-            );
-          }
-
-          instantAtGateAlerts.push({ row, info, rowIsTest, gateTimeLabel });
-        }
-      }
-    } catch (instFlightErr) {
-      console.warn('[REMINDER-30M INSTANT FLIGHT ERR]', instFlightErr?.message || instFlightErr);
-    }
-
-    if ((hasVapid || fcmAuthCtx) && (flightUpdateNotices.length > 0 || newManualBookings.length > 0 || dueAdminBookings.length > 0 || dueDriverContactBookings.length > 0 || instantAtGateAlerts.length > 0)) {
+    if ((hasVapid || fcmAuthCtx) && (flightUpdateNotices.length > 0 || newManualBookings.length > 0 || dueAdminBookings.length > 0 || dueDriverContactBookings.length > 0)) {
       const nowIso = new Date(nowMs).toISOString();
       const fiveMinSlot = Math.round(nowMs / (5 * 60 * 1000));
-      const sixHoursAgoIso = new Date(nowMs - 6 * 60 * 60 * 1000).toISOString();
+      const oneHourAgoIso = new Date(nowMs - 60 * 60 * 1000).toISOString();
       sbRequest(
-        `auth_rate_limits?rate_key=like.${encodeURIComponent(IS_TEST_SITE ? 'rem30_lock:test:%' : 'rem30_lock:%')}&updated_at=lt.${encodeURIComponent(sixHoursAgoIso)}`,
+        `auth_rate_limits?rate_key=like.${encodeURIComponent(IS_TEST_SITE ? 'rem30_lock:test:%' : 'rem30_lock:%')}&updated_at=lt.${encodeURIComponent(oneHourAgoIso)}`,
         { method: 'DELETE' }
       ).catch(() => {});
 
@@ -1991,115 +1844,6 @@ export default async function handler() {
             tag: `driver-contact-rem-${bookingId}`
           })
         ]);
-      }
-
-      for (const item of instantAtGateAlerts) {
-        const { row, info, rowIsTest, gateTimeLabel } = item;
-        const bookingId = String(row.booking_id || '').trim();
-        if (!bookingId) continue;
-        const stLower = String(row.status || '').trim().toLowerCase();
-        const isShipped = stLower === 'shipped' || Boolean(row.shipped_at || row.shipped_by);
-        const claimedDrvId = String(row.claimed_by_profile_id || '').trim();
-        const isAssignedExternalDriver = Boolean(
-          stLower !== 'open' && claimedDrvId && !allAdminIdSet.has(claimedDrvId)
-        );
-        const routeSummary = `${String(row.pickup || '機場').trim()} → ${String(row.dropoff || '未填終點').trim()}`;
-        const fareText = Number(row.estimated_fare) > 0 ? ` · 預計 $${row.estimated_fare}` : '';
-        const testPrefix = rowIsTest ? '【測試】' : '';
-
-        // 1) 未出貨且未指派俾外部司機 → 提醒管理員
-        if (!isShipped && !isAssignedExternalDriver) {
-          const admLockOk = await tryAcquireDistributedPushLock(
-            `rem30_lock:${IS_TEST_SITE ? 'test:' : ''}inst_atgate_adm:${bookingId}:${fiveMinSlot}`,
-            nowMs
-          );
-          if (admLockOk) {
-            const admRecipients = rowIsTest
-              ? (ALLOW_TEST_TO_PROD ? allAdminIdSet : adminIdSet)
-              : adminIdSet;
-            const targetSubs = subsList.filter((s) => admRecipients.has(String(s.user_id)));
-            const targetFcm = fcmTokensList.filter((t) => admRecipients.has(String(t.user_id)));
-            if (targetSubs.length > 0 || targetFcm.length > 0) {
-              const targetTab = stLower === 'open' ? 'open' : 'claimed';
-              const pushTitle = `${testPrefix}✈️ 航班已埋閘，請準備接機（未出貨） ${info.flightNo} #${bookingId}`;
-              const pushBody = `已埋閘 ${gateTimeLabel}｜${routeSummary}${fareText}`;
-              const payload = JSON.stringify({
-                title: pushTitle,
-                body: pushBody,
-                icon: '/icon192.jpeg',
-                badge: '/icon.jpeg',
-                tag: `inst-atgate-adm-${bookingId}`,
-                renotify: true,
-                requireInteraction: true,
-                silent: false,
-                vibrate: [200, 100, 200, 100, 300],
-                orderType: 'instant',
-                bookingId,
-                tab: targetTab,
-                url: `/driver.html?tab=${targetTab}`
-              });
-              await Promise.all([
-                sendPushToSubs(targetSubs, payload),
-                sendFcmToTokens(targetFcm, {
-                  category: 'unshipped',
-                  title: pushTitle,
-                  body: pushBody,
-                  ttsText: '航班已埋閘，請準備接機',
-                  bookingId,
-                  tab: targetTab,
-                  tag: `inst-atgate-adm-${bookingId}`
-                })
-              ]);
-            }
-          }
-        }
-
-        // 2) 已指派／接單司機 → 提醒該司機
-        if (isAssignedExternalDriver) {
-          const drvLockOk = await tryAcquireDistributedPushLock(
-            `rem30_lock:${IS_TEST_SITE ? 'test:' : ''}inst_atgate_drv:${bookingId}:${fiveMinSlot}`,
-            nowMs
-          );
-          if (drvLockOk) {
-            const drvProf = profilesList.find((p) => p && p.is_active !== false && String(p.id) === claimedDrvId);
-            const canReceive = Boolean(drvProf && (!rowIsTest ? !isTestAccountProfile(drvProf) : (ALLOW_TEST_TO_PROD || isTestAccountProfile(drvProf))));
-            if (canReceive) {
-              const targetSubs = subsList.filter((s) => String(s.user_id) === claimedDrvId);
-              const targetFcm = fcmTokensList.filter((t) => String(t.user_id) === claimedDrvId);
-              if (targetSubs.length > 0 || targetFcm.length > 0) {
-                const pushTitle = `${testPrefix}✈️ 航班已埋閘，請準備接機並聯絡客人 ${info.flightNo} #${bookingId}`;
-                const pushBody = `已埋閘 ${gateTimeLabel}｜${routeSummary}${fareText}`;
-                const payload = JSON.stringify({
-                  title: pushTitle,
-                  body: pushBody,
-                  icon: '/icon192.jpeg',
-                  badge: '/icon.jpeg',
-                  tag: `inst-atgate-drv-${bookingId}`,
-                  renotify: true,
-                  requireInteraction: true,
-                  silent: false,
-                  vibrate: [200, 100, 200, 100, 300],
-                  orderType: 'instant',
-                  bookingId,
-                  tab: 'claimed',
-                  url: '/driver.html?tab=claimed'
-                });
-                await Promise.all([
-                  sendPushToSubs(targetSubs, payload),
-                  sendFcmToTokens(targetFcm, {
-                    category: 'driver_contact',
-                    title: pushTitle,
-                    body: pushBody,
-                    ttsText: '航班已埋閘，請準備接機並聯絡客人',
-                    bookingId,
-                    tab: 'claimed',
-                    tag: `inst-atgate-drv-${bookingId}`
-                  })
-                ]);
-              }
-            }
-          }
-        }
       }
 
       if (expiredEndpoints.size > 0) {
