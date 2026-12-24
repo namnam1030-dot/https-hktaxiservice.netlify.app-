@@ -295,7 +295,7 @@ const translations = {
         btn_view_fleet: "選擇車款類型",
         btn_select_6seater: "豪華六座的士",
         btn_upgrade_label: "升級優惠",
-        mifa_banner_title: "恭喜你已獲得升級優惠！",
+        mifa_banner_title: "恭喜你獲得升級優惠！\n乘坐MIFA 7 豪華六座的士，",
         mifa_banner_sub: "滿 HK$250 即減 HK$50！",
         btn_quick_query: "立即預約",
         btn_quick_query_note: "預設豐田混能的士",
@@ -341,7 +341,7 @@ const translations = {
         btn_view_fleet: "Select Vehicle Type",
         btn_select_6seater: "Luxury 6-Seater",
         btn_upgrade_label: "Upgrade Offer",
-        mifa_banner_title: "Congratulations! You've got an upgrade offer!",
+        mifa_banner_title: "Congratulations! You've got an upgrade offer!\nRide MAXUS MIFA 7 Luxury 6-Seater Taxi,",
         mifa_banner_sub: "Spend HK$250, save HK$50!",
         btn_quick_query: "BOOK NOW",
         btn_quick_query_note: "Default: Toyota Hybrid Taxi",
@@ -2137,7 +2137,7 @@ if ('serviceWorker' in navigator) {
                         <span data-i18n="fee_mode_title">收費模式</span>
                         <span class="text-brand-yellow text-xs" data-i18n="required_mark">* (必須選擇)</span>
                     </p>
-                    <p class="text-xs text-gray-400 mb-3" data-i18n="min_fare_note">所有行程最低消費$100</p>
+                    <p class="text-xs text-red-500 font-bold mb-3" data-i18n="min_fare_note">所有行程最低消費$100</p>
 
                     <div class="space-y-3">
                         <label class="flex items-start gap-3 cursor-pointer bg-brand-dark border border-gray-800 rounded-xl p-3 hover:border-brand-yellow transition relative">
@@ -2160,9 +2160,9 @@ if ('serviceWorker' in navigator) {
                                         <span id="discount-fare-val">HK$ 0</span>
                                     </span>
                                 </div>
-                                <div class="mt-1.5 flex items-center gap-1.5">
-                                    <i class="fa-solid fa-circle-info text-gray-500 text-xs"></i>
-                                    <span class="text-xs text-gray-400" data-i18n="fare_discount_note">(只限豐田混能的士)</span>
+                                <div class="mt-1.5 flex items-center gap-1.5 text-red-500">
+                                    <i class="fa-solid fa-circle-info text-red-500 text-xs"></i>
+                                    <span class="text-xs text-red-500 font-bold" data-i18n="fare_discount_note">(只限豐田混能的士)</span>
                                 </div>
                                 <p class="text-xs text-gray-400 mt-1" id="discount-fare-note">已包含隧道費或最低消費</p>
                             </div>
@@ -2174,7 +2174,8 @@ if ('serviceWorker' in navigator) {
                     <div class="flex items-center gap-3">
                         <div class="text-red-400 text-3xl animate-pulse leading-none">🎉</div>
                         <div class="flex-1 min-w-0">
-                            <p class="mifa-banner-text font-extrabold text-base leading-relaxed" data-i18n="mifa_banner_title">恭喜你已獲得升級優惠！</p>
+                            <p class="mifa-banner-text font-extrabold text-base leading-relaxed whitespace-pre-line" data-i18n="mifa_banner_title">恭喜你獲得升級優惠！
+乘坐MIFA 7 豪華六座的士，</p>
                             <p class="mifa-banner-text font-extrabold text-base leading-relaxed mt-0.5" data-i18n="mifa_banner_sub">滿 HK$250 即減 HK$50！</p>
                         </div>
                     </div>
