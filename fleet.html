@@ -144,6 +144,21 @@
         gap: 8px; flex-wrap: wrap;
     }
     #edit-mode-banner.hidden { display: none !important; }
+    #upgrade-offer-banner {
+        background: linear-gradient(90deg, #FFF200 0%, #FDE047 100%);
+        color: #000000;
+        padding: 10px 14px;
+        border-radius: 12px;
+        border: 2px solid #000000;
+        font-weight: 800;
+        font-size: 15px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+        box-shadow: 0 4px 14px rgba(255, 242, 0, 0.35);
+    }
+    #upgrade-offer-banner.hidden { display: none !important; }
 </style>
 </head>
 <body class="antialiased">
@@ -210,6 +225,11 @@
             <i class="fa-solid fa-pen-to-square"></i>
             <span data-i18n="edit_mode_text">修改模式：正在修改預約</span>
             <strong id="edit-mode-id"></strong>
+        </div>
+
+        <div id="upgrade-offer-banner" class="hidden mt-2 mb-2">
+            <i class="fa-solid fa-crown"></i>
+            <span data-i18n="upgrade_offer_banner_text">已為你自動選擇升級優惠車款：MAXUS MIFA 7（滿 $250 即減 $50）</span>
         </div>
 
         <div class="flex justify-between items-center mb-4 pt-2">
@@ -494,7 +514,8 @@ const translations = {
         wecom_modal_desc: "請使用微信掃描以下二維碼，添加我們的企業微信後即可查詢預約",
         whatsapp_inquiry: "WhatsApp",
         footer_copy: "© 2026 版權所有。網約車平台 | 車隊的士 | 星群的士 | 樂行的士 | Joie Taxi | Big Boss | 大黃鋒 | Big Bee | 八五折的士",
-        edit_mode_text: "修改模式：正在修改預約"
+        edit_mode_text: "修改模式：正在修改預約",
+        upgrade_offer_banner_text: "已為你自動選擇升級優惠車款：MAXUS MIFA 7（滿 $250 即減 $50）"
     },
     en: {
         fleet_title: "Select Vehicle Type",
@@ -530,7 +551,8 @@ const translations = {
         wecom_modal_desc: "Scan the QR code below with WeChat to add our WeCom for inquiries",
         whatsapp_inquiry: "WhatsApp",
         footer_copy: "© 2026 All Rights Reserved. Online Taxi Booking | Fleet Taxi | Star Taxi | Lok Hang Taxi | Joie Taxi | Big Boss | Bumblebee | Big Bee | 15% Discount Taxi",
-        edit_mode_text: "Edit Mode: Editing booking"
+        edit_mode_text: "Edit Mode: Editing booking",
+        upgrade_offer_banner_text: "Upgrade offer auto-selected: MAXUS MIFA 7 (Save HK$50 on HK$250+)"
     }
 };
 
@@ -830,6 +852,40 @@ window.addEventListener('DOMContentLoaded', () => {
         currentBaseFare = bookingData.currentBaseFare || 0;
         currentTunnelFee = bookingData.currentTunnelFee || 0;
     }
+
+    // ⭐ 檢查是否由結果頁「升級優惠」跳轉過來，自動選中 MAXUS MIFA 7 並顯示黃色橫額
+    let isUpgradeFromResult = false;
+    let preselectCar = '';
+    try {
+        const params = new URLSearchParams(window.location.search || '');
+        const querySelect = params.get('select') || '';
+        const queryUpgrade = params.get('upgrade') === '1';
+        const ssPreselect = sessionStorage.getItem('taxiPreselectCar') || '';
+        const ssUpgrade = sessionStorage.getItem('taxiUpgradeOfferSelected') === '1';
+        const ssBanner = sessionStorage.getItem('taxiShowSelectedBadgeBanner') === '1';
+
+        if (queryUpgrade || ssUpgrade || ssBanner || querySelect.toLowerCase() === 'mifa7' || ssPreselect === 'MAXUS MIFA 7') {
+            isUpgradeFromResult = true;
+            preselectCar = 'MAXUS MIFA 7';
+        }
+        sessionStorage.removeItem('taxiPreselectCar');
+        sessionStorage.removeItem('taxiUpgradeOfferSelected');
+        sessionStorage.removeItem('taxiShowSelectedBadgeBanner');
+    } catch (e) {}
+
+    if (isUpgradeFromResult && preselectCar === 'MAXUS MIFA 7') {
+        selectedCarName = 'MAXUS MIFA 7';
+        selectedCarNameEn = 'MAXUS MIFA 7';
+        selectedSurcharge = 50;
+        selectedMinFare = 130;
+        selectedFeeMode = '附加費 HK$50 (最低消費 HK$130)';
+        selectedFeeModeEn = 'Surcharge HK$50 (Min. Fare HK$130)';
+        selectedFareMode = 'normal';
+        saveBookingDataToLocalStorage();
+
+        const upgradeBanner = document.getElementById('upgrade-offer-banner');
+        if (upgradeBanner) upgradeBanner.classList.remove('hidden');
+    }
     
     const routeData = loadRouteDataFromLocalStorage();
     if (routeData && routeData.pickup) {
@@ -842,6 +898,15 @@ window.addEventListener('DOMContentLoaded', () => {
     updateToyotaModeButtons();
     updateCarCardFees();
     applyLanguage();
+
+    if (isUpgradeFromResult) {
+        const mifaCard = document.querySelector('.car-card[data-car="MAXUS MIFA 7"]');
+        if (mifaCard) {
+            setTimeout(() => {
+                mifaCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }, 120);
+        }
+    }
 });
 
 window.addEventListener('pageshow', function(e) {
