@@ -50,12 +50,18 @@ function formatToHHMM(isoString) {
 
 // 查詢香港機場管理局（HKIA）免費公開抵港航班資料
 async function fetchHkiaFlightForDate(flightNo, dateStr) {
-  const url = `https://www.hongkongairport.com/flightinfo-rest/rest/flights/past?date=${encodeURIComponent(dateStr)}&lang=en&cargo=false&arrival=true`;
+  const url = `https://www.hongkongairport.com/flightinfo-rest/rest/flights/past?date=${encodeURIComponent(dateStr)}&lang=en&cargo=false&arrival=true&_t=${Date.now()}`;
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
     const res = await fetch(url, {
-      headers: { Accept: 'application/json', 'User-Agent': 'HKTaxiDispatch/1.0' },
+      cache: 'no-store',
+      headers: {
+        Accept: 'application/json',
+        'Cache-Control': 'no-cache, no-store, max-age=0',
+        Pragma: 'no-cache',
+        'User-Agent': 'HKTaxiDispatch/1.0'
+      },
       signal: controller.signal
     });
     clearTimeout(timer);
@@ -63,7 +69,7 @@ async function fetchHkiaFlightForDate(flightNo, dateStr) {
 
     const data = await res.json();
     if (!Array.isArray(data)) return null;
-    const dayObj = data.find((d) => d && d.date === dateStr) || data[0];
+    const dayObj = data.find((d) => d && d.date === dateStr) || (data[0] && !data[0].date ? data[0] : null);
     const list = Array.isArray(dayObj?.list) ? dayObj.list : [];
 
     const matched = list.find((item) => {
@@ -136,8 +142,8 @@ exports.handler = async (event) => {
     if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
       datesToQuery.push(date);
     } else {
-      // 如果冇指定日期，查今日起 4 日 (因為預約限制最多 3 日內)
-      for (let i = 0; i <= 4; i++) {
+      // 如果冇指定日期，只查今日起共 4 日（今日 + 未來 3 日：頭 2 日優先查免費機管局，後 2 日用 RapidAPI）
+      for (let i = 0; i <= 3; i++) {
         datesToQuery.push(getHKDateStr(i));
       }
     }
