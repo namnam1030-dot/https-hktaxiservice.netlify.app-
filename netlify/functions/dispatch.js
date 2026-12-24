@@ -82,7 +82,7 @@ async function fetchHkiaArrivalFlightsCached(dateStr) {
     return { ok: cached.ok, list: cached.list, fetchedAtIso: cached.fetchedAtIso };
   }
 
-  const url = `https://www.hongkongairport.com/flightinfo-rest/rest/flights/past?date=${encodeURIComponent(cleanDate)}&lang=en&cargo=false&arrival=true`;
+  const url = `https://www.hongkongairport.com/flightinfo-rest/rest/flights/past?date=${encodeURIComponent(cleanDate)}&lang=en&cargo=false&arrival=true&_t=${nowMs}`;
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 4500);
@@ -90,7 +90,8 @@ async function fetchHkiaArrivalFlightsCached(dateStr) {
       cache: 'no-store',
       headers: {
         Accept: 'application/json',
-        'Cache-Control': 'no-cache',
+        'Cache-Control': 'no-cache, no-store, max-age=0',
+        Pragma: 'no-cache',
         'User-Agent': 'HKTaxiDispatch/1.0'
       },
       signal: controller.signal

@@ -1034,13 +1034,48 @@ function isAirportFlightBookingClient(bk) {
   return /機場|机场|客運大樓|airport|hkia|\bT1\b/i.test(pickupText);
 }
 
-function isFlightAtGateClient(bk) {
-  if (!bk || typeof bk !== 'object') return false;
-  if (bk.flightLive && bk.flightLive.state === 'at_gate') return true;
+const AIRPORT_FALLBACK_PAST_ETA_MS = 10 * 60 * 1000;
+
+function getAirportFlightAlertModeClient(bk, nowMs = Date.now()) {
+  if (!bk || typeof bk !== 'object') return '';
+  const live = bk.flightLive && typeof bk.flightLive === 'object' ? bk.flightLive : null;
+  const liveState = String(live?.state || '').trim().toLowerCase();
   const statusStr = String(bk.flightLastStatus || bk.flight_last_status || '').trim();
   const gateTime = String(bk.flightAtGateTime || bk.flight_at_gate_time || '').trim();
   const gateAt = String(bk.flightAtGateAt || bk.flight_at_gate_at || '').trim();
-  return /^At gate\b/i.test(statusStr) || Boolean(gateTime || gateAt);
+
+  if (liveState === 'cancelled' || liveState === 'diverted' || /^(?:Cancelled|Diverted)\b/i.test(statusStr)) {
+    return '';
+  }
+  if (liveState === 'at_gate' || /^At gate\b/i.test(statusStr) || Boolean(gateTime || gateAt)) {
+    return 'at_gate';
+  }
+  if (liveState === 'landed' || /^Landed\b/i.test(statusStr)) {
+    return 'landed';
+  }
+
+  const startMs = getBookingScheduledStartMs(bk);
+  if (startMs === null) return '';
+  let refEtaMs = startMs;
+  if (live && live.estTime && /^\d{1,2}:\d{2}$/.test(String(live.estTime).trim())) {
+    const baseDate = String(bk.date || '').trim() || formatDateParts24Hk(new Date(startMs), true).split(' ')[0];
+    if (baseDate) {
+      let estMs = Date.parse(`${baseDate}T${String(live.estTime).trim().padStart(5, '0')}:00+08:00`);
+      if (Number.isFinite(estMs)) {
+        if (estMs - startMs < -6 * 60 * 60 * 1000) estMs += 24 * 60 * 60 * 1000;
+        else if (estMs - startMs > 18 * 60 * 60 * 1000) estMs -= 24 * 60 * 60 * 1000;
+        refEtaMs = Math.max(startMs, estMs);
+      }
+    }
+  }
+  if ((nowMs - refEtaMs) >= AIRPORT_FALLBACK_PAST_ETA_MS) {
+    return 'eta_fallback';
+  }
+  return '';
+}
+
+function isFlightAtGateClient(bk, nowMs = Date.now()) {
+  return Boolean(getAirportFlightAlertModeClient(bk, nowMs));
 }
 
 function isBookingDueUnshippedForAdmin(bk, nowMs = Date.now()) {
@@ -1054,7 +1089,7 @@ function isBookingDueUnshippedForAdmin(bk, nowMs = Date.now()) {
   const startMs = getBookingScheduledStartMs(bk);
   if (startMs === null) return false;
   if (isAirportFlightBookingClient(bk)) {
-    if (!isFlightAtGateClient(bk)) return false;
+    if (!getAirportFlightAlertModeClient(bk, nowMs)) return false;
     const baggageAtMs = bk.flightBaggageAt ? Date.parse(String(bk.flightBaggageAt)) : NaN;
     if (Number.isFinite(baggageAtMs)) return nowMs <= baggageAtMs + 60 * 60 * 1000;
     const atGateAtMs = bk.flightAtGateAt ? Date.parse(String(bk.flightAtGateAt)) : NaN;
@@ -1075,7 +1110,7 @@ function isBookingDueUncontactedForDriver(bk, nowMs = Date.now()) {
   const startMs = getBookingScheduledStartMs(bk);
   if (startMs === null) return false;
   if (isAirportFlightBookingClient(bk)) {
-    if (!isFlightAtGateClient(bk)) return false;
+    if (!getAirportFlightAlertModeClient(bk, nowMs)) return false;
     const baggageAtMs = bk.flightBaggageAt ? Date.parse(String(bk.flightBaggageAt)) : NaN;
     if (Number.isFinite(baggageAtMs)) return nowMs <= baggageAtMs + 60 * 60 * 1000;
     const atGateAtMs = bk.flightAtGateAt ? Date.parse(String(bk.flightAtGateAt)) : NaN;
@@ -1090,8 +1125,15 @@ function getBookingDueAlertInfo(bk, nowMs = Date.now()) {
   if (!bk || typeof bk !== 'object') return null;
   const isAdmin = isCurrentUserAdmin();
   const isAirport = isAirportFlightBookingClient(bk);
+  const airportMode = isAirport ? getAirportFlightAlertModeClient(bk, nowMs) : '';
   if (isAdmin && isBookingDueUnshippedForAdmin(bk, nowMs)) {
     if (isAirport) {
+      if (airportMode === 'landed') {
+        return { isAirport: true, badgeText: '已降落・待安排', bannerText: '✈️ 航班已降落，請準備接機（未出貨）' };
+      }
+      if (airportMode === 'eta_fallback') {
+        return { isAirport: true, badgeText: '預計已抵港・待安排', bannerText: '✈️ 航班預計已抵港，請準備接機（未出貨）' };
+      }
       return {
         isAirport: true,
         badgeText: '已埋閘・待安排',
@@ -1110,6 +1152,12 @@ function getBookingDueAlertInfo(bk, nowMs = Date.now()) {
   }
   if (!isAdmin && isBookingDueUncontactedForDriver(bk, nowMs)) {
     if (isAirport) {
+      if (airportMode === 'landed') {
+        return { isAirport: true, badgeText: '已降落・未聯絡', bannerText: '✈️ 航班已降落，請盡快聯絡客人並按「已成功聯絡」' };
+      }
+      if (airportMode === 'eta_fallback') {
+        return { isAirport: true, badgeText: '預計已抵港・未聯絡', bannerText: '✈️ 航班預計已抵港，請盡快聯絡客人並按「已成功聯絡」' };
+      }
       return {
         isAirport: true,
         badgeText: '已埋閘・未聯絡',
@@ -5000,7 +5048,11 @@ function getCantoneseVoiceTextForAlert(alertType) {
     modified: '有訂單修改，請留意',
     driver_contact: '有預約訂單將於三十分鐘內出發，尚未聯絡客人，請盡快聯絡',
     airport_at_gate: '航班已埋閘，請準備接機',
-    driver_airport_at_gate: '航班已埋閘，請準備接機並聯絡客人'
+    airport_landed: '航班已降落，請準備接機',
+    airport_eta_fallback: '航班預計已抵港，請準備接機',
+    driver_airport_at_gate: '航班已埋閘，請準備接機並聯絡客人',
+    driver_airport_landed: '航班已降落，請準備接機並聯絡客人',
+    driver_airport_eta_fallback: '航班預計已抵港，請準備接機並聯絡客人'
   };
   return voiceMap[alertType] || voiceMap.instant;
 }
@@ -5230,6 +5282,7 @@ function checkUpcomingBookingReminders30(allBookings) {
   let triggered = 0;
   let hasRepeat = false;
   let hasAirportAtGate = false;
+  let airportAlertMode = '';
   let targetTab = '';
   let dirty = false;
 
@@ -5288,7 +5341,10 @@ function checkUpcomingBookingReminders30(allBookings) {
       dirty = true;
       triggered += 1;
       if (prevCount >= 1) hasRepeat = true;
-      if (isAirportFlightBookingClient(bk)) hasAirportAtGate = true;
+      if (isAirportFlightBookingClient(bk)) {
+        hasAirportAtGate = true;
+        if (!airportAlertMode) airportAlertMode = getAirportFlightAlertModeClient(bk, nowMs) || 'at_gate';
+      }
       if (!targetTab) targetTab = bkBucket;
     } else if (isDueForBadge) {
       remMap[key] = {
@@ -5309,7 +5365,7 @@ function checkUpcomingBookingReminders30(allBookings) {
     }
   });
   if (dirty) writeUserScopedStorageJsonMap(BOOKING_REMINDER30_STORAGE_KEY, remMap);
-  return { count: triggered, hasRepeat, hasAirportAtGate, targetTab: targetTab || 'bookings' };
+  return { count: triggered, hasRepeat, hasAirportAtGate, airportAlertMode, targetTab: targetTab || 'bookings' };
 }
 
 function checkDriverBookingContactReminders(allBookings) {
@@ -5322,6 +5378,7 @@ function checkDriverBookingContactReminders(allBookings) {
   let triggered = 0;
   let hasRepeat = false;
   let hasAirportAtGate = false;
+  let airportAlertMode = '';
   let dirty = false;
 
   for (const bk of list) {
@@ -5377,7 +5434,10 @@ function checkDriverBookingContactReminders(allBookings) {
       dirty = true;
       triggered += 1;
       if (prevCount >= 1) hasRepeat = true;
-      if (isAirportFlightBookingClient(bk)) hasAirportAtGate = true;
+      if (isAirportFlightBookingClient(bk)) {
+        hasAirportAtGate = true;
+        if (!airportAlertMode) airportAlertMode = getAirportFlightAlertModeClient(bk, nowMs) || 'at_gate';
+      }
     } else if (isDueForBadge) {
       remMap[key] = {
         lastMs,
@@ -5397,7 +5457,7 @@ function checkDriverBookingContactReminders(allBookings) {
     }
   });
   if (dirty) writeUserScopedStorageJsonMap(DRIVER_CONTACT_REM_STORAGE_KEY, remMap);
-  return { count: triggered, hasRepeat, hasAirportAtGate, targetTab: 'bookings' };
+  return { count: triggered, hasRepeat, hasAirportAtGate, airportAlertMode, targetTab: 'bookings' };
 }
 
 function clearDriverBookingContactReminderLocal(...keys) {
@@ -5790,18 +5850,24 @@ async function refreshOrders() {
         alertEvents.push({ category: 'booking', voiceType: 'booking' });
       }
       if (upcomingRemCount > 0) {
+        const admAirVoice = upcomingRemInfo.airportAlertMode === 'landed'
+          ? 'airport_landed'
+          : (upcomingRemInfo.airportAlertMode === 'eta_fallback' ? 'airport_eta_fallback' : 'airport_at_gate');
         alertEvents.push({
           category: 'unshipped',
           voiceType: upcomingRemInfo.hasAirportAtGate
-            ? 'airport_at_gate'
+            ? admAirVoice
             : (upcomingRemInfo.hasRepeat ? 'reminder30_repeat' : 'reminder30'),
           targetTab: upcomingRemInfo.targetTab || 'bookings'
         });
       }
       if (driverContactRemCount > 0) {
+        const drvAirVoice = driverContactRemInfo.airportAlertMode === 'landed'
+          ? 'driver_airport_landed'
+          : (driverContactRemInfo.airportAlertMode === 'eta_fallback' ? 'driver_airport_eta_fallback' : 'driver_airport_at_gate');
         alertEvents.push({
           category: 'driver_contact',
-          voiceType: driverContactRemInfo.hasAirportAtGate ? 'driver_airport_at_gate' : 'driver_contact',
+          voiceType: driverContactRemInfo.hasAirportAtGate ? drvAirVoice : 'driver_contact',
           targetTab: 'bookings'
         });
       }
