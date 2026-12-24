@@ -1336,6 +1336,20 @@ window.addEventListener('pagehide', function() {
 window.addEventListener('pageshow', function() {
     _abortActiveRecognition();
     _resetVoiceUI();
+    if (typeof isResultViewVisible === 'function' && isResultViewVisible()) {
+        if (selectedCarName === 'MAXUS MIFA 7') {
+            selectedCarName = '';
+            selectedCarNameEn = '';
+            selectedSurcharge = 0;
+            selectedMinFare = 0;
+        }
+        if (typeof updateFareModeDisplay === 'function' && currentBaseFare > 0) {
+            updateFareModeDisplay();
+        }
+        if (typeof updateMifaDiscountBanner === 'function') {
+            updateMifaDiscountBanner();
+        }
+    }
 });
 document.addEventListener('visibilitychange', function() {
     if (document.hidden && _activeRecognition) {
@@ -2543,28 +2557,9 @@ function goToFleetPage() {
     var fleetBtn = document.getElementById('fleet-btn');
     var isUpgradeOffer = !!(fleetBtn && fleetBtn.classList.contains('mifa-fleet-btn-blink'));
 
-    if (isUpgradeOffer) {
-        // 升級優惠：預選 MAXUS MIFA 7（六座豪華的士），並帶入 fleet.html 自動高亮／框住「已選擇」黃色橫額
-        selectCar('MAXUS MIFA 7', '升級優惠・減 HK$50', 0, 0, 'MAXUS MIFA 7', 'Upgrade Offer · -$50', true);
-        if (!selectedFareMode) {
-            selectedFareMode = 'normal';
-            const normalCb = document.getElementById('fare-mode-normal');
-            if (normalCb) normalCb.checked = true;
-        }
-        saveBookingDataToLocalStorage();
-        markRouteUpdatedIfEditing();
-        try {
-            sessionStorage.setItem('taxiPreselectCar', 'MAXUS MIFA 7');
-            sessionStorage.setItem('taxiUpgradeOfferSelected', '1');
-            sessionStorage.setItem('taxiShowSelectedBadgeBanner', '1');
-        } catch (e) {}
-        window.location.href = 'fleet.html?select=mifa7&upgrade=1';
-        return;
-    }
-
-    if (!selectedCarName) {
-        selectCar('豐田混能的士', '標準收費・無附加費', 0, 0, 'Toyota Hybrid Taxi', 'Standard Fare · No Surcharge', true);
-    }
+    // 唔好喺離開 index.html 前將本頁 selectedCarName 改成 MAXUS MIFA 7，
+    // 避免由 fleet.html 按返回上一頁時（bfcache 還原）令升級優惠橫額同閃爍按鈕消失。
+    // fleet.html 載入時會透過 ?select=mifa7 及 sessionStorage 自動選中 MAXUS MIFA 7。
     if (!selectedFareMode) {
         selectedFareMode = 'normal';
         const normalCb = document.getElementById('fare-mode-normal');
@@ -2573,11 +2568,15 @@ function goToFleetPage() {
     saveBookingDataToLocalStorage();
     markRouteUpdatedIfEditing();
     try {
-        sessionStorage.removeItem('taxiPreselectCar');
-        sessionStorage.removeItem('taxiUpgradeOfferSelected');
-        sessionStorage.removeItem('taxiShowSelectedBadgeBanner');
+        sessionStorage.setItem('taxiPreselectCar', 'MAXUS MIFA 7');
+        sessionStorage.setItem('taxiShowSelectedBadgeBanner', '1');
+        if (isUpgradeOffer) {
+            sessionStorage.setItem('taxiUpgradeOfferSelected', '1');
+        } else {
+            sessionStorage.removeItem('taxiUpgradeOfferSelected');
+        }
     } catch (e) {}
-    window.location.href = 'fleet.html';
+    window.location.href = isUpgradeOffer ? 'fleet.html?select=mifa7&upgrade=1' : 'fleet.html?select=mifa7';
 }
 
 function goToBookingPage() {
