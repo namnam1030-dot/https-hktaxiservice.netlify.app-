@@ -192,6 +192,8 @@
         display: flex !important;
         align-items: center !important;
         font-size: 16px !important;
+        touch-action: manipulation !important;
+        -webkit-tap-highlight-color: rgba(255, 242, 0, 0.25) !important;
     }
     .pac-item:hover {
         background-color: #333 !important;
@@ -1833,15 +1835,38 @@ var _pacWatcherStarted = false;
 function setupPacWatcher() {
     if (_pacWatcherStarted) return;
     _pacWatcherStarted = true;
-    console.log('[TaxiRoute] setupPacWatcher 已啟動 (事件驅動版)');
+    console.log('[TaxiRoute] setupPacWatcher 已啟動 (iOS 點擊修正版)');
 
     var rafId = null;
     var isUpdating = false;
+    var isTouchingPac = false;
     var observedPacs = new WeakSet();
+
+    // 追蹤手指／滑鼠正在點擊下拉選單，避免 blur 提前收起或移位令點擊失效
+    document.addEventListener('touchstart', function(e) {
+        if (e.target && e.target.closest && e.target.closest('.pac-container')) {
+            isTouchingPac = true;
+        }
+    }, true);
+    document.addEventListener('mousedown', function(e) {
+        if (e.target && e.target.closest && e.target.closest('.pac-container')) {
+            isTouchingPac = true;
+        }
+    }, true);
+    document.addEventListener('touchend', function() {
+        if (isTouchingPac) {
+            setTimeout(function() { isTouchingPac = false; scheduleUpdate(); }, 250);
+        }
+    }, true);
+    document.addEventListener('mouseup', function() {
+        if (isTouchingPac) {
+            setTimeout(function() { isTouchingPac = false; scheduleUpdate(); }, 250);
+        }
+    }, true);
 
     function updatePacLayout() {
         rafId = null;
-        if (isUpdating) return;
+        if (isUpdating || isTouchingPac) return;
         isUpdating = true;
 
         try {
@@ -1852,18 +1877,15 @@ function setupPacWatcher() {
                 observeSinglePac(pc);
                 var items = pc.querySelectorAll('.pac-item');
                 var hasItems = items.length > 0;
-                var isHiddenByGoogle = pc.style.display === 'none';
+                var computedDisplay = window.getComputedStyle ? window.getComputedStyle(pc).display : pc.style.display;
+                var isHiddenByGoogle = (pc.style.display === 'none' || computedDisplay === 'none');
 
                 if (!hasItems || isHiddenByGoogle) {
-                    if (pc.style.getPropertyValue('display') !== 'none' || pc.style.getPropertyPriority('display') !== 'important') {
-                        pc.style.setProperty('display', 'none', 'important');
-                    }
                     return;
                 }
 
                 var rect = pc.getBoundingClientRect();
                 if (rect.height < 40) {
-                    pc.style.setProperty('display', 'none', 'important');
                     return;
                 }
 
@@ -1908,11 +1930,6 @@ function setupPacWatcher() {
         observedPacs.add(pc);
         var pacObserver = new MutationObserver(function() {
             if (!isUpdating) {
-                if (pc.querySelector('.pac-item') && pc.style.getPropertyPriority('display') === 'important') {
-                    isUpdating = true;
-                    pc.style.removeProperty('display');
-                    isUpdating = false;
-                }
                 scheduleUpdate();
             }
         });
@@ -1943,7 +1960,7 @@ function setupPacWatcher() {
         if (!input) return;
         input.addEventListener('input', scheduleUpdate);
         input.addEventListener('focus', scheduleUpdate);
-        input.addEventListener('blur', function() { setTimeout(scheduleUpdate, 160); });
+        input.addEventListener('blur', function() { setTimeout(scheduleUpdate, 300); });
     });
     window.addEventListener('resize', scheduleUpdate);
 }
@@ -2034,7 +2051,6 @@ function _attachAutocompletes() {
             setTimeout(function() {
                 document.querySelectorAll('.pac-container').forEach(function(pc) {
                     pc.style.zIndex = '999999';
-                    pc.style.position = 'fixed';
                 });
             }, 100);
         });
@@ -4048,7 +4064,7 @@ function isResultViewVisible() {
 function showResultViewInPage() {
     // 收起任何殘留嘅 Google Places 下拉選單
     document.querySelectorAll('.pac-container').forEach(function(pc) {
-        pc.style.setProperty('display', 'none', 'important');
+        pc.style.display = 'none';
     });
 
     // 切換畫面到結果頁區塊
