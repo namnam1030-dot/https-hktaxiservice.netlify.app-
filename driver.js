@@ -4370,14 +4370,24 @@ function ensureLargeFontLayoutStyles() {
         box-shadow: 0 0 2px rgba(248, 113, 113, 0.08);
       }
     }
-    @keyframes dueBannerFlashAirport {
+    @keyframes dueBannerFlashAirportDark {
       0%, 100% {
-        background-color: #FACC15;
-        box-shadow: 0 0 12px rgba(250, 204, 21, 0.8);
+        background-color: rgba(217, 119, 6, 0.56);
+        box-shadow: 0 0 8px rgba(251, 191, 36, 0.28);
       }
       50% {
-        background-color: #F59E0B;
-        box-shadow: 0 0 2px rgba(245, 158, 11, 0.3);
+        background-color: rgba(180, 83, 9, 0.34);
+        box-shadow: 0 0 2px rgba(251, 191, 36, 0.10);
+      }
+    }
+    @keyframes dueBannerFlashAirportLight {
+      0%, 100% {
+        background-color: #FEF3C7;
+        box-shadow: 0 0 8px rgba(251, 191, 36, 0.25);
+      }
+      50% {
+        background-color: #FFFBEB;
+        box-shadow: 0 0 2px rgba(251, 191, 36, 0.08);
       }
     }
     html body #orders-list .order-card.has-due-alert,
@@ -4422,10 +4432,17 @@ function ensureLargeFontLayoutStyles() {
       animation: dueBannerFlashRedLight 1.8s ease-in-out infinite;
     }
     html body .due-alert-banner.is-airport {
-      background-color: #F59E0B;
-      border: 2px solid #B45309;
-      color: #111827;
-      animation: dueBannerFlashAirport 0.9s ease-in-out infinite;
+      background-color: rgba(217, 119, 6, 0.56);
+      border: 1.5px solid rgba(252, 211, 77, 0.65);
+      color: #FFFBEB;
+      animation: dueBannerFlashAirportDark 1.8s ease-in-out infinite;
+    }
+    html.light-theme body .due-alert-banner.is-airport,
+    html[data-theme="light"] body .due-alert-banner.is-airport {
+      background-color: #FEF3C7;
+      border: 1.5px solid #FCD34D;
+      color: #B45309;
+      animation: dueBannerFlashAirportLight 1.8s ease-in-out infinite;
     }
   `;
   document.head.appendChild(style);
