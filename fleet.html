@@ -144,21 +144,6 @@
         gap: 8px; flex-wrap: wrap;
     }
     #edit-mode-banner.hidden { display: none !important; }
-    #upgrade-offer-banner {
-        background: linear-gradient(90deg, #FFF200 0%, #FDE047 100%);
-        color: #000000;
-        padding: 10px 14px;
-        border-radius: 12px;
-        border: 2px solid #000000;
-        font-weight: 800;
-        font-size: 15px;
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        flex-wrap: wrap;
-        box-shadow: 0 4px 14px rgba(255, 242, 0, 0.35);
-    }
-    #upgrade-offer-banner.hidden { display: none !important; }
 </style>
 </head>
 <body class="antialiased">
@@ -225,13 +210,6 @@
             <i class="fa-solid fa-pen-to-square"></i>
             <span data-i18n="edit_mode_text">修改模式：正在修改預約</span>
             <strong id="edit-mode-id"></strong>
-        </div>
-
-        <div id="upgrade-offer-banner" class="hidden mt-2 mb-2">
-            <i class="fa-solid fa-crown"></i>
-            <span class="whitespace-pre-line" data-i18n="upgrade_offer_banner_text">恭喜你獲得升級優惠！
-乘坐MIFA 7 豪華六座的士，
-滿 HK$250 即減 HK$50！</span>
         </div>
 
         <div class="flex justify-between items-center mb-4 pt-2">
@@ -516,8 +494,7 @@ const translations = {
         wecom_modal_desc: "請使用微信掃描以下二維碼，添加我們的企業微信後即可查詢預約",
         whatsapp_inquiry: "WhatsApp",
         footer_copy: "© 2026 版權所有。網約車平台 | 車隊的士 | 星群的士 | 樂行的士 | Joie Taxi | Big Boss | 大黃鋒 | Big Bee | 八五折的士",
-        edit_mode_text: "修改模式：正在修改預約",
-        upgrade_offer_banner_text: "恭喜你獲得升級優惠！\n乘坐MIFA 7 豪華六座的士，\n滿 HK$250 即減 HK$50！"
+        edit_mode_text: "修改模式：正在修改預約"
     },
     en: {
         fleet_title: "Select Vehicle Type",
@@ -553,8 +530,7 @@ const translations = {
         wecom_modal_desc: "Scan the QR code below with WeChat to add our WeCom for inquiries",
         whatsapp_inquiry: "WhatsApp",
         footer_copy: "© 2026 All Rights Reserved. Online Taxi Booking | Fleet Taxi | Star Taxi | Lok Hang Taxi | Joie Taxi | Big Boss | Bumblebee | Big Bee | 15% Discount Taxi",
-        edit_mode_text: "Edit Mode: Editing booking",
-        upgrade_offer_banner_text: "Congratulations! You've got an upgrade offer!\nRide MAXUS MIFA 7 Luxury 6-Seater Taxi,\nSpend HK$250, save HK$50!"
+        edit_mode_text: "Edit Mode: Editing booking"
     }
 };
 
@@ -855,8 +831,8 @@ window.addEventListener('DOMContentLoaded', () => {
         currentTunnelFee = bookingData.currentTunnelFee || 0;
     }
 
-    // ⭐ 檢查是否由結果頁「升級優惠」跳轉過來，自動選中 MAXUS MIFA 7 並顯示黃色橫額
-    let isUpgradeFromResult = false;
+    // ⭐ 檢查是否由結果頁「豪華六座位的士／升級優惠」跳轉過來，自動選中 MAXUS MIFA 7
+    let shouldPreselectMifa7 = false;
     let preselectCar = '';
     try {
         const params = new URLSearchParams(window.location.search || '');
@@ -867,7 +843,7 @@ window.addEventListener('DOMContentLoaded', () => {
         const ssBanner = sessionStorage.getItem('taxiShowSelectedBadgeBanner') === '1';
 
         if (queryUpgrade || ssUpgrade || ssBanner || querySelect.toLowerCase() === 'mifa7' || ssPreselect === 'MAXUS MIFA 7') {
-            isUpgradeFromResult = true;
+            shouldPreselectMifa7 = true;
             preselectCar = 'MAXUS MIFA 7';
         }
         sessionStorage.removeItem('taxiPreselectCar');
@@ -875,7 +851,7 @@ window.addEventListener('DOMContentLoaded', () => {
         sessionStorage.removeItem('taxiShowSelectedBadgeBanner');
     } catch (e) {}
 
-    if (isUpgradeFromResult && preselectCar === 'MAXUS MIFA 7') {
+    if (shouldPreselectMifa7 && preselectCar === 'MAXUS MIFA 7') {
         selectedCarName = 'MAXUS MIFA 7';
         selectedCarNameEn = 'MAXUS MIFA 7';
         selectedSurcharge = 50;
@@ -884,9 +860,6 @@ window.addEventListener('DOMContentLoaded', () => {
         selectedFeeModeEn = 'Surcharge HK$50 (Min. Fare HK$130)';
         selectedFareMode = 'normal';
         saveBookingDataToLocalStorage();
-
-        const upgradeBanner = document.getElementById('upgrade-offer-banner');
-        if (upgradeBanner) upgradeBanner.classList.remove('hidden');
     }
     
     const routeData = loadRouteDataFromLocalStorage();
@@ -901,7 +874,7 @@ window.addEventListener('DOMContentLoaded', () => {
     updateCarCardFees();
     applyLanguage();
 
-    if (isUpgradeFromResult) {
+    if (shouldPreselectMifa7) {
         const mifaCard = document.querySelector('.car-card[data-car="MAXUS MIFA 7"]');
         if (mifaCard) {
             setTimeout(() => {
