@@ -384,22 +384,32 @@ async function cleanupBookingExternalMessages(meta = {}, options = {}) {
 
   const tgToken = targets.tgToken;
   const tgChatId = targets.tgChatId;
-  const tgMsgId = meta.telegram_message_id || '';
+  const tgMsgId = String(meta.telegram_message_id || meta.telegramMessageId || meta.tg_message_id || meta.tgMessageId || '').trim();
 
-  const dcMsgId = meta.discord_message_id || '';
+  const dcMsgId = String(meta.discord_message_id || meta.discordMessageId || meta.dc_message_id || meta.dcMessageId || '').trim();
   const dcWebhook = targets.dcWebhook;
 
   const tasks = [];
 
   if (tgMsgId && tgToken && tgChatId) {
-    const parsedId = parseInt(String(tgMsgId).trim(), 10);
+    const parsedId = parseInt(tgMsgId, 10);
     if (Number.isFinite(parsedId)) {
       tasks.push(
         fetch(`https://api.telegram.org/bot${tgToken}/deleteMessage`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ chat_id: String(tgChatId), message_id: parsedId })
-        }).catch(() => {})
+        })
+          .then(async (res) => {
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || data.ok === false) {
+              const desc = String(data.description || res.status || '');
+              if (!/message to delete not found|message can't be deleted/i.test(desc)) {
+                console.warn('[REMINDER-30M TG DELETE WARN]', { parsedId, desc });
+              }
+            }
+          })
+          .catch((e) => console.warn('[REMINDER-30M TG DELETE ERR]', e?.message || e))
       );
     }
   }
@@ -409,9 +419,16 @@ async function cleanupBookingExternalMessages(meta = {}, options = {}) {
     if (wh) {
       tasks.push(
         fetch(
-          `https://discord.com/api/webhooks/${wh.id}/${wh.token}/messages/${encodeURIComponent(String(dcMsgId).trim())}`,
+          `https://discord.com/api/webhooks/${wh.id}/${wh.token}/messages/${encodeURIComponent(dcMsgId)}`,
           { method: 'DELETE' }
-        ).catch(() => {})
+        )
+          .then(async (res) => {
+            if (!res.ok && res.status !== 404) {
+              const txt = await res.text().catch(() => '');
+              console.warn('[REMINDER-30M DC DELETE WARN]', { dcMsgId, status: res.status, txt: txt.slice(0, 120) });
+            }
+          })
+          .catch((e) => console.warn('[REMINDER-30M DC DELETE ERR]', e?.message || e))
       );
     }
   }
@@ -445,21 +462,102 @@ function escapeHtmlBasic(str) {
     .replace(/>/g, '&gt;');
 }
 
-async function sendAtGateExternalNotification(ev, priv, flightNo, gateTimeDisplay, options = {}) {
-  if (process.env.SKIP_EXTERNAL_NOTIFY === 'true') return;
+function formatZhWeekdayFromDateStr(dateStr) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr || '').trim())) return '';
+  const ms = Date.parse(`${dateStr}T12:00:00+08:00`);
+  if (!Number.isFinite(ms)) return '';
+  const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+  return weekdays[new Date(ms).getUTCDay()] || '';
+}
 
-  const isTest = options.isTest !== undefined ? Boolean(options.isTest) : isTestCalendarEvent(ev);
-  const isTestSite = options.isTestSite !== undefined ? Boolean(options.isTestSite) : isTestSiteRuntime();
-  const allowTestToProd = options.allowTestToProd !== undefined ? Boolean(options.allowTestToProd) : isAllowTestToProdEnabled();
-  const forceRoute = String(options.testRoute || priv.testRoute || '').trim().toLowerCase();
-  const targets = resolveBookingExternalTargets(isTest, isTestSite, allowTestToProd, forceRoute);
-  const tgToken = targets.tgToken;
-  const tgChatId = targets.tgChatId;
-  const dcWebhook = targets.dcWebhook;
-  if ((!tgToken || !tgChatId) && !dcWebhook) return;
-  const testPrefix = isTest ? '【測試】' : '';
+function convertDiscordMarkdownLineToTgHtml(line) {
+  let out = escapeHtmlBasic(line);
+  // **[display](tel:...)** -> <b>display</b> (Telegram HTML 不支援 tel: 協定連結)
+  out = out.replace(/\*\*\[([^\]]+)\]\(tel:[^)]+\)\*\*/g, '<b>$1</b>');
+  // [display](tel:...) -> <b>display</b>
+  out = out.replace(/\[([^\]]+)\]\(tel:[^)]+\)/g, '<b>$1</b>');
+  // <tel:...> -> <b>...</b>
+  out = out.replace(/&lt;tel:([^&]+)&gt;/g, '<b>$1</b>');
+  // [label](<https://...>) -> <a href="https://...">label</a>
+  out = out.replace(/\[([^\]]+)\]\(&lt;(https?:\/\/[^&]+)&gt;\)/g, '<a href="$2">$1</a>');
+  // [label](https://...) -> <a href="https://...">label</a>
+  out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '<a href="$2">$1</a>');
+  // **bold** -> <b>bold</b>
+  out = out.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
+  // `code` -> <code>code</code>
+  out = out.replace(/`([^`]+)`/g, '<code>$1</code>');
+  return out;
+}
 
-  const bookingId = String(priv.bookingId || buildManualCalendarCode(ev.id) || '').trim();
+function buildPreservedOriginalBookingLines(ev, priv, flightNo, gateTimeDisplay, bookingId, editUrl) {
+  const rawDesc = String(ev?.description || '');
+  const cleanedLines = rawDesc
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((l) => l.trimEnd())
+    .filter((line) => {
+      const t = line.trim();
+      if (!t) return true;
+      if (/^\[網站預約\]/.test(t)) return false;
+      if (/^\[✈️\s*航班[^\]]*\]$/.test(t)) return false;
+      if (/^[\[［](?:已指派司機|已指派|已接手跟進|已出貨|已成功聯絡|已聯絡|已完成|預約已完成)[^\]］]*[\]］]$/.test(t)) return false;
+      if (/^(?:【測試】)?✈️\s*\*{0,2}【航班(?:已埋閘|已降落|已抵港|預計已抵港)/.test(t)) return false;
+      if (/^(?:🧪\s*)?【測試(?:訂單)?】$/.test(t)) return false;
+      return true;
+    });
+
+  // 移除開頭多餘空行及尾部多餘空行
+  while (cleanedLines.length > 0 && cleanedLines[0].trim() === '') cleanedLines.shift();
+  while (cleanedLines.length > 0 && cleanedLines[cleanedLines.length - 1].trim() === '') cleanedLines.pop();
+
+  const hasOriginalBody = cleanedLines.some((l) => /🚕|📍/.test(l));
+  const latestDate = String(priv.date || '').trim();
+  const latestTime = String(priv.time || gateTimeDisplay || '').trim();
+  const weekdayZh = formatZhWeekdayFromDateStr(latestDate);
+  const isStaffOrder = priv.isStaffOrder === 'true' || priv.isStaffOrder === true;
+  const staffNameVal = String(priv.staffName || '').trim();
+  const staffOrderLine = (isStaffOrder || staffNameVal)
+    ? `🧑‍💼 由 ${staffNameVal || '管理員'} 落單`
+    : '';
+
+  if (hasOriginalBody) {
+    // 同步更新舊文案入面嘅降落時間行（避免航班延誤／提早後仲顯示舊時間）
+    const updatedLines = cleanedLines.map((line) => {
+      const t = line.trim();
+      if (latestDate && latestTime && /^📅\s*\d{4}-\d{2}-\d{2}/.test(t) && /⏰/.test(t)) {
+        return `📅 ${latestDate}${weekdayZh ? `（${weekdayZh}）` : ''}⏰ 降落時間 ${latestTime}`;
+      }
+      if (latestTime && /^⏰\s*(?:降落時間|時間)[：:]/.test(t)) {
+        return `⏰ 降落時間：${latestTime}`;
+      }
+      return line;
+    });
+
+    const bodyJoined = updatedLines.join('\n');
+    const hasStaffLineAlready = /(?:由\s*[^\n]+\s*落單|內部代落單|代落單|落單管理員|管理員落單)/i.test(bodyJoined);
+    const insertBeforeDivider = (lineToInsert) => {
+      const divIdx = updatedLines.findIndex((l) => /^[🔸🔴]{4,}/.test(l.trim()));
+      if (divIdx >= 0) {
+        const insertAt = divIdx > 0 && updatedLines[divIdx - 1].trim() === '' ? divIdx - 1 : divIdx;
+        updatedLines.splice(insertAt, 0, lineToInsert);
+      } else {
+        updatedLines.push(lineToInsert);
+      }
+    };
+    if (staffOrderLine && !hasStaffLineAlready) {
+      insertBeforeDivider(staffOrderLine);
+    }
+    if (bookingId && !bodyJoined.includes(bookingId)) {
+      const idLine = `🆔 \`${bookingId}\`${editUrl ? ` | [📋 查看/修改訂單](${editUrl})` : ''}`;
+      insertBeforeDivider(idLine);
+    }
+    if (!updatedLines.some((l) => /^[🔸🔴]{4,}/.test(l.trim()))) {
+      updatedLines.push('', '🔸🔸🔸🔸🔸🔸🔸🔸🔸🔸🔸🔸');
+    }
+    return updatedLines;
+  }
+
+  // 後備：如日曆 description 無舊正文，按原版精簡格式（booking.html）組裝，唔加任何重複資訊
   const pickup = String(priv.pickup || '香港國際機場').trim();
   const dropoff = String(priv.dropoff || '').trim();
   const tunnelNote = String(priv.tunnelNote || '').trim();
@@ -469,10 +567,70 @@ async function sendAtGateExternalNotification(ev, priv, flightNo, gateTimeDispla
   const stopovers = String(priv.stopovers || '').trim();
   const carType = String(priv.carDisplayText || priv.carType || '').trim();
   const fareVal = priv.estimatedFare || priv.totalFare || '';
-  const fareMode = String(priv.feeMode || priv.fareMode || '').trim();
-  const contactName = [priv.contactSurname, priv.contactTitle].filter(Boolean).join(' ').trim();
-  const phoneLinks = formatIntlPhoneForExternal(priv.phone || priv.customerPhone || '');
+  const fareModeRaw = String(priv.feeMode || priv.fareMode || '').trim();
+  const contactName = [priv.contactSurname, priv.contactTitle].filter(Boolean).join('').trim();
+  const phoneRaw = String(priv.phone || priv.customerPhone || '').trim();
+  const phoneLinks = formatIntlPhoneForExternal(phoneRaw);
   const remarks = String(priv.remarks || '').trim();
+  const passengers = String(priv.passengers || '').trim();
+  const luggages = String(priv.luggages || '').trim();
+  const hasPet = priv.hasPet === 'true';
+  const hasWheelchair = priv.hasWheelchair === 'true';
+  const payments = String(priv.payments || '').trim();
+  const isWechat = priv.isWechatCustomer === 'true';
+
+  const fallbackLines = [];
+  if (stopovers) fallbackLines.push(`🛑有中途站 （經 ${stopovers}）`);
+  fallbackLines.push(`🚕 ${pickup} → ${dropoffLine}`);
+  if (flightNo) fallbackLines.push(`✈️ 航班：${flightNo}`);
+  if (latestDate || latestTime) {
+    fallbackLines.push(`📅 ${latestDate || ''}${weekdayZh ? `（${weekdayZh}）` : ''}⏰ 降落時間 ${latestTime || ''}`.trim());
+  }
+  const hidePax = (passengers === '1 人' || !passengers) && (!luggages || luggages === '0 件') && !hasPet && !hasWheelchair;
+  if (!hidePax) {
+    let paxLine = `👥 ${passengers || '1 人'}`;
+    if (luggages && luggages !== '0 件') paxLine += ` | 🧳 ${luggages}`;
+    if (hasPet) paxLine += ' | 🐶';
+    if (hasWheelchair) paxLine += ' | ♿';
+    fallbackLines.push(paxLine);
+  }
+  if (contactName || phoneLinks.tel) {
+    const phonePart = phoneLinks.tel
+      ? `📞 **[${phoneRaw || phoneLinks.tel}](tel:${phoneLinks.tel})** | [WhatsApp](<https://wa.me/${phoneLinks.wa}>)`
+      : '';
+    fallbackLines.push(`${contactName ? `👤 ${contactName}` : ''}${contactName && phonePart ? ' | ' : ''}${phonePart}`);
+  }
+  if (carType) fallbackLines.push(`🚘 ${carType}`);
+  if (payments && payments !== '現金') fallbackLines.push(`💳 ${payments}`);
+  if (/最低消費/.test(fareModeRaw)) {
+    fallbackLines.push(`💰 收費模式：最低消費${fareVal && Number(fareVal) > 0 ? ` HK$${fareVal}` : ''}`);
+  } else if (fareModeRaw || (fareVal && Number(fareVal) > 0)) {
+    const shortMode = /八五折/.test(fareModeRaw) ? '八五折' : (/九折/.test(fareModeRaw) ? '九折' : (fareModeRaw || '💯正價'));
+    fallbackLines.push(`💎 ${shortMode}${fareVal && Number(fareVal) > 0 ? ` | 💰預計參考車費 HK$${fareVal}` : ''}`);
+  }
+  if (remarks) fallbackLines.push(`📝 備注：${remarks}`);
+  if (isWechat) fallbackLines.push('💚 備注：微訊客戶');
+  if (staffOrderLine) fallbackLines.push(staffOrderLine);
+  if (bookingId) fallbackLines.push(`🆔 \`${bookingId}\`${editUrl ? ` | [📋 查看/修改訂單](${editUrl})` : ''}`);
+  fallbackLines.push('', '🔸🔸🔸🔸🔸🔸🔸🔸🔸🔸🔸🔸');
+  return fallbackLines;
+}
+
+async function sendAtGateExternalNotification(ev, priv, flightNo, gateTimeDisplay, options = {}) {
+  if (process.env.SKIP_EXTERNAL_NOTIFY === 'true') return { discordMessageId: '', telegramMessageId: '' };
+
+  const isTest = options.isTest !== undefined ? Boolean(options.isTest) : isTestCalendarEvent(ev);
+  const isTestSite = options.isTestSite !== undefined ? Boolean(options.isTestSite) : isTestSiteRuntime();
+  const allowTestToProd = options.allowTestToProd !== undefined ? Boolean(options.allowTestToProd) : isAllowTestToProdEnabled();
+  const forceRoute = String(options.testRoute || priv.testRoute || '').trim().toLowerCase();
+  const targets = resolveBookingExternalTargets(isTest, isTestSite, allowTestToProd, forceRoute);
+  const tgToken = targets.tgToken;
+  const tgChatId = targets.tgChatId;
+  const dcWebhook = targets.dcWebhook;
+  if ((!tgToken || !tgChatId) && !dcWebhook) return { discordMessageId: '', telegramMessageId: '' };
+  const testPrefix = isTest ? '【測試】' : '';
+
+  const bookingId = String(priv.bookingId || buildManualCalendarCode(ev.id) || '').trim();
   const editUrl = bookingId ? `https://hktaxiservice.netlify.app/booking.html?edit=${encodeURIComponent(bookingId)}` : '';
   const triggerMode = String(options.triggerMode || 'at_gate').trim().toLowerCase();
   const isFallbackMode = triggerMode === 'eta_fallback';
@@ -487,42 +645,64 @@ async function sendAtGateExternalNotification(ev, priv, flightNo, gateTimeDispla
   const timeTagDisplay = gateTimeDisplay
     ? `${arrivedShort}（${isFallbackMode ? '預計 ' : ''}${gateTimeDisplay}）`
     : arrivedShort;
-  const timeDetailLine = isFallbackMode
-    ? `⏰ 預計降落：${gateTimeDisplay || '-'}（${arrivedShort}，機管局尚未更新狀態）`
-    : `🛬 抵港時間：${gateTimeDisplay || '-'}（${arrivedShort}）`;
 
-  const commonLines = [
-    `📍 起點：${pickup}`,
-    ...(stopovers ? [`🛑 中途站：${stopovers}`] : []),
-    ...(dropoffLine ? [`🏁 終點：${dropoffLine}`] : []),
-    `✈️ 航班編號：${flightNo}（${arrivedShort}）`,
-    timeDetailLine,
-    ...(carType ? [`🚘 預約車款：${carType}`] : []),
-    ...(fareMode ? [`💎 收費模式：${fareMode}`] : []),
-    ...(fareVal && Number(fareVal) > 0 ? [`💰 預計車費總額：HK$${fareVal}`] : []),
-    ...(remarks ? [`📝 備注：${remarks}`] : [])
-  ];
+  // 1. 先刪除 Telegram 同 Discord 嘅舊預約訊息（同時兼容 priv 與 booking_calendar_sync）
+  let oldTgMsgId = String(priv.telegramMessageId || '').trim();
+  let oldDcMsgId = String(priv.discordMessageId || '').trim();
+  if ((!oldTgMsgId || !oldDcMsgId) && ev?.id) {
+    try {
+      const syncRows = await sbRequest(
+        `booking_calendar_sync?calendar_event_id=eq.${encodeURIComponent(String(ev.id).trim())}&select=telegram_message_id,discord_message_id&limit=1`
+      );
+      const sr = Array.isArray(syncRows) ? syncRows[0] : null;
+      if (sr) {
+        if (!oldTgMsgId && sr.telegram_message_id) oldTgMsgId = String(sr.telegram_message_id).trim();
+        if (!oldDcMsgId && sr.discord_message_id) oldDcMsgId = String(sr.discord_message_id).trim();
+      }
+    } catch {}
+  }
 
+  if (oldTgMsgId || oldDcMsgId) {
+    await cleanupBookingExternalMessages(
+      {
+        telegram_message_id: oldTgMsgId,
+        discord_message_id: oldDcMsgId,
+        testRoute: forceRoute
+      },
+      { isTest, isTestSite, allowTestToProd, testRoute: forceRoute }
+    );
+    console.log('[REMINDER-30M AT-GATE OLD MSG DELETED]', { bookingId, oldTgMsgId, oldDcMsgId });
+  }
+
+  // 2. 沿用舊預約訊息正文，只喺最頂加上最新航班抵港標題
+  const preservedLines = buildPreservedOriginalBookingLines(ev, priv, flightNo, gateTimeDisplay, bookingId, editUrl);
+
+  let newDcMsgId = '';
+  let newTgMsgId = '';
   const tasks = [];
 
   if (dcWebhook) {
     const dcLines = [
       `${testPrefix}✈️ **${headlineText}** | ${timeIcon} ${timeTagDisplay}`,
       '',
-      ...commonLines,
-      ...(contactName || phoneLinks.tel
-        ? [`${contactName ? `👤 聯絡人：${contactName}` : ''}${contactName && phoneLinks.tel ? ' | ' : ''}${phoneLinks.tel ? `📞 <tel:${phoneLinks.tel}> | [WhatsApp](https://wa.me/${phoneLinks.wa})` : ''}`]
-        : []),
-      ...(bookingId ? [`🆔 \`${bookingId}\`${editUrl ? ` | [📋 查看/修改訂單](${editUrl})` : ''}`] : []),
-      '',
-      '🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴'
+      ...preservedLines
     ];
+    const dcWaitUrl = `${dcWebhook}${dcWebhook.includes('?') ? '&' : '?'}wait=true`;
     tasks.push(
-      fetch(dcWebhook, {
+      fetch(dcWaitUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ content: dcLines.join('\n'), flags: 4 })
-      }).catch((e) => console.warn('[REMINDER-30M AT-GATE DC ERR]', e?.message || e))
+      })
+        .then(async (res) => {
+          const data = await res.json().catch(() => ({}));
+          if (res.ok && data && data.id) {
+            newDcMsgId = String(data.id).trim();
+          } else if (!res.ok) {
+            console.warn('[REMINDER-30M AT-GATE DC HTTP ERR]', res.status, data);
+          }
+        })
+        .catch((e) => console.warn('[REMINDER-30M AT-GATE DC ERR]', e?.message || e))
     );
   }
 
@@ -530,13 +710,7 @@ async function sendAtGateExternalNotification(ev, priv, flightNo, gateTimeDispla
     const tgLines = [
       `${testPrefix}✈️ <b>${escapeHtmlBasic(headlineText)}</b> | ${timeIcon} <b>${escapeHtmlBasic(timeTagDisplay)}</b>`,
       '',
-      ...commonLines.map(escapeHtmlBasic),
-      ...(contactName || phoneLinks.tel
-        ? [`${contactName ? `👤 聯絡人：${escapeHtmlBasic(contactName)}` : ''}${contactName && phoneLinks.tel ? ' | ' : ''}${phoneLinks.tel ? `📞 <b>${escapeHtmlBasic(phoneLinks.tel)}</b> | <a href="https://wa.me/${escapeHtmlBasic(phoneLinks.wa)}">WhatsApp</a>` : ''}`]
-        : []),
-      ...(bookingId ? [`🆔 <code>${escapeHtmlBasic(bookingId)}</code>${editUrl ? ` | <a href="${escapeHtmlBasic(editUrl)}">📋 查看/修改訂單</a>` : ''}`] : []),
-      '',
-      '🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴'
+      ...preservedLines.map(convertDiscordMarkdownLineToTgHtml)
     ];
     tasks.push(
       fetch(`https://api.telegram.org/bot${tgToken}/sendMessage`, {
@@ -548,14 +722,25 @@ async function sendAtGateExternalNotification(ev, priv, flightNo, gateTimeDispla
           parse_mode: 'HTML',
           disable_web_page_preview: true
         })
-      }).catch((e) => console.warn('[REMINDER-30M AT-GATE TG ERR]', e?.message || e))
+      })
+        .then(async (res) => {
+          const data = await res.json().catch(() => ({}));
+          if (res.ok && data && data.ok && data.result && data.result.message_id) {
+            newTgMsgId = String(data.result.message_id).trim();
+          } else if (!res.ok || data.ok === false) {
+            console.warn('[REMINDER-30M AT-GATE TG HTTP ERR]', res.status, data?.description || data);
+          }
+        })
+        .catch((e) => console.warn('[REMINDER-30M AT-GATE TG ERR]', e?.message || e))
     );
   }
 
   if (tasks.length > 0) {
     await Promise.allSettled(tasks);
-    console.log('[REMINDER-30M AT-GATE TG/DC SENT]', { bookingId, flightNo, gateTimeDisplay });
+    console.log('[REMINDER-30M AT-GATE TG/DC SENT]', { bookingId, flightNo, gateTimeDisplay, newTgMsgId, newDcMsgId });
   }
+
+  return { discordMessageId: newDcMsgId, telegramMessageId: newTgMsgId };
 }
 
 async function sbRequest(path, options = {}) {
@@ -1217,7 +1402,7 @@ export default async function handler() {
             if (priv.flightAtGateExternalSent !== 'true') {
               const extFallbackLockOk = await tryAcquireDistributedPushLock(`rem30_lock:${IS_TEST_SITE ? 'test:' : ''}atgate_ext:${ev.id}`, nowMs);
               if (extFallbackLockOk) {
-                await sendAtGateExternalNotification(ev, priv, targetFlightNo, fbTimeLabel, {
+                const sentFbIds = await sendAtGateExternalNotification(ev, priv, targetFlightNo, fbTimeLabel, {
                   isTest: isTestCalendarEvent(ev),
                   isTestSite: IS_TEST_SITE,
                   allowTestToProd: ALLOW_TEST_TO_PROD,
@@ -1226,7 +1411,12 @@ export default async function handler() {
                   elapsedText: fbElapsedText
                 });
                 try {
-                  const markedPrivFb = { ...priv, flightAtGateExternalSent: 'true' };
+                  const markedPrivFb = {
+                    ...priv,
+                    flightAtGateExternalSent: 'true',
+                    ...(sentFbIds?.discordMessageId ? { discordMessageId: String(sentFbIds.discordMessageId) } : {}),
+                    ...(sentFbIds?.telegramMessageId ? { telegramMessageId: String(sentFbIds.telegramMessageId) } : {})
+                  };
                   await calendar.events.patch({
                     calendarId: process.env.GOOGLE_CALENDAR_ID,
                     eventId: ev.id,
@@ -1234,6 +1424,16 @@ export default async function handler() {
                     sendUpdates: 'none'
                   });
                   ev.extendedProperties = { ...(ev.extendedProperties || {}), private: markedPrivFb };
+                  if (sentFbIds?.discordMessageId || sentFbIds?.telegramMessageId) {
+                    await sbRequest(`booking_calendar_sync?calendar_event_id=eq.${encodeURIComponent(String(ev.id))}`, {
+                      method: 'PATCH',
+                      body: JSON.stringify({
+                        ...(sentFbIds.discordMessageId ? { discord_message_id: String(sentFbIds.discordMessageId) } : {}),
+                        ...(sentFbIds.telegramMessageId ? { telegram_message_id: String(sentFbIds.telegramMessageId) } : {}),
+                        updated_at: new Date(nowMs).toISOString()
+                      })
+                    }).catch(() => {});
+                  }
                 } catch (markErr) {
                   console.warn('[REMINDER-30M FALLBACK EXT MARK ERR]', targetFlightNo, markErr?.message || markErr);
                 }
@@ -1424,7 +1624,7 @@ export default async function handler() {
           const extGateLockOk = await tryAcquireDistributedPushLock(`rem30_lock:${IS_TEST_SITE ? 'test:' : ''}atgate_ext:${ev.id}`, nowMs);
           if (extGateLockOk) {
             const elapsedStr = Number.isFinite(resolvedTriggerRefMs) ? formatElapsedMinutesHk(nowMs - resolvedTriggerRefMs) : '';
-            await sendAtGateExternalNotification(ev, latestPrivAfterGate, targetFlightNo, resolvedTriggerTime, {
+            const sentExtIds = await sendAtGateExternalNotification(ev, latestPrivAfterGate, targetFlightNo, resolvedTriggerTime, {
               isTest: isTestCalendarEvent(ev),
               isTestSite: IS_TEST_SITE,
               allowTestToProd: ALLOW_TEST_TO_PROD,
@@ -1433,7 +1633,12 @@ export default async function handler() {
               elapsedText: elapsedStr
             });
             try {
-              const markedPriv = { ...latestPrivAfterGate, flightAtGateExternalSent: 'true' };
+              const markedPriv = {
+                ...latestPrivAfterGate,
+                flightAtGateExternalSent: 'true',
+                ...(sentExtIds?.discordMessageId ? { discordMessageId: String(sentExtIds.discordMessageId) } : {}),
+                ...(sentExtIds?.telegramMessageId ? { telegramMessageId: String(sentExtIds.telegramMessageId) } : {})
+              };
               await calendar.events.patch({
                 calendarId: process.env.GOOGLE_CALENDAR_ID,
                 eventId: ev.id,
@@ -1441,6 +1646,16 @@ export default async function handler() {
                 sendUpdates: 'none'
               });
               ev.extendedProperties = { ...(ev.extendedProperties || {}), private: markedPriv };
+              if (sentExtIds?.discordMessageId || sentExtIds?.telegramMessageId) {
+                await sbRequest(`booking_calendar_sync?calendar_event_id=eq.${encodeURIComponent(String(ev.id))}`, {
+                  method: 'PATCH',
+                  body: JSON.stringify({
+                    ...(sentExtIds.discordMessageId ? { discord_message_id: String(sentExtIds.discordMessageId) } : {}),
+                    ...(sentExtIds.telegramMessageId ? { telegram_message_id: String(sentExtIds.telegramMessageId) } : {}),
+                    updated_at: new Date(nowMs).toISOString()
+                  })
+                }).catch(() => {});
+              }
             } catch (markErr) {
               console.warn('[REMINDER-30M AT-GATE EXT MARK ERR]', targetFlightNo, markErr?.message || markErr);
             }
