@@ -237,6 +237,16 @@ function getHkDatePartsFromMs(ms) {
   };
 }
 
+function formatElapsedMinutesHk(diffMs) {
+  if (!Number.isFinite(diffMs) || diffMs < 0) return '剛剛';
+  const mins = Math.floor(diffMs / 60000);
+  if (mins < 1) return '剛剛';
+  if (mins < 60) return `${mins} 分鐘`;
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return rem > 0 ? `${hrs} 小時 ${rem} 分鐘` : `${hrs} 小時`;
+}
+
 async function fetchHkiaArrivalFlightsByDate(dateStr) {
   const cleanDate = String(dateStr || '').trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) return [];
@@ -465,26 +475,27 @@ async function sendAtGateExternalNotification(ev, priv, flightNo, gateTimeDispla
   const remarks = String(priv.remarks || '').trim();
   const editUrl = bookingId ? `https://hktaxiservice.netlify.app/booking.html?edit=${encodeURIComponent(bookingId)}` : '';
   const triggerMode = String(options.triggerMode || 'at_gate').trim().toLowerCase();
-  const isLandedMode = triggerMode === 'landed';
   const isFallbackMode = triggerMode === 'eta_fallback';
-  const headlineText = isLandedMode
-    ? '【航班已降落，請準備接機】'
-    : (isFallbackMode ? '【航班預計已抵港，請準備接機】' : '【航班已埋閘，請準備接機】');
-  const timeIcon = isLandedMode ? '🛬' : (isFallbackMode ? '⏰' : '🚪');
-  const timeTagDisplay = isLandedMode
-    ? (gateTimeDisplay || '已降落')
-    : (isFallbackMode ? (gateTimeDisplay ? `預計 ${gateTimeDisplay}` : '預計已抵港') : (gateTimeDisplay || '已埋閘'));
-  const timeDetailLine = isLandedMode
-    ? `🛬 降落時間：${gateTimeDisplay || '已降落'}`
-    : (isFallbackMode
-        ? `⏰ 預計降落：${gateTimeDisplay || '-'}（機管局尚未更新狀態）`
-        : `🚪 埋閘時間：${gateTimeDisplay || '已埋閘'}`);
+  const elapsedLabel = String(options.elapsedText || '').trim();
+  const arrivedShort = isFallbackMode
+    ? (elapsedLabel ? `預計已抵港 ${elapsedLabel}` : '預計已抵港')
+    : (elapsedLabel ? `已抵港 ${elapsedLabel}` : '已抵港');
+  const headlineText = isFallbackMode
+    ? '【航班預計已抵港，請準備接機】'
+    : '【航班已抵港，請準備接機】';
+  const timeIcon = isFallbackMode ? '⏰' : '🛬';
+  const timeTagDisplay = gateTimeDisplay
+    ? `${arrivedShort}（${isFallbackMode ? '預計 ' : ''}${gateTimeDisplay}）`
+    : arrivedShort;
+  const timeDetailLine = isFallbackMode
+    ? `⏰ 預計降落：${gateTimeDisplay || '-'}（${arrivedShort}，機管局尚未更新狀態）`
+    : `🛬 抵港時間：${gateTimeDisplay || '-'}（${arrivedShort}）`;
 
   const commonLines = [
     `📍 起點：${pickup}`,
     ...(stopovers ? [`🛑 中途站：${stopovers}`] : []),
     ...(dropoffLine ? [`🏁 終點：${dropoffLine}`] : []),
-    `✈️ 航班編號：${flightNo}`,
+    `✈️ 航班編號：${flightNo}（${arrivedShort}）`,
     timeDetailLine,
     ...(carType ? [`🚘 預約車款：${carType}`] : []),
     ...(fareMode ? [`💎 收費模式：${fareMode}`] : []),
@@ -1201,7 +1212,8 @@ export default async function handler() {
               ? 'at_gate'
               : (/^Landed\b/i.test(savedSt) ? 'landed' : 'eta_fallback');
             const fbTimeLabel = String(priv.flightAtGateTime || curHk.time || '').trim();
-            hkiaTriggerStateByEventId.set(String(ev.id), { mode: fbMode, timeDisplay: fbTimeLabel });
+            const fbElapsedText = formatElapsedMinutesHk(nowMs - currentStartMs);
+            hkiaTriggerStateByEventId.set(String(ev.id), { mode: fbMode, timeDisplay: fbTimeLabel, refMs: currentStartMs });
             if (priv.flightAtGateExternalSent !== 'true') {
               const extFallbackLockOk = await tryAcquireDistributedPushLock(`rem30_lock:${IS_TEST_SITE ? 'test:' : ''}atgate_ext:${ev.id}`, nowMs);
               if (extFallbackLockOk) {
@@ -1210,7 +1222,8 @@ export default async function handler() {
                   isTestSite: IS_TEST_SITE,
                   allowTestToProd: ALLOW_TEST_TO_PROD,
                   testRoute: priv.testRoute || '',
-                  triggerMode: fbMode
+                  triggerMode: fbMode,
+                  elapsedText: fbElapsedText
                 });
                 try {
                   const markedPrivFb = { ...priv, flightAtGateExternalSent: 'true' };
@@ -1384,33 +1397,40 @@ export default async function handler() {
 
         let resolvedTriggerMode = '';
         let resolvedTriggerTime = '';
+        let resolvedTriggerRefMs = null;
         if (parsed.isAtGate) {
           resolvedTriggerMode = 'at_gate';
           resolvedTriggerTime = String(latestPrivAfterGate.flightAtGateTime || parsed.targetTime || getHkDatePartsFromMs(nowMs).time).trim();
+          resolvedTriggerRefMs = parsed.targetMs ?? (latestPrivAfterGate.flightAtGateAt ? Date.parse(latestPrivAfterGate.flightAtGateAt) : effectiveStartMsAfterUpdate);
         } else if (parsed.isLanded) {
           resolvedTriggerMode = 'landed';
           resolvedTriggerTime = String(parsed.targetTime || getHkDatePartsFromMs(nowMs).time).trim();
+          resolvedTriggerRefMs = parsed.targetMs ?? effectiveStartMsAfterUpdate;
         } else if (!parsed.isCancelled && !isDiverted && Number.isFinite(refEtaMs) && (nowMs - refEtaMs) >= AIRPORT_FALLBACK_PAST_ETA_MS) {
           resolvedTriggerMode = 'eta_fallback';
           resolvedTriggerTime = String(parsed.targetTime || getHkDatePartsFromMs(refEtaMs).time).trim();
+          resolvedTriggerRefMs = refEtaMs;
         }
 
         if (resolvedTriggerMode) {
           hkiaTriggerStateByEventId.set(String(ev.id), {
             mode: resolvedTriggerMode,
-            timeDisplay: resolvedTriggerTime
+            timeDisplay: resolvedTriggerTime,
+            refMs: Number.isFinite(resolvedTriggerRefMs) ? resolvedTriggerRefMs : effectiveStartMsAfterUpdate
           });
         }
 
         if (resolvedTriggerMode && latestPrivAfterGate.flightAtGateExternalSent !== 'true') {
           const extGateLockOk = await tryAcquireDistributedPushLock(`rem30_lock:${IS_TEST_SITE ? 'test:' : ''}atgate_ext:${ev.id}`, nowMs);
           if (extGateLockOk) {
+            const elapsedStr = Number.isFinite(resolvedTriggerRefMs) ? formatElapsedMinutesHk(nowMs - resolvedTriggerRefMs) : '';
             await sendAtGateExternalNotification(ev, latestPrivAfterGate, targetFlightNo, resolvedTriggerTime, {
               isTest: isTestCalendarEvent(ev),
               isTestSite: IS_TEST_SITE,
               allowTestToProd: ALLOW_TEST_TO_PROD,
               testRoute: latestPrivAfterGate.testRoute || '',
-              triggerMode: resolvedTriggerMode
+              triggerMode: resolvedTriggerMode,
+              elapsedText: elapsedStr
             });
             try {
               const markedPriv = { ...latestPrivAfterGate, flightAtGateExternalSent: 'true' };
@@ -1429,15 +1449,37 @@ export default async function handler() {
       }
     }
 
-    function resolveAirportTriggerModeForEvent(ev, priv, startMs) {
+    function resolveAirportTriggerInfoForEvent(ev, priv, startMs) {
       const liveTrig = hkiaTriggerStateByEventId.get(String(ev.id));
-      if (liveTrig && liveTrig.mode) return liveTrig.mode;
+      if (liveTrig && liveTrig.mode) {
+        const refMs = Number.isFinite(liveTrig.refMs) ? liveTrig.refMs : startMs;
+        const elapsedText = Number.isFinite(refMs) ? formatElapsedMinutesHk(nowMs - refMs) : '';
+        return { mode: liveTrig.mode, refMs, elapsedText };
+      }
       const lastSt = String(priv.flightLastStatus || '').trim();
-      if (/^At gate\b/i.test(lastSt)) return 'at_gate';
-      if (/^Landed\b/i.test(lastSt)) return 'landed';
-      if (/^(?:Cancelled|Diverted)\b/i.test(lastSt)) return '';
-      if (startMs !== null && (nowMs - startMs) >= AIRPORT_FALLBACK_PAST_ETA_MS) return 'eta_fallback';
-      return '';
+      let mode = '';
+      if (/^At gate\b/i.test(lastSt)) mode = 'at_gate';
+      else if (/^Landed\b/i.test(lastSt)) mode = 'landed';
+      else if (/^(?:Cancelled|Diverted)\b/i.test(lastSt)) return { mode: '', refMs: null, elapsedText: '' };
+      else if (startMs !== null && (nowMs - startMs) >= AIRPORT_FALLBACK_PAST_ETA_MS) mode = 'eta_fallback';
+      if (!mode) return { mode: '', refMs: null, elapsedText: '' };
+
+      let refMs = startMs;
+      if (mode === 'at_gate' || mode === 'landed') {
+        const parsedLast = parseHkiaStatusTime(lastSt, String(priv.date || '').trim() || (startMs ? getHkDatePartsFromMs(startMs).date : ''), String(priv.time || '').trim());
+        if (parsedLast.targetMs !== null) {
+          refMs = parsedLast.targetMs;
+        } else if (priv.flightAtGateAt) {
+          const gateAtMs = Date.parse(String(priv.flightAtGateAt));
+          if (Number.isFinite(gateAtMs)) refMs = gateAtMs;
+        }
+      }
+      const elapsedText = Number.isFinite(refMs) ? formatElapsedMinutesHk(nowMs - refMs) : '';
+      return { mode, refMs, elapsedText };
+    }
+
+    function resolveAirportTriggerModeForEvent(ev, priv, startMs) {
+      return resolveAirportTriggerInfoForEvent(ev, priv, startMs).mode;
     }
 
     const dueAdminBookings = items.filter((ev) => {
@@ -1794,10 +1836,11 @@ export default async function handler() {
         if (targetSubs.length === 0 && targetFcm.length === 0) continue;
 
         const isAirportFlight = isAirportFlightBooking(ev, priv);
-        const airportTriggerMode = isAirportFlight ? resolveAirportTriggerModeForEvent(ev, priv, startMs) : '';
-        const airportPhrase = airportTriggerMode === 'landed'
-          ? '航班已降落，請準備接機'
-          : (airportTriggerMode === 'eta_fallback' ? '航班預計已抵港，請準備接機' : '航班已埋閘，請準備接機');
+        const airportTrigInfo = isAirportFlight ? resolveAirportTriggerInfoForEvent(ev, priv, startMs) : { mode: '', elapsedText: '' };
+        const airportElapsedShort = airportTrigInfo.mode === 'eta_fallback'
+          ? (airportTrigInfo.elapsedText ? `預計已抵港 ${airportTrigInfo.elapsedText}` : '預計已抵港')
+          : (airportTrigInfo.elapsedText ? `已抵港 ${airportTrigInfo.elapsedText}` : '已抵港');
+        const airportPhrase = `航班${airportElapsedShort}，請準備接機`;
         const flightNoUpper = String(priv.flightNo || '').trim().toUpperCase();
         const pushTitle = evTestPrefix + (isAirportFlight
           ? (prevCount >= 1
@@ -1900,10 +1943,11 @@ export default async function handler() {
         if (targetSubs.length === 0 && targetFcm.length === 0) continue;
 
         const isAirportFlight = isAirportFlightBooking(ev, priv);
-        const airportTriggerMode = isAirportFlight ? resolveAirportTriggerModeForEvent(ev, priv, startMs) : '';
-        const driverAirportPhrase = airportTriggerMode === 'landed'
-          ? '航班已降落，請準備接機並聯絡客人'
-          : (airportTriggerMode === 'eta_fallback' ? '航班預計已抵港，請準備接機並聯絡客人' : '航班已埋閘，請準備接機並聯絡客人');
+        const airportTrigInfo = isAirportFlight ? resolveAirportTriggerInfoForEvent(ev, priv, startMs) : { mode: '', elapsedText: '' };
+        const airportElapsedShort = airportTrigInfo.mode === 'eta_fallback'
+          ? (airportTrigInfo.elapsedText ? `預計已抵港 ${airportTrigInfo.elapsedText}` : '預計已抵港')
+          : (airportTrigInfo.elapsedText ? `已抵港 ${airportTrigInfo.elapsedText}` : '已抵港');
+        const driverAirportPhrase = `航班${airportElapsedShort}，請準備接機並聯絡客人`;
         const flightNoUpper = String(priv.flightNo || '').trim().toUpperCase();
         const evTestPrefix = isTestCalendarEvent(ev) ? '【測試】' : '';
         const pushTitle = evTestPrefix + (isAirportFlight
