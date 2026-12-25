@@ -203,7 +203,7 @@ jobs:
           ls -lh dist-android/
 
       - name: Upload APK & AAB Artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: HKTaxi688-Android-Builds
           path: dist-android/*
