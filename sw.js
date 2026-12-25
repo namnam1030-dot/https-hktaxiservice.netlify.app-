@@ -1,11 +1,14 @@
 // ✅ 客戶端頁面 (index / fleet / booking) 及 CSS / JS：Stale-While-Revalidate（秒開快取，背景自動更新）
 // ✅ 司機／後台頁面 (driver / database)：網絡優先
 // ✅ 圖片 / 字體 / 鈴聲：緩存優先
-const CACHE_NAME = 'taxi-service-20261225-v2';
+const CACHE_NAME = 'taxi-service-20261225-v3';
 const urlsToCache = [
   '/',
   '/index.html',
   '/fleet.html',
+  '/driver.html',
+  '/driver.js',
+  '/database.html',
   '/tailwind-compiled.css',
   '/theme.css',
   '/theme.js',
@@ -132,23 +135,7 @@ self.addEventListener('fetch', event => {
 
   // ── 1) HTML ──
   if (isHTML(event.request)) {
-    // 司機／後台頁面維持網絡優先
-    if (isPortalPage(url)) {
-      event.respondWith(
-        fetchFresh(event.request)
-          .then(response => {
-            if (response && response.ok) {
-              const copy = response.clone();
-              caches.open(CACHE_NAME).then(cache => cache.put(event.request, copy));
-            }
-            return response;
-          })
-          .catch(() => caches.match(event.request))
-      );
-      return;
-    }
-
-    // 客戶頁面（index / fleet / booking 等）：秒開快取＋背景自動更新
+    // 所有頁面（包括 index / driver / database 等）：秒開快取＋背景自動更新（API 資料仍即時直連後端）
     const fallback = (url.pathname === '/' || url.pathname === '/index.html') ? '/index.html' : null;
     event.respondWith(staleWhileRevalidate(event, fallback));
     return;
