@@ -97,13 +97,18 @@ let activeManageBookingCode = '';
 let activeManageEventId = '';
 let pollTimer = null;
 let isRefreshingOrders = false;
+let isRefreshingInstantOnly = false;
 let pendingRealtimeRefresh = false;
+let pendingInstantRealtimeRefresh = false;
 let realtimeConfigCache = null;
 let supabaseRealtimeClient = null;
 let supabaseRealtimeChannel = null;
 let supabaseRealtimeConnected = false;
 let supabaseSdkLoadingPromise = null;
 let realtimeRefreshDebounceTimer = null;
+let realtimeInstantDebounceTimer = null;
+let lastDriversFetchedAtMs = 0;
+const DRIVERS_REFRESH_TTL_MS = 5 * 60 * 1000;
 const POLL_INTERVAL_NORMAL_MS = 3000;
 const POLL_INTERVAL_REALTIME_MS = 10000;
 
@@ -126,6 +131,20 @@ function scheduleRealtimeOrdersRefresh() {
     }
     refreshOrders();
   }, 150);
+}
+
+function scheduleRealtimeInstantRefresh() {
+  if (!currentUser) return;
+  if (realtimeInstantDebounceTimer) clearTimeout(realtimeInstantDebounceTimer);
+  realtimeInstantDebounceTimer = setTimeout(() => {
+    realtimeInstantDebounceTimer = null;
+    if (!currentUser) return;
+    if (isRefreshingInstantOnly || isRefreshingOrders) {
+      pendingInstantRealtimeRefresh = true;
+      return;
+    }
+    refreshInstantOrdersOnly();
+  }, 100);
 }
 
 function loadSupabaseRealtimeSdk() {
@@ -158,7 +177,12 @@ function disconnectSupabaseRealtime() {
     clearTimeout(realtimeRefreshDebounceTimer);
     realtimeRefreshDebounceTimer = null;
   }
+  if (realtimeInstantDebounceTimer) {
+    clearTimeout(realtimeInstantDebounceTimer);
+    realtimeInstantDebounceTimer = null;
+  }
   pendingRealtimeRefresh = false;
+  pendingInstantRealtimeRefresh = false;
   if (supabaseRealtimeChannel && supabaseRealtimeClient) {
     try {
       supabaseRealtimeClient.removeChannel(supabaseRealtimeChannel);
@@ -187,7 +211,7 @@ async function ensureSupabaseRealtimeConnected(cfg) {
     const ch = supabaseRealtimeClient
       .channel('taxi_dispatch_realtime_' + String(currentUser.id || 'user'))
       .on('postgres_changes', { event: '*', schema: 'public', table: 'instant_orders' }, () => {
-        scheduleRealtimeOrdersRefresh();
+        scheduleRealtimeInstantRefresh();
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'booking_calendar_sync' }, () => {
         scheduleRealtimeOrdersRefresh();
@@ -2939,6 +2963,7 @@ function syncAvailableDriversFromData(data) {
     const combinedBackend = backendLists.flat();
     const cleanedBackendDrivers = dedupeDrivers(combinedBackend);
     availableDrivers = cleanedBackendDrivers;
+    lastDriversFetchedAtMs = Date.now();
     if (!isTestAccountClient(currentUser)) {
       saveLocalDriversToStorage(cleanedBackendDrivers);
     }
@@ -3652,7 +3677,7 @@ async function openDispatchModal(bookingId, mode = 'assign', targetKind = 'insta
     if (searchInput) searchInput.focus();
   }, 50);
 
-  await refreshOrders();
+  await refreshOrders({ forceDrivers: true });
 }
 
 function closeDispatchModal() {
@@ -6045,11 +6070,64 @@ function setWeeklyFilter(filterKey) {
   renderOrders();
 }
 
-async function refreshOrders() {
+async function refreshInstantOrdersOnly() {
+  if (!currentUser || isRefreshingInstantOnly) return;
+  isRefreshingInstantOnly = true;
+  try {
+    const url = `${DISPATCH_API_URL}?userId=${encodeURIComponent(currentUser.id)}&scope=instant&includeDrivers=0&_t=${Date.now()}`;
+    const res = await fetch(url, { cache: 'no-store' });
+    const data = await res.json();
+    if (res.ok && data.success && Array.isArray(data.orders)) {
+      const wasFirstOrders = isFirstOrderLoad;
+      lastNewlyModifiedOrdersCount = 0;
+      const incomingKeys = new Set(data.orders.map(o => getOrderUniqueKey(o)).filter(Boolean));
+      const preservedCalendarOrders = (Array.isArray(orders) ? orders : []).filter(o =>
+        o && (o.isBookingOrder || o.orderType === 'booking') && !incomingKeys.has(getOrderUniqueKey(o))
+      );
+      const mergedList = [...data.orders, ...preservedCalendarOrders].sort((a, b) => {
+        const aMs = Date.parse(a.eventAtIso || a.createdAtIso || '') || 0;
+        const bMs = Date.parse(b.eventAtIso || b.createdAtIso || '') || 0;
+        return bMs - aMs;
+      });
+      orders = processInstantOrdersModifications(mergedList);
+      const newInstantCount = handleNewOrderAlerts(orders);
+      const liveModifiedCount = !wasFirstOrders ? lastNewlyModifiedOrdersCount : 0;
+      const alertEvents = [];
+      if (newInstantCount > 0) {
+        alertEvents.push({ category: 'instant', voiceType: 'instant' });
+      }
+      if (liveModifiedCount > 0) {
+        alertEvents.push({ category: 'modified', voiceType: 'modified' });
+      }
+      const suppressBackgroundWebAudioInNativeApk = isNativeAndroidApp() && document.visibilityState !== 'visible';
+      if (alertEvents.length > 0 && !suppressBackgroundWebAudioInNativeApk) {
+        playAlertEventsQueue(alertEvents, false);
+        triggerNewOrderAlert();
+      }
+      renderOrders();
+    }
+  } catch (e) {
+    console.warn('輕量刷新即時單失敗', e);
+  } finally {
+    isRefreshingInstantOnly = false;
+    if (pendingInstantRealtimeRefresh && currentUser) {
+      pendingInstantRealtimeRefresh = false;
+      setTimeout(refreshInstantOrdersOnly, 80);
+    }
+  }
+}
+
+async function refreshOrders(options = {}) {
   if (!currentUser || isRefreshingOrders) return;
   isRefreshingOrders = true;
   try {
-    const url = `${DISPATCH_API_URL}?userId=${encodeURIComponent(currentUser.id)}&_t=${Date.now()}`;
+    const needDrivers = Boolean(
+      options.forceDrivers ||
+      !Array.isArray(availableDrivers) ||
+      availableDrivers.length === 0 ||
+      (Date.now() - lastDriversFetchedAtMs) >= DRIVERS_REFRESH_TTL_MS
+    );
+    const url = `${DISPATCH_API_URL}?userId=${encodeURIComponent(currentUser.id)}${needDrivers ? '' : '&includeDrivers=0'}&_t=${Date.now()}`;
     const res = await fetch(url, { cache: 'no-store' });
     const data = await res.json();
     if (res.ok && data.success) {
@@ -6130,6 +6208,9 @@ async function refreshOrders() {
     if (pendingRealtimeRefresh && currentUser) {
       pendingRealtimeRefresh = false;
       setTimeout(refreshOrders, 80);
+    } else if (pendingInstantRealtimeRefresh && currentUser) {
+      pendingInstantRealtimeRefresh = false;
+      setTimeout(refreshInstantOrdersOnly, 80);
     }
   }
 }
@@ -8104,6 +8185,27 @@ async function claimOrder(bookingId) {
     }
   }
 
+  const prevOrdersSnapshot = orders.slice();
+  const prevTab = currentTab;
+  const nowIso = new Date().toISOString();
+  orders = orders.map(o => {
+    if (String(o.bookingId || o.booking_id) !== String(bookingId)) return o;
+    return Object.assign({}, o, {
+      status: isCurrentUserAdmin() ? 'matching' : 'matched',
+      statusBucket: 'claimed',
+      claimedBy: {
+        id: currentUser.id,
+        name: currentUser.name || '',
+        phone: currentUser.phone || '',
+        plate: currentUser.plate || ''
+      },
+      claimedAt: formatNowHkShort(),
+      claimedAtIso: nowIso
+    });
+  });
+  recordLocalOrderAudit(bookingId, 'claimed', currentUser.name);
+  switchTab('claimed');
+
   try {
     const res = await fetch(DISPATCH_API_URL, {
       method: 'POST',
@@ -8116,14 +8218,21 @@ async function claimOrder(bookingId) {
     });
     const data = await res.json();
     if (!res.ok || !data.success) {
+      orders = prevOrdersSnapshot;
+      switchTab(prevTab);
       alert(data.error || '接單失敗，訂單可能已被接走');
-      await refreshOrders();
+      await refreshInstantOrdersOnly();
       return;
     }
-    recordLocalOrderAudit(bookingId, 'claimed', currentUser.name);
-    switchTab('claimed');
-    await refreshOrders();
+    if (data.order) {
+      orders = orders.map(o => String(o.bookingId || o.booking_id) === String(bookingId) ? data.order : o);
+      renderOrders();
+    }
+    refreshInstantOrdersOnly();
   } catch (e) {
+    orders = prevOrdersSnapshot;
+    switchTab(prevTab);
+    renderOrders();
     alert('接單請求失敗，請稍後再試');
   }
 }
@@ -8144,6 +8253,22 @@ async function claimBookingOrder(bookingId, eventId) {
     assignedDriverPhone: currentUser.phone || '',
     assignedAtIso: new Date().toISOString()
   };
+  const prevBookingsSnapshot = bookings.slice();
+  const prevTab = currentTab;
+  updateLocalBookingMeta(eventId, patch);
+  updateLocalBookingMeta(bookingId, patch);
+  acknowledgeNewBooking(eventId || bookingId, true);
+  markBookingJustClaimedPin(bookingId, eventId);
+  bookings = bookings.map(bk => {
+    const match = (eventId && String(bk.id || '') === String(eventId)) || (bookingId && String(bk.bookingId || '') === String(bookingId));
+    return match ? Object.assign({}, bk, patch, { newBookingUnread: false, releasedPinUnread: false }) : bk;
+  });
+  if (isCurrentUserAdmin()) {
+    switchTab('claimed');
+  } else {
+    renderOrders();
+  }
+
   try {
     const res = await fetch(DISPATCH_API_URL, {
       method: 'POST',
@@ -8162,19 +8287,20 @@ async function claimBookingOrder(bookingId, eventId) {
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.success === false) {
       removeLocalBookingMeta(eventId, bookingId);
+      acknowledgeJustClaimedBooking(eventId, bookingId, true);
+      bookings = prevBookingsSnapshot;
+      switchTab(prevTab);
       alert(data.error || '預約單接單失敗');
       await refreshOrders();
       return;
     }
-    updateLocalBookingMeta(eventId, patch);
-    updateLocalBookingMeta(bookingId, patch);
-    acknowledgeNewBooking(eventId || bookingId, true);
-    markBookingJustClaimedPin(bookingId, eventId);
-    if (isCurrentUserAdmin()) {
-      switchTab('claimed');
-    }
-    await refreshOrders();
+    refreshOrders();
   } catch (e) {
+    removeLocalBookingMeta(eventId, bookingId);
+    acknowledgeJustClaimedBooking(eventId, bookingId, true);
+    bookings = prevBookingsSnapshot;
+    switchTab(prevTab);
+    renderOrders();
     alert('預約單接單請求失敗，請稍後再試');
   }
 }
@@ -8314,6 +8440,19 @@ async function shippedOrder(bookingId) {
   const actorName = String(currentUser.name || currentUser.loginCode || currentUser.id || '管理員').trim();
   const actorPhone = getCurrentActorPhone();
 
+  const prevOrdersSnapshot = orders.slice();
+  setInstantOrderShippedLocal(targetId, actorName, actorPhone);
+  recordLocalOrderAudit(targetId, 'shipped', actorName);
+  orders = orders.map(o => {
+    if (String(o.bookingId || o.booking_id) !== targetId) return o;
+    return Object.assign({}, o, {
+      status: 'shipped',
+      shippedAt: formatNowHkShort(),
+      shippedBy: actorName
+    });
+  });
+  switchTab('claimed');
+
   try {
     const res = await fetch(DISPATCH_API_URL, {
       method: 'POST',
@@ -8332,14 +8471,21 @@ async function shippedOrder(bookingId) {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.success === false) {
+      clearInstantOrderShippedLocal(targetId);
+      orders = prevOrdersSnapshot;
+      renderOrders();
       alert(data.error || '標記已出貨失敗，請重試。');
       return;
     }
-    setInstantOrderShippedLocal(targetId, actorName, actorPhone);
-    recordLocalOrderAudit(targetId, 'shipped', actorName);
-    switchTab('claimed');
-    await refreshOrders();
+    if (data.order) {
+      orders = orders.map(o => String(o.bookingId || o.booking_id) === targetId ? data.order : o);
+      renderOrders();
+    }
+    refreshInstantOrdersOnly();
   } catch (e) {
+    clearInstantOrderShippedLocal(targetId);
+    orders = prevOrdersSnapshot;
+    renderOrders();
     alert('網絡錯誤，未能標記已出貨，請稍後再試');
   }
 }
@@ -8393,6 +8539,18 @@ async function completeOrder(bookingId, options = {}) {
     payload.driverId = currentUser.id;
   }
 
+  const prevOrdersSnapshot = orders.slice();
+  const targetStr = String(bookingId || '').trim();
+  orders = orders.map(o => {
+    if (![o?.bookingId, o?.booking_id, o?.id].some(v => String(v || '').trim() === targetStr)) return o;
+    return Object.assign({}, o, {
+      status: 'completed',
+      completedAt: formatNowHkShort(),
+      completedBy: actorName
+    });
+  });
+  renderOrders();
+
   try {
     const res = await fetch(DISPATCH_API_URL, {
       method: 'POST',
@@ -8401,15 +8559,16 @@ async function completeOrder(bookingId, options = {}) {
     });
     const data = await res.json();
     if (!res.ok || !data.success) {
+      orders = prevOrdersSnapshot;
+      renderOrders();
       alert(data.error || '更新失敗');
       return;
     }
-    const matchedOrder = (Array.isArray(orders) ? orders : []).find(o => {
-      const target = String(bookingId || '').trim();
-      return target && [o?.bookingId, o?.booking_id, o?.id].some(v => String(v || '').trim() === target);
+    const matchedOrder = prevOrdersSnapshot.find(o => {
+      return targetStr && [o?.bookingId, o?.booking_id, o?.id].some(v => String(v || '').trim() === targetStr);
     });
     const keysToRecord = Array.from(new Set([
-      String(bookingId || '').trim(),
+      targetStr,
       String(matchedOrder?.bookingId || '').trim(),
       String(matchedOrder?.booking_id || '').trim(),
       String(matchedOrder?.id || '').trim()
@@ -8420,8 +8579,10 @@ async function completeOrder(bookingId, options = {}) {
         byAdmin: Boolean(adminActor || options?.fromAdminManage)
       });
     });
-    await refreshOrders();
+    refreshInstantOrdersOnly();
   } catch (e) {
+    orders = prevOrdersSnapshot;
+    renderOrders();
     alert('更新請求失敗');
   }
 }
@@ -8429,6 +8590,17 @@ async function completeOrder(bookingId, options = {}) {
 async function cancelOrder(bookingId) {
   if (!isCurrentUserAdmin()) return;
   if (!confirm(`確定要取消訂單 #${bookingId} 嗎？`)) return;
+  const prevOrdersSnapshot = orders.slice();
+  orders = orders.map(o => {
+    if (String(o.bookingId || o.booking_id) !== String(bookingId)) return o;
+    return Object.assign({}, o, {
+      status: 'cancelled',
+      cancelledAt: formatNowHkShort(),
+      cancelledBy: currentUser.name
+    });
+  });
+  renderOrders();
+
   try {
     const res = await fetch(DISPATCH_API_URL, {
       method: 'POST',
@@ -8443,13 +8615,17 @@ async function cancelOrder(bookingId) {
     });
     const data = await res.json();
     if (!res.ok || !data.success) {
+      orders = prevOrdersSnapshot;
+      renderOrders();
       alert(data.error || '取消訂單失敗');
       return;
     }
     clearInstantOrderShippedLocal(bookingId);
     recordLocalOrderAudit(bookingId, 'cancelled', currentUser.name);
-    await refreshOrders();
+    refreshInstantOrdersOnly();
   } catch (e) {
+    orders = prevOrdersSnapshot;
+    renderOrders();
     alert('取消訂單請求失敗');
   }
 }
