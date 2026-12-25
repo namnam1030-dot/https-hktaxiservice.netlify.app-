@@ -5493,11 +5493,18 @@ function escapeDriverHtml(str) {
 function renameCompletedTabToRecords() {
   const tabEl = document.getElementById('tab-completed');
   if (!tabEl) return;
+  const countEl = document.getElementById('count-completed');
+  if (countEl) {
+    countEl.classList.add('hidden');
+    countEl.style.display = 'none';
+  }
   Array.from(tabEl.childNodes).forEach(node => {
-    if (node.nodeType === 3 && /已完成/.test(node.nodeValue || '')) {
-      node.nodeValue = node.nodeValue.replace(/已完成/g, '接單紀錄');
+    if (node.nodeType === 3) {
+      let val = String(node.nodeValue || '');
+      val = val.replace(/已完成/g, '接單紀錄').replace(/[（()）]/g, '');
+      node.nodeValue = val;
     } else if (node.nodeType === 1 && !node.id && /已完成/.test(node.textContent || '')) {
-      node.textContent = node.textContent.replace(/已完成/g, '接單紀錄');
+      node.textContent = node.textContent.replace(/已完成/g, '接單紀錄').replace(/[（()）]\s*\d*\s*[）)]?/g, '');
     }
   });
 }
@@ -8522,6 +8529,7 @@ async function adminUpdateBooking(bookingId, eventId, subAction, targetDriverLog
   if (subAction === 'release' && !confirm(`確定要放出預約單 #${bookingId || eventId} 嗎？`)) return;
   if (subAction === 'contacted' && !confirm(`確定已成功聯絡預約單 #${bookingId || eventId} 嘅客人嗎？`)) return;
   if (subAction === 'shipped' && !confirm(`確定要將預約單 #${bookingId || eventId} 標記為已出貨嗎？`)) return;
+  if (subAction === 'cancel' && !confirm('確定要取消嗎？')) return;
 
   const targetDriver = targetDriverLoginCode ? findDriverByCode(targetDriverLoginCode) : null;
   const actorPhone = getCurrentActorPhone();
@@ -8786,7 +8794,7 @@ async function completeOrder(bookingId, options = {}) {
 
 async function cancelOrder(bookingId) {
   if (!isCurrentUserAdmin()) return;
-  if (!confirm(`確定要取消訂單 #${bookingId} 嗎？`)) return;
+  if (!confirm('確定要取消嗎？')) return;
   const prevOrdersSnapshot = orders.slice();
   orders = orders.map(o => {
     if (String(o.bookingId || o.booking_id) !== String(bookingId)) return o;
