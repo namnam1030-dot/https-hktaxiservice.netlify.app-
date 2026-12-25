@@ -7485,16 +7485,48 @@ function renderOrders() {
     const normalActiveInstants = activeInstantOrders.filter(ord => !ord.modifiedUnread);
     const normalActiveBookings = activeBookingOrders.filter(bk => !bk.modifiedUnread);
 
+    const isBookingShippedFlag = (bk) => {
+      if (!bk || typeof bk !== 'object') return false;
+      const st = String(bk.dispatchStatus || bk.status || '').trim().toLowerCase();
+      return st === 'shipped' || bk.shipped === true || Boolean(String(bk.shippedAt || bk.shipped_at || bk.shippedByName || bk.shipped_by || '').trim());
+    };
+    const getEntryDepartureMs = (entry) => {
+      if (entry.kind === 'booking') {
+        const startMs = getBookingScheduledStartMs(entry.item);
+        return startMs !== null ? startMs : Number.MAX_SAFE_INTEGER;
+      }
+      const placedMs = getOrderPlacedMs(entry.item);
+      return placedMs > 0 ? placedMs : Number.MAX_SAFE_INTEGER;
+    };
+    const compareByDepartureAsc = (a, b) => {
+      const diff = getEntryDepartureMs(a) - getEntryDepartureMs(b);
+      if (diff !== 0) return diff;
+      const aPlaced = a.kind === 'booking' ? getBookingPlacedTimeMs(a.item) : getOrderPlacedMs(a.item);
+      const bPlaced = b.kind === 'booking' ? getBookingPlacedTimeMs(b.item) : getOrderPlacedMs(b.item);
+      return aPlaced - bPlaced;
+    };
+
     const dueAlertBookings = normalActiveBookings.filter(bk => Boolean(getBookingDueAlertInfo(bk)));
     const otherActiveBookings = normalActiveBookings.filter(bk => !getBookingDueAlertInfo(bk));
 
+    const normalEntries = [
+      ...normalActiveInstants.map(item => ({ kind: 'instant', item })),
+      ...otherActiveBookings.map(item => ({ kind: 'booking', item }))
+    ];
+    const unshippedEntries = normalEntries
+      .filter(entry => entry.kind === 'booking' ? !isBookingShippedFlag(entry.item) : !isInstantOrderShipped(entry.item))
+      .sort(compareByDepartureAsc);
+    const shippedEntries = normalEntries
+      .filter(entry => entry.kind === 'booking' ? isBookingShippedFlag(entry.item) : isInstantOrderShipped(entry.item))
+      .sort(compareByDepartureAsc);
+
+    const renderClaimedEntry = (entry) => entry.kind === 'booking' ? buildBookingCardHtml(entry.item) : buildOrderCardHtml(entry.item, isAdmin);
+
     const dueAlertBookingsHtml = dueAlertBookings.map(bk => buildBookingCardHtml(bk)).join('');
-    const unreadModifiedHtml = unreadModifiedItems
-      .map(entry => entry.kind === 'booking' ? buildBookingCardHtml(entry.item) : buildOrderCardHtml(entry.item, isAdmin))
-      .join('');
-    const normalInstantCardsHtml = normalActiveInstants.map(order => buildOrderCardHtml(order, isAdmin)).join('');
-    const normalBookingCardsHtml = otherActiveBookings.map(bk => buildBookingCardHtml(bk)).join('');
-    container.innerHTML = dueAlertBookingsHtml + unreadModifiedHtml + normalInstantCardsHtml + normalBookingCardsHtml;
+    const unreadModifiedHtml = unreadModifiedItems.map(renderClaimedEntry).join('');
+    const unshippedCardsHtml = unshippedEntries.map(renderClaimedEntry).join('');
+    const shippedCardsHtml = shippedEntries.map(renderClaimedEntry).join('');
+    container.innerHTML = dueAlertBookingsHtml + unreadModifiedHtml + unshippedCardsHtml + shippedCardsHtml;
     return;
   }
 
