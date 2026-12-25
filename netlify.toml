@@ -1,7 +1,7 @@
 [build]
   functions = "netlify/functions"
   publish = "."
-  command = "npm run build && node -e \"const fs=require('fs');const v=Date.now();let s=fs.readFileSync('sw.js','utf8');s=s.replace(/__BUILD_VERSION__/g,v);fs.writeFileSync('sw.js',s);\""
+  command = "node -e \"const fs=require('fs');const v=Date.now();let s=fs.readFileSync('sw.js','utf8');s=s.replace(/__BUILD_VERSION__/g,v);fs.writeFileSync('sw.js',s);\""
 
 [build.environment]
   NODE_VERSION = "18"
