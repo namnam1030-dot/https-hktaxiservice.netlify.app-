@@ -4078,8 +4078,8 @@ exports.handler = async function (event) {
         continue;
       }
 
-      if (status === 'claimed' || status === 'matched' || status === 'matching') {
-        const refRaw = row.claimed_at || row.updated_at || row.created_at;
+      if (status === 'claimed' || status === 'matched' || status === 'matching' || status === 'shipped') {
+        const refRaw = (status === 'shipped' ? (row.shipped_at || row.claimed_at) : row.claimed_at) || row.updated_at || row.created_at;
         const refMs = refRaw ? Date.parse(refRaw) : NaN;
         if (Number.isFinite(refMs) && nowMs - refMs >= CLAIMED_TIMEOUT_MS) {
           const doneActorName = row.claimed_by_name || '系統自動完成';
@@ -4102,7 +4102,7 @@ exports.handler = async function (event) {
 
           try {
             const patched = await patchOrderSafe(
-              `booking_id=eq.${encodeURIComponent(bookingIdStr)}&status=in.(claimed,matched,matching)`,
+              `booking_id=eq.${encodeURIComponent(bookingIdStr)}&status=in.(claimed,matched,matching,shipped)`,
               {
                 status: 'completed',
                 completed_at: nowIso,
