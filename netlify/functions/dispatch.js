@@ -4082,8 +4082,8 @@ exports.handler = async function (event) {
         const refRaw = (status === 'shipped' ? (row.shipped_at || row.claimed_at) : row.claimed_at) || row.updated_at || row.created_at;
         const refMs = refRaw ? Date.parse(refRaw) : NaN;
         if (Number.isFinite(refMs) && nowMs - refMs >= CLAIMED_TIMEOUT_MS) {
-          const doneActorName = row.claimed_by_name || '系統自動完成';
-          const completeLogText = `已完成 · ${doneActorName}（逾時自動完成）`;
+          const doneActorName = '系統自動完成';
+          const completeLogText = '已完成 · 系統自動完成';
           const prevLogs = Array.isArray(row.reassignment_logs)
             ? row.reassignment_logs
             : parseReassignmentLogsFromRow(row);
