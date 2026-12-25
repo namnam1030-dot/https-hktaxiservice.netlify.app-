@@ -845,8 +845,13 @@ function escapeHtml(str) {
 
 function getCurrentUserFromSession() {
   try {
-    const raw = sessionStorage.getItem('taxi_pwa_user');
-    return raw ? JSON.parse(raw) : null;
+    const raw = sessionStorage.getItem('taxi_pwa_user') || localStorage.getItem('taxi_pwa_user');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && !sessionStorage.getItem('taxi_pwa_user')) {
+      try { sessionStorage.setItem('taxi_pwa_user', raw); } catch (_) {}
+    }
+    return parsed;
   } catch (e) {
     return null;
   }
