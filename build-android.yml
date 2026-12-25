@@ -1,0 +1,207 @@
+name: Build HKTaxi688 Android (APK & AAB)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: '版本名稱（例如 1.0.0）'
+        required: false
+        default: '1.0.0'
+      version_code:
+        description: '版本編號（每次上 Google Play 需 +1）'
+        required: false
+        default: '1'
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Prepare webDir & install Capacitor dependencies
+        working-directory: android-app
+        run: |
+          mkdir -p www
+          cat << 'EOF' > www/index.html
+          <!DOCTYPE html>
+          <html lang="zh-HK">
+          <head>
+            <meta charset="UTF-8" />
+            <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+            <title>HKTaxi688</title>
+            <style>
+              body { margin: 0; background: #0B0B0B; color: #FFF200; font-family: sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; text-align: center; padding: 24px; }
+              a { display: inline-block; margin-top: 16px; padding: 12px 24px; background: #FFF200; color: #000; font-weight: 700; border-radius: 10px; text-decoration: none; }
+            </style>
+          </head>
+          <body>
+            <div>
+              <h2>HKTaxi688</h2>
+              <p>正在連線至服務，如網絡中斷請點擊重試。</p>
+              <a href="https://hktaxiservice.netlify.app/">重新載入</a>
+            </div>
+          </body>
+          </html>
+          EOF
+          npm install
+
+      - name: Add Android platform & sync
+        working-directory: android-app
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Configure Android permissions, status bar & version
+        env:
+          VERSION_NAME: ${{ github.event.inputs.version_name || '1.0.0' }}
+          VERSION_CODE: ${{ github.event.inputs.version_code || '1' }}
+        run: |
+          python3 - << 'PYEOF'
+          import os, re
+
+          # 1. Add RECORD_AUDIO permission for voice search
+          manifest_path = 'android-app/android/app/src/main/AndroidManifest.xml'
+          with open(manifest_path, 'r', encoding='utf-8') as f:
+              manifest = f.read()
+
+          perms = [
+              '<uses-permission android:name="android.permission.RECORD_AUDIO" />',
+              '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />'
+          ]
+          for perm in perms:
+              if perm not in manifest:
+                  manifest = manifest.replace(
+                      '<uses-permission android:name="android.permission.INTERNET" />',
+                      '<uses-permission android:name="android.permission.INTERNET" />
+    ' + perm,
+                      1
+                  )
+          with open(manifest_path, 'w', encoding='utf-8') as f:
+              f.write(manifest)
+
+          # 2. Update versionCode and versionName in build.gradle
+          gradle_path = 'android-app/android/app/build.gradle'
+          with open(gradle_path, 'r', encoding='utf-8') as f:
+              gradle = f.read()
+
+          v_code = os.environ.get('VERSION_CODE', '1')
+          v_name = os.environ.get('VERSION_NAME', '1.0.0')
+          gradle = re.sub(r'versionCode\s+\d+', f'versionCode {v_code}', gradle)
+          gradle = re.sub(r'versionName\s+"[^"]+"', f'versionName "{v_name}"', gradle)
+          with open(gradle_path, 'w', encoding='utf-8') as f:
+              f.write(gradle)
+
+          # 3. Update colors.xml primary color to #FFF200
+          colors_path = 'android-app/android/app/src/main/res/values/colors.xml'
+          if os.path.exists(colors_path):
+              with open(colors_path, 'r', encoding='utf-8') as f:
+                  colors = f.read()
+              colors = re.sub(r'<color name="colorPrimary">.*?</color>', '<color name="colorPrimary">#FFF200</color>', colors)
+              colors = re.sub(r'<color name="colorPrimaryDark">.*?</color>', '<color name="colorPrimaryDark">#0B0B0B</color>', colors)
+              colors = re.sub(r'<color name="colorAccent">.*?</color>', '<color name="colorAccent">#FFF200</color>', colors)
+              with open(colors_path, 'w', encoding='utf-8') as f:
+                  f.write(colors)
+          PYEOF
+
+      - name: Generate Android App Icons from icon.jpeg / logo.jpeg
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 - << 'PYEOF'
+          import os
+          from PIL import Image
+
+          src = None
+          for candidate in ['icon.jpeg', 'icon.jpg', 'icon.png', 'logo.jpeg', 'logo.png']:
+              if os.path.exists(candidate):
+                  src = candidate
+                  break
+
+          if not src:
+              print("No icon.jpeg or logo.jpeg found; keeping default Capacitor icon.")
+              raise SystemExit(0)
+
+          print("Generating launcher icons from:", src)
+          img = Image.open(src).convert('RGBA')
+          # Center-crop to square if not square
+          w, h = img.size
+          side = min(w, h)
+          left = (w - side) // 2
+          top = (h - side) // 2
+          img = img.crop((left, top, left + side, top + side))
+
+          res_dir = 'android-app/android/app/src/main/res'
+          sizes = {
+              'mipmap-mdpi': 48,
+              'mipmap-hdpi': 72,
+              'mipmap-xhdpi': 96,
+              'mipmap-xxhdpi': 144,
+              'mipmap-xxxhdpi': 192,
+          }
+          for folder, px in sizes.items():
+              out_dir = os.path.join(res_dir, folder)
+              if os.path.isdir(out_dir):
+                  resized = img.resize((px, px), Image.Resampling.LANCZOS)
+                  for name in ['ic_launcher.png', 'ic_launcher_round.png', 'ic_launcher_foreground.png']:
+                      resized.save(os.path.join(out_dir, name), 'PNG')
+          PYEOF
+
+      - name: Build Debug APK (for direct install)
+        working-directory: android-app/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Build Release AAB (for Google Play Store)
+        working-directory: android-app/android
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > release.keystore
+            ./gradlew bundleRelease               -Pandroid.injected.signing.store.file="$(pwd)/release.keystore"               -Pandroid.injected.signing.store.password="$KEYSTORE_PASS"               -Pandroid.injected.signing.key.alias="$KEY_ALIAS"               -Pandroid.injected.signing.key.password="$KEY_PASS"
+            ./gradlew assembleRelease               -Pandroid.injected.signing.store.file="$(pwd)/release.keystore"               -Pandroid.injected.signing.store.password="$KEYSTORE_PASS"               -Pandroid.injected.signing.key.alias="$KEY_ALIAS"               -Pandroid.injected.signing.key.password="$KEY_PASS"
+            rm -f release.keystore
+          else
+            echo "No signing secrets found; building unsigned AAB for preview."
+            ./gradlew bundleRelease
+          fi
+
+      - name: Collect output files
+        run: |
+          mkdir -p dist-android
+          cp android-app/android/app/build/outputs/apk/debug/app-debug.apk dist-android/HKTaxi688-debug.apk
+          if [ -f android-app/android/app/build/outputs/apk/release/app-release.apk ]; then
+            cp android-app/android/app/build/outputs/apk/release/app-release.apk dist-android/HKTaxi688-release.apk
+          fi
+          if [ -f android-app/android/app/build/outputs/bundle/release/app-release.aab ]; then
+            cp android-app/android/app/build/outputs/bundle/release/app-release.aab dist-android/HKTaxi688-release.aab
+          fi
+          ls -lh dist-android/
+
+      - name: Upload APK & AAB Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: HKTaxi688-Android-Builds
+          path: dist-android/*
+          retention-days: 30
