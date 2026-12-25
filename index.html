@@ -608,14 +608,12 @@
     <section id="calculator-section" class="w-full px-0" style="margin-top: 0px; margin-bottom: 0px;">
         <div class="bg-brand-gray border-y border-gray-800 p-4 shadow-2xl">
             
-            <div class="flex items-center justify-between gap-2 mb-2">
-                <h3 class="text-lg font-bold flex items-center gap-2 text-white">
-                    <i class="fa-solid fa-calculator text-brand-yellow"></i> <span data-i18n="calc_title">智能路線規劃與預計車費</span>
-                </h3>
-                <button type="button" id="calc-tips-toggle-btn" onclick="toggleCalcTips()" title="使用說明" aria-label="展開或收起使用說明" class="w-8 h-8 rounded-full bg-brand-yellow/15 border border-brand-yellow text-brand-yellow items-center justify-center text-sm font-extrabold cursor-pointer shrink-0 transition hover:bg-brand-yellow hover:text-black">
+            <h3 class="text-lg font-bold mb-2 flex items-center gap-2 text-white">
+                <i class="fa-solid fa-calculator text-brand-yellow"></i> <span data-i18n="calc_title">智能路線規劃與預計車費</span>
+                <button type="button" id="calc-tips-toggle-btn" onclick="toggleCalcTips()" title="使用說明" aria-label="展開或收起使用說明" class="w-6 h-6 rounded-full bg-brand-yellow/15 border border-brand-yellow text-brand-yellow items-center justify-center text-xs font-extrabold cursor-pointer shrink-0 transition hover:bg-brand-yellow hover:text-black" style="font-size: 12px !important;">
                     <i class="fa-solid fa-question"></i>
                 </button>
-            </div>
+            </h3>
 
             <div id="calc-tips-box" class="bg-gray-900/90 border border-brand-yellow/30 p-3.5 rounded-xl text-xs text-gray-300 mb-4 shadow-inner">
                 <p class="font-bold text-brand-yellow mb-1 flex items-center gap-1.5">
