@@ -237,10 +237,6 @@
         user-select: none !important;
     }
 
-    .pac-pushed {
-        transition: margin-bottom 0.15s ease !important;
-    }
-
     .stopover-drag-handle {
         cursor: grab;
         user-select: none;
@@ -1877,163 +1873,6 @@ function applyLanguage() {
 }
 
 /* ============================================
-   pac-container 動態處理
-   ============================================ */
-var pushedMap = new Map();
-var _pacWatcherStarted = false;
-
-function setupPacWatcher() {
-    if (_pacWatcherStarted) return;
-    _pacWatcherStarted = true;
-    console.log('[TaxiRoute] setupPacWatcher 已啟動 (iOS 點擊修正版)');
-
-    var rafId = null;
-    var isUpdating = false;
-    var isTouchingPac = false;
-    var observedPacs = new WeakSet();
-
-    // 追蹤手指／滑鼠正在點擊下拉選單，避免 blur 提前收起或移位令點擊失效
-    document.addEventListener('touchstart', function(e) {
-        if (e.target && e.target.closest && e.target.closest('.pac-container')) {
-            isTouchingPac = true;
-        }
-    }, true);
-    document.addEventListener('mousedown', function(e) {
-        if (e.target && e.target.closest && e.target.closest('.pac-container')) {
-            isTouchingPac = true;
-        }
-    }, true);
-    document.addEventListener('touchend', function() {
-        if (isTouchingPac) {
-            setTimeout(function() { isTouchingPac = false; scheduleUpdate(); }, 250);
-        }
-    }, true);
-    document.addEventListener('mouseup', function() {
-        if (isTouchingPac) {
-            setTimeout(function() { isTouchingPac = false; scheduleUpdate(); }, 250);
-        }
-    }, true);
-
-    function updatePacLayout() {
-        rafId = null;
-        if (isUpdating || isTouchingPac) return;
-        isUpdating = true;
-
-        try {
-            var allPacs = document.querySelectorAll('.pac-container');
-            var seenPacs = new Set();
-
-            allPacs.forEach(function(pc) {
-                observeSinglePac(pc);
-                var items = pc.querySelectorAll('.pac-item');
-                var hasItems = items.length > 0;
-                var computedDisplay = window.getComputedStyle ? window.getComputedStyle(pc).display : pc.style.display;
-                var isHiddenByGoogle = (pc.style.display === 'none' || computedDisplay === 'none');
-
-                if (!hasItems || isHiddenByGoogle) {
-                    return;
-                }
-
-                var rect = pc.getBoundingClientRect();
-                if (rect.height < 40) {
-                    return;
-                }
-
-                seenPacs.add(pc);
-
-                var input = findInputForPac(pc);
-                if (!input) return;
-
-                var container = input.closest('.relative');
-                if (!container) return;
-
-                var pushAmount = Math.ceil(rect.height) + 16;
-                var nextMargin = pushAmount + 'px';
-                if (container.style.marginBottom !== nextMargin) {
-                    container.style.marginBottom = nextMargin;
-                }
-                if (!container.classList.contains('pac-pushed')) {
-                    container.classList.add('pac-pushed');
-                }
-                pushedMap.set(container, pc);
-            });
-
-            pushedMap.forEach(function(pc, container) {
-                if (!seenPacs.has(pc)) {
-                    container.style.marginBottom = '';
-                    container.classList.remove('pac-pushed');
-                    pushedMap.delete(container);
-                }
-            });
-        } finally {
-            isUpdating = false;
-        }
-    }
-
-    function scheduleUpdate() {
-        if (isUpdating || rafId !== null) return;
-        rafId = requestAnimationFrame(updatePacLayout);
-    }
-
-    function observeSinglePac(pc) {
-        if (!pc || observedPacs.has(pc)) return;
-        observedPacs.add(pc);
-        var pacObserver = new MutationObserver(function() {
-            if (!isUpdating) {
-                scheduleUpdate();
-            }
-        });
-        pacObserver.observe(pc, { childList: true, attributes: true, attributeFilter: ['style'] });
-    }
-
-    // 監聽 Google Places 新增嘅 .pac-container
-    var bodyObserver = new MutationObserver(function(mutations) {
-        var found = false;
-        for (var i = 0; i < mutations.length; i++) {
-            var added = mutations[i].addedNodes;
-            for (var j = 0; j < added.length; j++) {
-                var node = added[j];
-                if (node.nodeType === 1 && node.classList && node.classList.contains('pac-container')) {
-                    observeSinglePac(node);
-                    found = true;
-                }
-            }
-        }
-        if (found) scheduleUpdate();
-    });
-    bodyObserver.observe(document.body, { childList: true });
-
-    document.querySelectorAll('.pac-container').forEach(observeSinglePac);
-
-    ['calc-pickup', 'calc-dropoff', 'calc-stopover-1', 'calc-stopover-2', 'calc-stopover-3'].forEach(function(id) {
-        var input = document.getElementById(id);
-        if (!input) return;
-        input.addEventListener('input', scheduleUpdate);
-        input.addEventListener('focus', scheduleUpdate);
-        input.addEventListener('blur', function() { setTimeout(scheduleUpdate, 300); });
-    });
-    window.addEventListener('resize', scheduleUpdate);
-}
-
-function findInputForPac(pc) {
-    var pcRect = pc.getBoundingClientRect();
-    var bestInput = null;
-    var bestDist = Infinity;
-
-    document.querySelectorAll('input[type="text"]').forEach(function(input) {
-        var iRect = input.getBoundingClientRect();
-        if (iRect.height === 0) return;
-        var dist = Math.abs(pcRect.top - iRect.bottom);
-        if (dist < bestDist && dist < 120) {
-            bestDist = dist;
-            bestInput = input;
-        }
-    });
-
-    return bestInput;
-}
-
-/* ============================================
    Autocomplete
    ============================================ */
 var _autocompleteInitialized = false;
@@ -2044,11 +1883,9 @@ function initAutocomplete() {
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', function() {
             _attachAutocompletes();
-            setupPacWatcher();
         });
     } else {
         _attachAutocompletes();
-        setupPacWatcher();
     }
 }
 
@@ -2097,21 +1934,6 @@ function _attachAutocompletes() {
             setTimeout(function() { el._suppressClearCoords = false; }, 400);
         });
 
-        el.addEventListener('focus', function() {
-            setTimeout(function() {
-                document.querySelectorAll('.pac-container').forEach(function(pc) {
-                    pc.style.zIndex = '999999';
-                });
-            }, 100);
-        });
-
-        el.addEventListener('click', function() {
-            setTimeout(function() {
-                document.querySelectorAll('.pac-container').forEach(function(pc) {
-                    pc.style.zIndex = '999999';
-                });
-            }, 100);
-        });
     });
 }
 
@@ -2427,6 +2249,8 @@ let _routeRequestSeq = 0;
 let _tunnelDebounceTimer = null;
 let _sharedPlacesService = null;
 const _locationResolveCache = new Map();
+let _loadingSpinnerTimer = null;
+let _mapNeedsResize = true;
 
 const TUEN_MUN_ROAD_POINT = { lat: 22.365444, lng: 114.050028 };
 
@@ -2551,6 +2375,10 @@ function goBackToInput(fromPopState) {
     if (_tunnelDebounceTimer) {
         clearTimeout(_tunnelDebounceTimer);
         _tunnelDebounceTimer = null;
+    }
+    if (_loadingSpinnerTimer) {
+        clearTimeout(_loadingSpinnerTimer);
+        _loadingSpinnerTimer = null;
     }
     // 遞增序號令任何未完成嘅舊路線請求失效
     _routeRequestSeq++;
@@ -3753,6 +3581,10 @@ function renderRouteResult(result, isShenzhenBayRoute, isHuanggangRoute) {
         if (startLoc) _originLatLngCache = startLoc;
     }
 
+    if (_loadingSpinnerTimer) {
+        clearTimeout(_loadingSpinnerTimer);
+        _loadingSpinnerTimer = null;
+    }
     document.getElementById('loading-indicator').classList.add('hidden');
     document.getElementById('result-content').classList.remove('hidden');
 
@@ -3806,8 +3638,7 @@ function displaySelectedRoute(directionsResult, routeIndex, isShenzhenBayRoute, 
             disableDefaultUI: true,
             zoomControl: true
         });
-    } else {
-        try { google.maps.event.trigger(map, 'resize'); } catch(e) {}
+        _mapNeedsResize = true;
     }
 
     routeOverlays.forEach(o => o.setMap(null));
@@ -3838,13 +3669,17 @@ function displaySelectedRoute(directionsResult, routeIndex, isShenzhenBayRoute, 
 
         const bounds = new google.maps.LatLngBounds();
         pathPoints.forEach(p => bounds.extend(p));
-        try { map.fitBounds(bounds, { top: 30, right: 30, bottom: 30, left: 30 }); } catch(e) {}
-        requestAnimationFrame(() => {
-            try {
-                google.maps.event.trigger(map, 'resize');
-                map.fitBounds(bounds, { top: 30, right: 30, bottom: 30, left: 30 });
-            } catch(e) {}
-        });
+        if (_mapNeedsResize) {
+            _mapNeedsResize = false;
+            requestAnimationFrame(() => {
+                try {
+                    google.maps.event.trigger(map, 'resize');
+                    map.fitBounds(bounds, { top: 30, right: 30, bottom: 30, left: 30 });
+                } catch(e) {}
+            });
+        } else {
+            try { map.fitBounds(bounds, { top: 30, right: 30, bottom: 30, left: 30 }); } catch(e) {}
+        }
     }
 
     if (selectedRoute.legs && selectedRoute.legs.length > 0) {
@@ -4129,14 +3964,27 @@ function showResultViewInPage() {
     if (calcSection) calcSection.classList.add('hidden');
     if (lookupFloatBtn) lookupFloatBtn.classList.add('hidden');
     if (resultSection) resultSection.classList.remove('hidden');
-    if (loadingInd) loadingInd.classList.remove('hidden');
     if (resultContent) resultContent.classList.add('hidden');
+    if (loadingInd) loadingInd.classList.add('hidden');
+    if (_loadingSpinnerTimer) {
+        clearTimeout(_loadingSpinnerTimer);
+        _loadingSpinnerTimer = null;
+    }
+    _loadingSpinnerTimer = setTimeout(function() {
+        _loadingSpinnerTimer = null;
+        if (loadingInd && resultContent && resultContent.classList.contains('hidden')) {
+            loadingInd.classList.remove('hidden');
+        }
+    }, 250);
 
-    // 重置上一條路線嘅狀態（與全新開啟 result.html 完全一致）
+    // 重置上一條路線嘅狀態（保留地點座標快取以加速重複查詢）
     selectedForcedTunnels = [];
     detectedTunnels = [];
     _originLatLngCache = null;
-    _locationResolveCache.clear();
+    _mapNeedsResize = true;
+    if (_locationResolveCache.size > 100) {
+        _locationResolveCache.clear();
+    }
     currentRouteResults = null;
     routesData = [];
     selectedCarName = '';
