@@ -773,6 +773,7 @@ function mapCancelledBookingToOrderItem(bk) {
     isTestOrder: Boolean(bk.isTestOrder || isTestOrderEntity(bk)),
     orderType: 'booking',
     isManualCalendarBooking: Boolean(bk.isManualCalendarBooking),
+    calendarCreatorName: bk.calendarCreatorName || '',
     bookingSource: bk.bookingSource || (bk.isManualCalendarBooking ? 'calendar_manual' : 'website'),
     summary: bk.summary || '',
     manualDescription: bk.manualDescription || '',
@@ -857,6 +858,7 @@ function mapCompletedBookingToOrderItem(bk, isAdmin = true) {
     isTestOrder: Boolean(bk.isTestOrder || isTestOrderEntity(bk)),
     orderType: 'booking',
     isManualCalendarBooking: Boolean(bk.isManualCalendarBooking),
+    calendarCreatorName: bk.calendarCreatorName || '',
     bookingSource: bk.bookingSource || (bk.isManualCalendarBooking ? 'calendar_manual' : 'website'),
     summary: hideContact ? stripPassengerContactLinesForDriver(bk.summary || '') : (bk.summary || ''),
     manualDescription: hideContact ? stripPassengerContactLinesForDriver(bk.manualDescription || '') : (bk.manualDescription || ''),
@@ -981,6 +983,61 @@ function stripCalendarDispatchTags(text) {
   return String(text || '')
     .replace(/\n?[\[［](?:已指派司機|已指派|已接手跟進|已出貨|已聯絡|已完成|預約已完成)[^\]］]*[\]］]/g, '')
     .trim();
+}
+
+const DEFAULT_CALENDAR_CREATOR_MAP = {
+  'taxi-booking@lateral-music-507017-e8.iam.gserviceaccount.com': '網站預約',
+  'ceo-taxi-calender@hktaxi-504613.iam.gserviceaccount.com': 'ceotaxi',
+  '852hktaxi@gmail.com': 'CEO-taxi',
+  'hktaxi688@gmail.com': '藍叔',
+  'lhimtaxi@gmail.com': '謙叔',
+  'johnbbchan@gmail.com': '鬼陳',
+  '4884mark@gmail.com': '伍叔',
+  'chiho491@gmail.com': '濠叔',
+  'chingcc9999@gmail.com': '正叔',
+  'nobo37312@gmail.com': '寶哥',
+  'txavengers@gmail.com': '藍叔',
+  'tom986hk@gmail.com': '光仔',
+  'whoami1238@gmail.com': '暉哥'
+};
+
+function resolveCalendarCreatorName(ev, priv = {}) {
+  const fromPriv = String(
+    priv.calendarCreatorName || priv.creatorName || priv.createdByName || priv.createdBy || ''
+  ).trim();
+  if (fromPriv && fromPriv !== '(未知)') return fromPriv;
+
+  const creator = ev && ev.creator && typeof ev.creator === 'object' ? ev.creator : null;
+  const email = String(creator?.email || '').trim();
+  const displayName = String(creator?.displayName || '').trim();
+  const lowerEmail = email.toLowerCase();
+  const isSvcAcct = /gserviceaccount\.com$/i.test(email);
+
+  if (lowerEmail) {
+    if (process.env.CALENDAR_CREATOR_MAP) {
+      try {
+        const mapObj = JSON.parse(process.env.CALENDAR_CREATOR_MAP);
+        if (mapObj && typeof mapObj === 'object') {
+          for (const [k, v] of Object.entries(mapObj)) {
+            if (String(k || '').trim().toLowerCase() === lowerEmail && String(v || '').trim()) {
+              return String(v).trim();
+            }
+          }
+        }
+      } catch {}
+    }
+    if (DEFAULT_CALENDAR_CREATOR_MAP[lowerEmail]) {
+      return DEFAULT_CALENDAR_CREATOR_MAP[lowerEmail];
+    }
+  }
+
+  if (displayName && !/gserviceaccount\.com$/i.test(displayName)) {
+    return displayName;
+  }
+  if (email && !isSvcAcct) {
+    return email.split('@')[0] || email;
+  }
+  return '';
 }
 
 function extractHkPhoneFromText(text) {
@@ -1453,6 +1510,7 @@ function formatCalendarBookingEvent(ev) {
     contactTitle: priv.contactTitle || '',
     remarks: priv.remarks || '',
     isManualCalendarBooking,
+    calendarCreatorName: isManualCalendarBooking ? resolveCalendarCreatorName(ev, priv) : '',
     bookingSource: isManualCalendarBooking ? 'calendar_manual' : 'website',
     manualDescription: isManualCalendarBooking ? stripCalendarDispatchTags(desc) : '',
     customerName: [priv.contactSurname, priv.contactTitle].filter(Boolean).join(' ').trim() || priv.customerName || priv.contactName || (isManualCalendarBooking ? '' : '客人'),
@@ -2289,7 +2347,7 @@ exports.handler = async function (event) {
         customer_name: String(bk.customerName || (bk.isManualCalendarBooking ? '' : '客人')).trim(),
         customer_phone: String(bk.customerPhone || bk.phone || '').trim(),
         is_staff_order: Boolean(bk.isStaffOrder),
-        staff_name: bk.isStaffOrder ? (String(bk.staffName || '管理員').trim()) : null,
+        staff_name: bk.isStaffOrder ? (String(bk.staffName || '管理員').trim()) : (bk.isManualCalendarBooking && bk.calendarCreatorName ? String(bk.calendarCreatorName).trim() : null),
         cancelled_by: actor,
         cancelled_at: nowIso
       };
@@ -2451,7 +2509,7 @@ exports.handler = async function (event) {
       customer_phone: String(bk.customerPhone || bk.phone || '').trim(),
       customer_message: String(bk.isManualCalendarBooking ? (bk.manualDescription || '') : (bk.customerMessage || '')).trim(),
       is_staff_order: Boolean(bk.isStaffOrder),
-      staff_name: bk.isStaffOrder ? String(bk.staffName || '管理員').trim() : null,
+      staff_name: bk.isStaffOrder ? String(bk.staffName || '管理員').trim() : (bk.isManualCalendarBooking && bk.calendarCreatorName ? String(bk.calendarCreatorName).trim() : null),
       discord_message_id: bk.discordMessageId || null,
       telegram_message_id: bk.telegramMessageId || null,
       updated_at: nowIso
