@@ -2220,7 +2220,7 @@ function submitBookingAfterUpgrade() {
                 );
                 var queryParts = [];
                 if (newBookingId) queryParts.push('id=' + encodeURIComponent(newBookingId));
-                if (res.updated || isConvertedToBooking) queryParts.push('updated=1');
+                if (res.updated || editingBookingId || isConvertedToBooking) queryParts.push('updated=1');
                 if (isConvertedToBooking) queryParts.push('converted=1');
                 if (orderType === 'instant') queryParts.push('instant=1');
                 if (orderType === 'booking' && res.date && res.time) {
