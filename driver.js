@@ -245,6 +245,9 @@ let knownOrderIds = new Set();
 let isFirstOrderLoad = true;
 let knownBookingIds = new Set();
 let isFirstBookingLoad = true;
+let knownInProgressMap = new Map();
+let hasInitializedInProgressTracker = false;
+let cancelledOrderToastTimer = null;
 let soundEnabled = true;
 let audioCtx = null;
 let activeRingtoneAudio = null;
@@ -1677,7 +1680,8 @@ function getCurrentBucketKeys(bucketKey) {
   if (bucketKey === 'completed') {
     return (Array.isArray(orders) ? orders : [])
       .filter(o => {
-        if (isOrderCancelled(o) || String(o.status || '').toLowerCase() !== 'completed') return false;
+        const isDoneOrCancel = isOrderCancelled(o) || String(o.status || '').toLowerCase() === 'completed';
+        if (!isDoneOrCancel) return false;
         if (isAdmin) return true;
         return isOrderAssignedToCurrentUser(o);
       })
@@ -4704,6 +4708,7 @@ function saveAdminCategorySoundSettings(nextSettings) {
 }
 
 function getSoundChoiceForCategory(categoryKey) {
+  if (categoryKey === 'cancelled') return 'system_voice';
   if (isCurrentUserAdmin()) {
     const map = loadAdminCategorySoundSettings();
     if (Object.prototype.hasOwnProperty.call(map, categoryKey)) {
@@ -5308,7 +5313,8 @@ function getCantoneseVoiceTextForAlert(alertType) {
     driver_airport_landed: '航班已抵港，請準備接機並聯絡客人',
     driver_airport_eta_fallback: '航班預計已抵港，請準備接機並聯絡客人',
     assigned_instant: '收到專屬即時單，請及時聯絡',
-    assigned_booking: '收到專屬預約單，請及時聯絡'
+    assigned_booking: '收到專屬預約單，請及時聯絡',
+    order_cancelled: '訂單已取消'
   };
   return voiceMap[alertType] || voiceMap.instant;
 }
@@ -5482,6 +5488,123 @@ function escapeDriverHtml(str) {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+function renameCompletedTabToRecords() {
+  const tabEl = document.getElementById('tab-completed');
+  if (!tabEl) return;
+  Array.from(tabEl.childNodes).forEach(node => {
+    if (node.nodeType === 3 && /已完成/.test(node.nodeValue || '')) {
+      node.nodeValue = node.nodeValue.replace(/已完成/g, '接單紀錄');
+    } else if (node.nodeType === 1 && !node.id && /已完成/.test(node.textContent || '')) {
+      node.textContent = node.textContent.replace(/已完成/g, '接單紀錄');
+    }
+  });
+}
+
+function showCancelledOrderAlertToast(bookingIds) {
+  const ids = Array.isArray(bookingIds) ? bookingIds.filter(Boolean) : [];
+  if (ids.length === 0 || !document.body) return;
+  const msg = ids.map(id => `訂單#${id}已取消`).join('、');
+  let toast = document.getElementById('cancelled-order-alert-toast');
+  if (!toast) {
+    toast = document.createElement('div');
+    toast.id = 'cancelled-order-alert-toast';
+    toast.style.cssText = [
+      'position:fixed', 'top:16px', 'left:50%', 'transform:translateX(-50%)',
+      'z-index:10000', 'max-width:calc(100vw - 24px)', 'width:max-content',
+      'background:#B91C1C', 'color:#FFFFFF', 'border:2px solid #FCA5A5',
+      'border-radius:14px', 'padding:12px 18px', 'font-weight:900',
+      'font-size:0.98rem', 'box-shadow:0 12px 32px rgba(0,0,0,0.5)',
+      'display:flex', 'align-items:center', 'gap:10px', 'cursor:pointer'
+    ].join(';');
+    toast.onclick = function() {
+      toast.style.display = 'none';
+      if (cancelledOrderToastTimer) {
+        clearTimeout(cancelledOrderToastTimer);
+        cancelledOrderToastTimer = null;
+      }
+      if (currentUser && currentTab !== 'completed') {
+        switchTab('completed');
+      }
+    };
+    document.body.appendChild(toast);
+  }
+  toast.innerHTML = `<i class="fa-solid fa-circle-xmark" style="color:#FDE047; font-size:1.15rem;"></i><span>${escapeDriverHtml(msg)}</span>`;
+  toast.style.display = 'flex';
+  if (cancelledOrderToastTimer) clearTimeout(cancelledOrderToastTimer);
+  cancelledOrderToastTimer = setTimeout(() => {
+    if (toast) toast.style.display = 'none';
+    cancelledOrderToastTimer = null;
+  }, 8500);
+}
+
+function detectCancelledInProgressOrders(curOrders, curBookings, instantOnly = false) {
+  const isAdmin = isCurrentUserAdmin();
+  const nextMap = new Map();
+
+  if (instantOnly) {
+    knownInProgressMap.forEach((val, key) => {
+      if (key.startsWith('bk:')) nextMap.set(key, val);
+    });
+  }
+
+  (Array.isArray(curOrders) ? curOrders : []).forEach(o => {
+    if (!o || !isInstantOrderActiveInProgress(o)) return;
+    if (!isAdmin && !isOrderAssignedToCurrentUser(o)) return;
+    const key = getOrderUniqueKey(o);
+    if (key) {
+      nextMap.set(`ord:${key}`, String(o.bookingId || o.booking_id || key).replace(/^#/, ''));
+    }
+  });
+
+  if (!instantOnly) {
+    (Array.isArray(curBookings) ? curBookings : []).forEach(bk => {
+      if (!bk) return;
+      const st = String(bk.dispatchStatus || '').toLowerCase();
+      if (st === 'completed' || st === 'cancelled' || st === 'canceled') return;
+      const inProg = isAdmin ? isBookingInProgress(bk) : isBookingAssignedToCurrentUser(bk);
+      if (!inProg) return;
+      const key = getBookingIdentityKey(bk);
+      if (key) {
+        nextMap.set(`bk:${key}`, String(bk.bookingId || key).replace(/^#/, ''));
+      }
+    });
+  }
+
+  if (!hasInitializedInProgressTracker) {
+    if (!instantOnly) {
+      knownInProgressMap = nextMap;
+      hasInitializedInProgressTracker = true;
+    }
+    return [];
+  }
+
+  const cancelledIds = [];
+  const ordersList = Array.isArray(curOrders) ? curOrders : [];
+
+  knownInProgressMap.forEach((displayId, mapKey) => {
+    if (instantOnly && mapKey.startsWith('bk:')) return;
+    if (nextMap.has(mapKey)) return;
+
+    const rawKey = mapKey.replace(/^(?:ord|bk):/, '');
+    const matchedInOrders = ordersList.find(o => {
+      const oKey = getOrderUniqueKey(o);
+      const oBid = String(o?.bookingId || o?.booking_id || '').replace(/^#/, '');
+      return oKey === rawKey || oBid === displayId;
+    });
+
+    if (matchedInOrders) {
+      if (isOrderCancelled(matchedInOrders)) {
+        cancelledIds.push(displayId);
+      }
+    } else if (mapKey.startsWith('bk:') && !bookingsError) {
+      cancelledIds.push(displayId);
+    }
+  });
+
+  knownInProgressMap = nextMap;
+  return Array.from(new Set(cancelledIds));
 }
 
 function triggerNewOrderAlert() {
@@ -5893,6 +6016,8 @@ async function loginByCode(code, pin4) {
     knownOrderIds = new Set();
     isFirstBookingLoad = true;
     knownBookingIds = new Set();
+    knownInProgressMap = new Map();
+    hasInitializedInProgressTracker = false;
     enterDashboard();
   } catch (e) {
     setLoginError('連線後端失敗，請檢查 Netlify Function 部署狀態');
@@ -5943,6 +6068,8 @@ function logout() {
   knownOrderIds = new Set();
   isFirstBookingLoad = true;
   knownBookingIds = new Set();
+  knownInProgressMap = new Map();
+  hasInitializedInProgressTracker = false;
   clearAllBadgeElements();
   try {
     localStorage.removeItem('taxi_pwa_user');
@@ -6002,6 +6129,7 @@ function enterDashboard() {
     if (bookingsTabBtn) bookingsTabBtn.classList.add('hidden');
     if (currentTab === 'weekly' || currentTab === 'bookings') currentTab = 'claimed';
   }
+  renameCompletedTabToRecords();
   syncDriverAdminButtonVisibility();
   syncAdminSoundSettingsVisibility();
   syncChangePinSettingsVisibility();
@@ -6094,7 +6222,12 @@ async function refreshInstantOrdersOnly() {
       orders = processInstantOrdersModifications(mergedList);
       const newInstantCount = handleNewOrderAlerts(orders);
       const liveModifiedCount = !wasFirstOrders ? lastNewlyModifiedOrdersCount : 0;
+      const cancelledInProgIds = !wasFirstOrders ? detectCancelledInProgressOrders(orders, bookings, true) : [];
       const alertEvents = [];
+      if (cancelledInProgIds.length > 0) {
+        showCancelledOrderAlertToast(cancelledInProgIds);
+        alertEvents.push({ category: 'cancelled', voiceType: 'order_cancelled', targetTab: 'completed' });
+      }
       if (newInstantCount > 0) {
         alertEvents.push({ category: 'instant', voiceType: 'instant' });
       }
@@ -6221,6 +6354,11 @@ async function refreshOrders(options = {}) {
           voiceType: driverContactRemInfo.hasAirportAtGate ? drvAirVoice : 'driver_contact',
           targetTab: 'bookings'
         });
+      }
+      const cancelledInProgIds = detectCancelledInProgressOrders(orders, bookings, false);
+      if (cancelledInProgIds.length > 0) {
+        showCancelledOrderAlertToast(cancelledInProgIds);
+        alertEvents.push({ category: 'cancelled', voiceType: 'order_cancelled', targetTab: 'completed' });
       }
       if (liveModifiedCount > 0) {
         alertEvents.push({ category: 'modified', voiceType: 'modified' });
@@ -7713,7 +7851,7 @@ function renderOrders() {
   ).sort((a, b) => compareUnreadModifiedFirst(a, b, compareBookingsSoonestStart));
 
   const completedRecentOrders = orders
-    .filter(o => o.status === 'completed' && !isOrderCancelled(o) && isWithinDays(o, 3))
+    .filter(o => (o.status === 'completed' || isOrderCancelled(o)) && isWithinDays(o, 3))
     .filter(o => isAdmin || isOrderAssignedToCurrentUser(o))
     .sort((a, b) => getOrderReferenceMs(b) - getOrderReferenceMs(a))
     .slice(0, isAdmin ? 20 : 3);
@@ -8731,6 +8869,7 @@ window.addEventListener('storage', function(event) {
 });
 
 document.addEventListener('DOMContentLoaded', function() {
+  renameCompletedTabToRecords();
   syncDriverAdminButtonVisibility();
   syncAdminSoundSettingsVisibility();
   syncChangePinSettingsVisibility();
