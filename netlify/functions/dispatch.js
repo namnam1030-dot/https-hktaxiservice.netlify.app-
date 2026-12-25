@@ -2781,6 +2781,17 @@ exports.handler = async function (event) {
         { isTest: isTestSyncRow(syncRow), isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD }
       );
 
+      const wasSyncInProg = Boolean(
+        String(syncRow.claimed_by_profile_id || syncRow.claimed_by_name || syncRow.shipped_by || '').trim() ||
+        syncRow.assigned_by_admin
+      );
+      if (wasSyncInProg) {
+        await broadcastNewOrderPush(bkObj, {
+          orderType: 'booking',
+          isTest: isTestSyncRow(syncRow),
+          isCancelled: true
+        }).catch(() => {});
+      }
       newlyArchivedRows.push(archived);
       console.log('[CALENDAR MANUAL DELETE SYNCED]', { bookingId: bkId, eventId: evId });
     }
@@ -3441,6 +3452,7 @@ exports.handler = async function (event) {
     const isReminder30Repeat = Boolean(options.reminder30Repeat || order.reminder30Repeat);
     const isDriverContactReminder = Boolean(options.isDriverContactReminder || order.isDriverContactReminder);
     const isDriverAssigned = Boolean(options.isDriverAssigned || order.isDriverAssigned);
+    const isCancelledNotice = Boolean(options.isCancelled || order.isCancelledNotice);
     const reminderMinutesLeft = Number(options.minutesLeft || order.minutesLeft || 0);
     const explicitTargetIds = Array.isArray(options.targetUserIds)
       ? new Set(options.targetUserIds.map((id) => String(id || '').trim()).filter(Boolean))
@@ -3482,6 +3494,10 @@ exports.handler = async function (event) {
             return explicitTargetIds.has(String(p.id));
           }
           const isAdmin = String(p.role || '').toLowerCase() === 'admin';
+          if (isCancelledNotice) {
+            if (isAdmin) return true;
+            return p.is_approved !== false && matchesAssignedDriver(p);
+          }
           if (isModified) {
             if (isAdmin) return true;
             if (isBooking) {
@@ -3536,7 +3552,9 @@ exports.handler = async function (event) {
       : baseBodyText;
 
     let titleText = `🚨 新即時單 #${bookingId}`;
-    if (isModified) {
+    if (isCancelledNotice) {
+      titleText = `❌ 訂單 #${bookingId} 已取消`;
+    } else if (isModified) {
       titleText = isBooking ? `✏️ 預約單已修改 #${bookingId}` : `✏️ 即時單已修改 #${bookingId}`;
     } else if (isBooking) {
       if (isDriverContactReminder) {
@@ -3567,14 +3585,18 @@ exports.handler = async function (event) {
       bkStatusLower === 'contacted' ||
       Boolean(order.assignedDriverName || order.followedByName || order.shipped || order.contacted)
     );
-    const targetTab = isDriverAssigned
+    const targetTab = isCancelledNotice
+      ? 'completed'
+      : (isDriverAssigned
       ? 'claimed'
       : (isDriverContactReminder
           ? 'claimed'
-          : (isBooking ? (isBookingInProg ? 'claimed' : 'bookings') : (isInstantClaimed ? 'claimed' : 'open')));
-    const pushTagPrefix = isDriverContactReminder
+          : (isBooking ? (isBookingInProg ? 'claimed' : 'bookings') : (isInstantClaimed ? 'claimed' : 'open'))));
+    const pushTagPrefix = isCancelledNotice
+      ? 'order-cancelled'
+      : (isDriverContactReminder
       ? 'driver-contact-rem'
-      : (isDriverAssigned ? 'booking-assigned' : (isReminder30 ? 'reminder30' : (isModified ? 'modified' : (isBooking ? 'booking' : 'instant'))));
+      : (isDriverAssigned ? 'booking-assigned' : (isReminder30 ? 'reminder30' : (isModified ? 'modified' : (isBooking ? 'booking' : 'instant')))));
     const payload = JSON.stringify({
       title: titleText,
       body: bodyText,
@@ -3591,11 +3613,15 @@ exports.handler = async function (event) {
       url: `/driver.html?tab=${targetTab}`
     });
 
-    const fcmCategory = isDriverContactReminder
+    const fcmCategory = isCancelledNotice
+      ? 'cancelled'
+      : (isDriverContactReminder
       ? 'driver_contact'
-      : (isReminder30 ? 'unshipped' : (isModified ? 'modified' : (isBooking ? 'booking' : 'instant')));
+      : (isReminder30 ? 'unshipped' : (isModified ? 'modified' : (isBooking ? 'booking' : 'instant'))));
     let ttsText = '有新即時訂單，請盡快接單';
-    if (isDriverAssigned) {
+    if (isCancelledNotice) {
+      ttsText = '訂單已取消';
+    } else if (isDriverAssigned) {
       ttsText = isBooking ? '收到專屬預約單，請及時聯絡' : '收到專屬即時單，請及時聯絡';
     } else if (fcmCategory === 'driver_contact') {
       ttsText = '有預約訂單將於三十分鐘內出發，尚未聯絡客人，請盡快聯絡';
@@ -4072,7 +4098,7 @@ exports.handler = async function (event) {
       fareMode,
       discountMode: fareMode,
       selectedFareMode: fareMode,
-      customerMessage: (!isAdmin && statusBucket === 'completed') ? stripPassengerContactLinesForDriver(customerMessage) : customerMessage,
+      customerMessage: (!isAdmin && (statusBucket === 'completed' || statusBucket === 'cancelled')) ? stripPassengerContactLinesForDriver(customerMessage) : customerMessage,
       estimatedFare: row.estimated_fare,
       tunnelNote: row.tunnel_note || '無',
       passengers: row.passengers || '-',
@@ -4080,8 +4106,8 @@ exports.handler = async function (event) {
       ...(archivedFlightNo ? { flightNo: archivedFlightNo } : {}),
       ...(archivedAtGateTime ? { flightAtGateTime: archivedAtGateTime } : {}),
       remarks: stripReassignmentTag(rawRemarksStr.replace(/\s*\[(?:航班|埋閘)\s+[^\]]*\]/g, '')),
-      customerName: (!isAdmin && statusBucket === 'completed') ? '' : (row.customer_name || '客人'),
-      customerPhone: (!isAdmin && statusBucket === 'completed') ? null : (isAdmin || row.status !== 'open' ? row.customer_phone : null),
+      customerName: (!isAdmin && (statusBucket === 'completed' || statusBucket === 'cancelled')) ? '' : (row.customer_name || '客人'),
+      customerPhone: (!isAdmin && (statusBucket === 'completed' || statusBucket === 'cancelled')) ? null : (isAdmin || row.status !== 'open' ? row.customer_phone : null),
       isTestOrder: isTestOrderEntity(row),
       isStaffOrder: Boolean(row.is_staff_order),
       staffName: row.staff_name || '',
@@ -5895,6 +5921,21 @@ exports.handler = async function (event) {
             formattedCancelBk.dispatchLogs = mergeBookingDispatchLogLists(dbCancelLogs, formattedCancelBk.dispatchLogs);
           }
           await archiveCancelledBookingToSupabase(formattedCancelBk, cancelActorName, new Date().toISOString());
+          const bkSt = String(formattedCancelBk.dispatchStatus || '').trim().toLowerCase();
+          const wasBkInProg = Boolean(
+            formattedCancelBk.assignedDriverName ||
+            formattedCancelBk.assignedDriverId ||
+            formattedCancelBk.shipped ||
+            formattedCancelBk.contacted ||
+            ['assigned', 'claimed', 'matched', 'matching', 'shipped', 'contacted'].includes(bkSt)
+          );
+          if (wasBkInProg) {
+            await broadcastNewOrderPush(formattedCancelBk, {
+              orderType: 'booking',
+              isTest: isTestOrderEntity(targetEv),
+              isCancelled: true
+            }).catch(() => {});
+          }
         }
         const cancelMeta = { ...body };
         Object.entries(priv).forEach(([k, v]) => {
@@ -6173,6 +6214,21 @@ exports.handler = async function (event) {
               formattedCancelBk.dispatchLogs = mergeBookingDispatchLogLists(dbCancelLogs, formattedCancelBk.dispatchLogs);
             }
             await archiveCancelledBookingToSupabase(formattedCancelBk, actorName, nowIso);
+            const bkSt = String(formattedCancelBk.dispatchStatus || '').trim().toLowerCase();
+            const wasBkInProg = Boolean(
+              formattedCancelBk.assignedDriverName ||
+              formattedCancelBk.assignedDriverId ||
+              formattedCancelBk.shipped ||
+              formattedCancelBk.contacted ||
+              ['assigned', 'claimed', 'matched', 'matching', 'shipped', 'contacted'].includes(bkSt)
+            );
+            if (wasBkInProg) {
+              await broadcastNewOrderPush(formattedCancelBk, {
+                orderType: 'booking',
+                isTest: isTestOrderEntity(targetEv),
+                isCancelled: true
+              }).catch(() => {});
+            }
           }
           const cancelMeta = { ...body };
           Object.entries(priv).forEach(([k, v]) => {
@@ -6700,6 +6756,23 @@ exports.handler = async function (event) {
           cancelled_at: updated[0].cancelled_at || nowIso,
           cancelled_by: updated[0].cancelled_by || cancelActorName
         };
+
+        const prevInstSt = String(existingRow?.status || '').trim().toLowerCase();
+        const wasInstInProg = Boolean(
+          existingRow && (
+            existingRow.claimed_by_profile_id ||
+            existingRow.claimed_by_name ||
+            existingRow.shipped_at ||
+            ['claimed', 'matched', 'matching', 'shipped', 'in_progress'].includes(prevInstSt)
+          )
+        );
+        if (wasInstInProg) {
+          await broadcastNewOrderPush(resultRow, {
+            orderType: 'instant',
+            isTest: isTestOrderEntity(resultRow),
+            isCancelled: true
+          }).catch(() => {});
+        }
 
         return {
           statusCode: 200,
