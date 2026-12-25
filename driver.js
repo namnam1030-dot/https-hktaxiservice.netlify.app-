@@ -97,6 +97,120 @@ let activeManageBookingCode = '';
 let activeManageEventId = '';
 let pollTimer = null;
 let isRefreshingOrders = false;
+let pendingRealtimeRefresh = false;
+let realtimeConfigCache = null;
+let supabaseRealtimeClient = null;
+let supabaseRealtimeChannel = null;
+let supabaseRealtimeConnected = false;
+let supabaseSdkLoadingPromise = null;
+let realtimeRefreshDebounceTimer = null;
+const POLL_INTERVAL_NORMAL_MS = 3000;
+const POLL_INTERVAL_REALTIME_MS = 10000;
+
+function resetOrderPollTimer() {
+  if (pollTimer) clearInterval(pollTimer);
+  if (!currentUser) return;
+  const intervalMs = supabaseRealtimeConnected ? POLL_INTERVAL_REALTIME_MS : POLL_INTERVAL_NORMAL_MS;
+  pollTimer = setInterval(refreshOrders, intervalMs);
+}
+
+function scheduleRealtimeOrdersRefresh() {
+  if (!currentUser) return;
+  if (realtimeRefreshDebounceTimer) clearTimeout(realtimeRefreshDebounceTimer);
+  realtimeRefreshDebounceTimer = setTimeout(() => {
+    realtimeRefreshDebounceTimer = null;
+    if (!currentUser) return;
+    if (isRefreshingOrders) {
+      pendingRealtimeRefresh = true;
+      return;
+    }
+    refreshOrders();
+  }, 150);
+}
+
+function loadSupabaseRealtimeSdk() {
+  if (window.supabase && typeof window.supabase.createClient === 'function') {
+    return Promise.resolve(window.supabase);
+  }
+  if (supabaseSdkLoadingPromise) return supabaseSdkLoadingPromise;
+  supabaseSdkLoadingPromise = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js';
+    script.async = true;
+    script.onload = () => {
+      if (window.supabase && typeof window.supabase.createClient === 'function') {
+        resolve(window.supabase);
+      } else {
+        reject(new Error('Supabase SDK loaded but createClient missing'));
+      }
+    };
+    script.onerror = () => {
+      supabaseSdkLoadingPromise = null;
+      reject(new Error('Failed to load Supabase SDK'));
+    };
+    document.head.appendChild(script);
+  });
+  return supabaseSdkLoadingPromise;
+}
+
+function disconnectSupabaseRealtime() {
+  if (realtimeRefreshDebounceTimer) {
+    clearTimeout(realtimeRefreshDebounceTimer);
+    realtimeRefreshDebounceTimer = null;
+  }
+  pendingRealtimeRefresh = false;
+  if (supabaseRealtimeChannel && supabaseRealtimeClient) {
+    try {
+      supabaseRealtimeClient.removeChannel(supabaseRealtimeChannel);
+    } catch (e) {}
+  }
+  supabaseRealtimeChannel = null;
+  supabaseRealtimeConnected = false;
+}
+
+async function ensureSupabaseRealtimeConnected(cfg) {
+  if (!currentUser) return;
+  const targetCfg = (cfg && cfg.url && cfg.anonKey) ? cfg : realtimeConfigCache;
+  if (!targetCfg || !targetCfg.url || !targetCfg.anonKey) return;
+  realtimeConfigCache = targetCfg;
+  if (supabaseRealtimeChannel) return;
+
+  try {
+    const sbGlobal = await loadSupabaseRealtimeSdk();
+    if (!currentUser || supabaseRealtimeChannel) return;
+    if (!supabaseRealtimeClient) {
+      supabaseRealtimeClient = sbGlobal.createClient(targetCfg.url, targetCfg.anonKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+        realtime: { params: { eventsPerSecond: 5 } }
+      });
+    }
+    const ch = supabaseRealtimeClient
+      .channel('taxi_dispatch_realtime_' + String(currentUser.id || 'user'))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'instant_orders' }, () => {
+        scheduleRealtimeOrdersRefresh();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'booking_calendar_sync' }, () => {
+        scheduleRealtimeOrdersRefresh();
+      })
+      .subscribe((status) => {
+        const isSub = status === 'SUBSCRIBED';
+        if (supabaseRealtimeConnected !== isSub) {
+          supabaseRealtimeConnected = isSub;
+          resetOrderPollTimer();
+        }
+        if (isSub) {
+          console.log('[Realtime] ✅ 已連線 Supabase Realtime（即時單＋預約同步 0.5 秒內更新）');
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          supabaseRealtimeConnected = false;
+          resetOrderPollTimer();
+        }
+      });
+    supabaseRealtimeChannel = ch;
+  } catch (e) {
+    supabaseRealtimeConnected = false;
+    console.warn('[Realtime] 連線失敗，沿用 3 秒輪詢：', e && e.message ? e.message : e);
+  }
+}
 let isVerifyingDriverAdminPin = false;
 let isChangingOwnPin = false;
 let isLoggingIn = false;
@@ -5737,6 +5851,9 @@ async function loginByCode(code, pin4) {
 
     currentUser = data.user;
     if (typeof data.allowTestToProd === 'boolean') serverAllowTestToProd = data.allowTestToProd;
+    if (data.realtimeConfig && data.realtimeConfig.url && data.realtimeConfig.anonKey) {
+      realtimeConfigCache = data.realtimeConfig;
+    }
     syncAvailableDriversFromData(data);
     try {
       localStorage.setItem('taxi_pwa_user', JSON.stringify(currentUser));
@@ -5803,6 +5920,7 @@ function logout() {
     localStorage.removeItem('taxi_pwa_user');
     sessionStorage.removeItem('taxi_pwa_user');
   } catch (e) {}
+  disconnectSupabaseRealtime();
   if (pollTimer) clearInterval(pollTimer);
   document.getElementById('login-section').classList.remove('hidden');
   document.getElementById('dashboard-section').classList.add('hidden');
@@ -5879,8 +5997,8 @@ function enterDashboard() {
     setTimeout(() => checkNativeAppUpdate(false), 2500);
   }
   refreshOrders();
-  if (pollTimer) clearInterval(pollTimer);
-  pollTimer = setInterval(refreshOrders, 3000);
+  resetOrderPollTimer();
+  ensureSupabaseRealtimeConnected(realtimeConfigCache);
 }
 
 function switchTab(tab) {
@@ -5936,6 +6054,9 @@ async function refreshOrders() {
     const data = await res.json();
     if (res.ok && data.success) {
       if (typeof data.allowTestToProd === 'boolean') serverAllowTestToProd = data.allowTestToProd;
+      if (data.realtimeConfig && data.realtimeConfig.url && data.realtimeConfig.anonKey) {
+        ensureSupabaseRealtimeConnected(data.realtimeConfig);
+      }
       syncAvailableDriversFromData(data);
       const wasFirstOrders = isFirstOrderLoad;
       const wasFirstBookings = isFirstBookingLoad;
@@ -6006,6 +6127,10 @@ async function refreshOrders() {
     console.error('讀取訂單失敗', e);
   } finally {
     isRefreshingOrders = false;
+    if (pendingRealtimeRefresh && currentUser) {
+      pendingRealtimeRefresh = false;
+      setTimeout(refreshOrders, 80);
+    }
   }
 }
 
