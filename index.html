@@ -27,6 +27,19 @@
     root.style.colorScheme     = isLight ? 'light' : 'dark';
     root.setAttribute('data-theme', isLight ? 'light' : 'dark');
 
+    var isAppMode = false;
+    try {
+        var isStandalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+                           (window.navigator && window.navigator.standalone === true);
+        var ua = (window.navigator && window.navigator.userAgent) || '';
+        var isCapacitor = !!(window.Capacitor || ua.indexOf('HKTaxi688') >= 0 || ua.indexOf('; wv)') >= 0);
+        var isPreviewApp = !!(window.location && window.location.search && window.location.search.indexOf('app=1') >= 0);
+        isAppMode = isStandalone || isCapacitor || isPreviewApp;
+    } catch(e) {}
+    if (isAppMode) {
+        root.classList.add('app-mode');
+    }
+
     if (isLight) {
         var obs = new MutationObserver(function() {
             if (document.body) {
@@ -493,6 +506,31 @@
     #result-section details[open] > summary .chevron { transform: rotate(180deg); }
     #result-section details > summary .chevron { transition: transform 0.2s ease; }
 
+    /* =========================================================
+       ⭐ App / PWA 簡化模式（隱藏純 SEO/GEO 文字，使用說明改為點擊「？」展開）
+       ========================================================= */
+    html.app-mode #hero-banner,
+    html.app-mode #footer-seo-copy {
+        display: none !important;
+    }
+    html.app-mode #calc-tips-box {
+        display: none;
+    }
+    html.app-mode #calc-tips-box.tips-open {
+        display: block;
+    }
+    #calc-tips-toggle-btn {
+        display: none;
+    }
+    html.app-mode #calc-tips-toggle-btn {
+        display: inline-flex;
+    }
+    html.light-theme body #calc-tips-toggle-btn {
+        background-color: #FFF200 !important;
+        color: #000000 !important;
+        border-color: #000000 !important;
+    }
+
 </style>
 </head>
 <body class="antialiased">
@@ -570,11 +608,16 @@
     <section id="calculator-section" class="w-full px-0" style="margin-top: 0px; margin-bottom: 0px;">
         <div class="bg-brand-gray border-y border-gray-800 p-4 shadow-2xl">
             
-            <h3 class="text-lg font-bold mb-2 flex items-center gap-2 text-white">
-                <i class="fa-solid fa-calculator text-brand-yellow"></i> <span data-i18n="calc_title">智能路線規劃與預計車費</span>
-            </h3>
+            <div class="flex items-center justify-between gap-2 mb-2">
+                <h3 class="text-lg font-bold flex items-center gap-2 text-white">
+                    <i class="fa-solid fa-calculator text-brand-yellow"></i> <span data-i18n="calc_title">智能路線規劃與預計車費</span>
+                </h3>
+                <button type="button" id="calc-tips-toggle-btn" onclick="toggleCalcTips()" title="使用說明" aria-label="展開或收起使用說明" class="w-8 h-8 rounded-full bg-brand-yellow/15 border border-brand-yellow text-brand-yellow items-center justify-center text-sm font-extrabold cursor-pointer shrink-0 transition hover:bg-brand-yellow hover:text-black">
+                    <i class="fa-solid fa-question"></i>
+                </button>
+            </div>
 
-            <div class="bg-gray-900/90 border border-brand-yellow/30 p-3.5 rounded-xl text-xs text-gray-300 mb-4 shadow-inner">
+            <div id="calc-tips-box" class="bg-gray-900/90 border border-brand-yellow/30 p-3.5 rounded-xl text-xs text-gray-300 mb-4 shadow-inner">
                 <p class="font-bold text-brand-yellow mb-1 flex items-center gap-1.5">
                     <i class="fa-solid fa-circle-info text-sm"></i> <span data-i18n="calc_tip_title">車費預計使用說明：</span>
                 </p>
@@ -783,7 +826,7 @@
                         <span data-i18n="fee_mode_title">收費模式</span>
                         <span class="text-brand-yellow text-xs" data-i18n="required_mark">* (必須選擇)</span>
                     </p>
-                    <p class="text-xs text-red-500 font-bold mb-3" data-i18n="min_fare_note">所有行程最低消費$100</p>
+                    <p class="text-xs text-gray-400 mb-3" data-i18n="min_fare_note">所有行程最低消費$100</p>
 
                     <div class="space-y-3">
                         <label class="flex items-start gap-3 cursor-pointer bg-brand-dark border border-gray-800 rounded-xl p-3 hover:border-brand-yellow transition relative">
@@ -806,9 +849,9 @@
                                         <span id="discount-fare-val">HK$ 0</span>
                                     </span>
                                 </div>
-                                <div class="mt-1.5 flex items-center gap-1.5 text-red-500">
-                                    <i class="fa-solid fa-circle-info text-red-500 text-xs"></i>
-                                    <span class="text-xs text-red-500 font-bold" data-i18n="fare_discount_note">(只限豐田混能的士)</span>
+                                <div class="mt-1.5 flex items-center gap-1.5">
+                                    <i class="fa-solid fa-circle-info text-gray-500 text-xs"></i>
+                                    <span class="text-xs text-gray-400" data-i18n="fare_discount_note">(只限豐田混能的士)</span>
                                 </div>
                                 <p class="text-xs text-gray-400 mt-1" id="discount-fare-note">已包含隧道費或最低消費</p>
                             </div>
@@ -820,8 +863,7 @@
                     <div class="flex items-center gap-3">
                         <div class="text-red-400 text-3xl animate-pulse leading-none">🎉</div>
                         <div class="flex-1 min-w-0">
-                            <p class="mifa-banner-text font-extrabold text-base leading-relaxed whitespace-pre-line" data-i18n="mifa_banner_title">恭喜你獲得升級優惠！
-乘坐MIFA 7 豪華六座的士，</p>
+                            <p class="mifa-banner-text font-extrabold text-base leading-relaxed" data-i18n="mifa_banner_title">恭喜你已獲得升級優惠！</p>
                             <p class="mifa-banner-text font-extrabold text-base leading-relaxed mt-0.5" data-i18n="mifa_banner_sub">滿 HK$250 即減 HK$50！</p>
                         </div>
                     </div>
@@ -866,7 +908,7 @@
             </a>
         </div>
 
-        <p class="text-xs text-gray-600" data-i18n="footer_copy">© 2026 版權所有。網約車平台 | 車隊的士 | 星群的士 | 樂行的士 | Joie Taxi | Big Boss | 大黃鋒 | Big Bee | 八五折的士</p>
+        <p id="footer-seo-copy" class="text-xs text-gray-600" data-i18n="footer_copy">© 2026 版權所有。網約車平台 | 車隊的士 | 星群的士 | 樂行的士 | Joie Taxi | Big Boss | 大黃鋒 | Big Bee | 八五折的士</p>
     </footer>
 
     <button id="lookup-float-btn" onclick="openLookupModal()" title="查詢 / 修改預約" aria-label="查詢或修改預約">
@@ -1016,6 +1058,13 @@ function loadRouteDataFromLocalStorage() {
         }
     } catch(e) {
         console.log('No saved route data');
+    }
+}
+
+function toggleCalcTips() {
+    var box = document.getElementById('calc-tips-box');
+    if (box) {
+        box.classList.toggle('tips-open');
     }
 }
 
@@ -1336,20 +1385,6 @@ window.addEventListener('pagehide', function() {
 window.addEventListener('pageshow', function() {
     _abortActiveRecognition();
     _resetVoiceUI();
-    if (typeof isResultViewVisible === 'function' && isResultViewVisible()) {
-        if (selectedCarName === 'MAXUS MIFA 7') {
-            selectedCarName = '';
-            selectedCarNameEn = '';
-            selectedSurcharge = 0;
-            selectedMinFare = 0;
-        }
-        if (typeof updateFareModeDisplay === 'function' && currentBaseFare > 0) {
-            updateFareModeDisplay();
-        }
-        if (typeof updateMifaDiscountBanner === 'function') {
-            updateMifaDiscountBanner();
-        }
-    }
 });
 document.addEventListener('visibilitychange', function() {
     if (document.hidden && _activeRecognition) {
@@ -1688,7 +1723,7 @@ var translations = {
         min_fare_note: "所有行程最低消費$100",
         btn_select_6seater: "豪華六座的士",
         btn_upgrade_label: "升級優惠",
-        mifa_banner_title: "恭喜你獲得升級優惠！\n乘坐MIFA 7 豪華六座的士，",
+        mifa_banner_title: "恭喜你已獲得升級優惠！",
         mifa_banner_sub: "滿 HK$250 即減 HK$50！",
         btn_quick_query_note: "預設豐田混能的士",
         lookup_btn: "查詢預約"
@@ -1778,7 +1813,7 @@ var translations = {
         min_fare_note: "Minimum fare $100 for all trips",
         btn_select_6seater: "Luxury 6-Seater",
         btn_upgrade_label: "Upgrade Offer",
-        mifa_banner_title: "Congratulations! You've got an upgrade offer!\nRide MAXUS MIFA 7 Luxury 6-Seater Taxi,",
+        mifa_banner_title: "Congratulations! You've got an upgrade offer!",
         mifa_banner_sub: "Spend HK$250, save HK$50!",
         btn_quick_query_note: "Default: Toyota Hybrid Taxi",
         lookup_btn: "Search Booking"
@@ -2557,9 +2592,28 @@ function goToFleetPage() {
     var fleetBtn = document.getElementById('fleet-btn');
     var isUpgradeOffer = !!(fleetBtn && fleetBtn.classList.contains('mifa-fleet-btn-blink'));
 
-    // 唔好喺離開 index.html 前將本頁 selectedCarName 改成 MAXUS MIFA 7，
-    // 避免由 fleet.html 按返回上一頁時（bfcache 還原）令升級優惠橫額同閃爍按鈕消失。
-    // fleet.html 載入時會透過 ?select=mifa7 及 sessionStorage 自動選中 MAXUS MIFA 7。
+    if (isUpgradeOffer) {
+        // 升級優惠：預選 MAXUS MIFA 7（六座豪華的士），並帶入 fleet.html 自動高亮／框住「已選擇」黃色橫額
+        selectCar('MAXUS MIFA 7', '升級優惠・減 HK$50', 0, 0, 'MAXUS MIFA 7', 'Upgrade Offer · -$50', true);
+        if (!selectedFareMode) {
+            selectedFareMode = 'normal';
+            const normalCb = document.getElementById('fare-mode-normal');
+            if (normalCb) normalCb.checked = true;
+        }
+        saveBookingDataToLocalStorage();
+        markRouteUpdatedIfEditing();
+        try {
+            sessionStorage.setItem('taxiPreselectCar', 'MAXUS MIFA 7');
+            sessionStorage.setItem('taxiUpgradeOfferSelected', '1');
+            sessionStorage.setItem('taxiShowSelectedBadgeBanner', '1');
+        } catch (e) {}
+        window.location.href = 'fleet.html?select=mifa7&upgrade=1';
+        return;
+    }
+
+    if (!selectedCarName) {
+        selectCar('豐田混能的士', '標準收費・無附加費', 0, 0, 'Toyota Hybrid Taxi', 'Standard Fare · No Surcharge', true);
+    }
     if (!selectedFareMode) {
         selectedFareMode = 'normal';
         const normalCb = document.getElementById('fare-mode-normal');
@@ -2568,15 +2622,11 @@ function goToFleetPage() {
     saveBookingDataToLocalStorage();
     markRouteUpdatedIfEditing();
     try {
-        sessionStorage.setItem('taxiPreselectCar', 'MAXUS MIFA 7');
-        sessionStorage.setItem('taxiShowSelectedBadgeBanner', '1');
-        if (isUpgradeOffer) {
-            sessionStorage.setItem('taxiUpgradeOfferSelected', '1');
-        } else {
-            sessionStorage.removeItem('taxiUpgradeOfferSelected');
-        }
+        sessionStorage.removeItem('taxiPreselectCar');
+        sessionStorage.removeItem('taxiUpgradeOfferSelected');
+        sessionStorage.removeItem('taxiShowSelectedBadgeBanner');
     } catch (e) {}
-    window.location.href = isUpgradeOffer ? 'fleet.html?select=mifa7&upgrade=1' : 'fleet.html?select=mifa7';
+    window.location.href = 'fleet.html';
 }
 
 function goToBookingPage() {
