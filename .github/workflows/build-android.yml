@@ -90,8 +90,7 @@ jobs:
               if perm not in manifest:
                   manifest = manifest.replace(
                       '<uses-permission android:name="android.permission.INTERNET" />',
-                      '<uses-permission android:name="android.permission.INTERNET" />
-    ' + perm,
+                      '<uses-permission android:name="android.permission.INTERNET" />\\n    ' + perm,
                       1
                   )
           with open(manifest_path, 'w', encoding='utf-8') as f:
