@@ -17,22 +17,22 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-        - name: Checkout repository
-    uses: actions/checkout@v6
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-  - name: Setup Node.js
-    uses: actions/setup-node@v5
-    with:
-      node-version: '20'
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
 
-  - name: Setup Java 17
-    uses: actions/setup-java@v5
-    with:
-      distribution: 'temurin'
-      java-version: '17'
+      - name: Setup Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
 
-  - name: Setup Android SDK
-    uses: android-actions/setup-android@v4
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
 
       - name: Prepare webDir & install Capacitor dependencies
         working-directory: android-app
@@ -77,7 +77,6 @@ jobs:
           python3 - << 'PYEOF'
           import os, re
 
-          # 1. Add RECORD_AUDIO permission for voice search
           manifest_path = 'android-app/android/app/src/main/AndroidManifest.xml'
           with open(manifest_path, 'r', encoding='utf-8') as f:
               manifest = f.read()
@@ -96,7 +95,6 @@ jobs:
           with open(manifest_path, 'w', encoding='utf-8') as f:
               f.write(manifest)
 
-          # 2. Update versionCode and versionName in build.gradle
           gradle_path = 'android-app/android/app/build.gradle'
           with open(gradle_path, 'r', encoding='utf-8') as f:
               gradle = f.read()
@@ -108,7 +106,6 @@ jobs:
           with open(gradle_path, 'w', encoding='utf-8') as f:
               f.write(gradle)
 
-          # 3. Update colors.xml primary color to #FFF200
           colors_path = 'android-app/android/app/src/main/res/values/colors.xml'
           if os.path.exists(colors_path):
               with open(colors_path, 'r', encoding='utf-8') as f:
@@ -139,7 +136,6 @@ jobs:
 
           print("Generating launcher icons from:", src)
           img = Image.open(src).convert('RGBA')
-          # Center-crop to square if not square
           w, h = img.size
           side = min(w, h)
           left = (w - side) // 2
@@ -179,9 +175,15 @@ jobs:
           if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
             echo "$KEYSTORE_B64" | base64 --decode > release.keystore
             ./gradlew bundleRelease \
-              -Pandroid.injected.signing.store.file="$(pwd)/release.keystore"               -Pandroid.injected.signing.store.password="$KEYSTORE_PASS"               -Pandroid.injected.signing.key.alias="$KEY_ALIAS"               -Pandroid.injected.signing.key.password="$KEY_PASS"
+              -Pandroid.injected.signing.store.file="$(pwd)/release.keystore" \
+              -Pandroid.injected.signing.store.password="$KEYSTORE_PASS" \
+              -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+              -Pandroid.injected.signing.key.password="$KEY_PASS"
             ./gradlew assembleRelease \
-              -Pandroid.injected.signing.store.file="$(pwd)/release.keystore"               -Pandroid.injected.signing.store.password="$KEYSTORE_PASS"               -Pandroid.injected.signing.key.alias="$KEY_ALIAS"               -Pandroid.injected.signing.key.password="$KEY_PASS"
+              -Pandroid.injected.signing.store.file="$(pwd)/release.keystore" \
+              -Pandroid.injected.signing.store.password="$KEYSTORE_PASS" \
+              -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+              -Pandroid.injected.signing.key.password="$KEY_PASS"
             rm -f release.keystore
           else
             echo "No signing secrets found; building unsigned AAB for preview."
