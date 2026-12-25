@@ -1156,11 +1156,21 @@ function hasAssignedColleagueInfo(normStatus) {
     return false;
 }
 
+function isBookingUpdatedView(normStatus) {
+    return Boolean(
+        !isInstantOrder &&
+        isUpdatedOrderPage &&
+        !isConvertedOrderPage &&
+        (normStatus === 'pending' || normStatus === 'followed')
+    );
+}
+
 function getStatusHeaderText(normStatus) {
     const t = translations[currentLang] || translations.zh;
     if (normStatus === 'cancelled') return t.status_cancelled_header;
     if (normStatus === 'completed') return t.status_completed_header;
-    if (normStatus === 'followed') return (isUpdatedOrderPage && !isConvertedOrderPage) ? t.status_updated_success : t.status_followed_by;
+    if (isBookingUpdatedView(normStatus)) return t.status_updated_success;
+    if (normStatus === 'followed') return t.status_followed_by;
     if (normStatus === 'matched') return t.status_matched_header;
     if (normStatus === 'matching') return t.status_matching_header;
     return t.status_pending_header;
@@ -1199,7 +1209,7 @@ function renderStatusTextContent(el, normStatus) {
     if (!el) return;
     var t = translations[currentLang] || translations.zh;
     var headerText = getStatusHeaderText(normStatus);
-    if (normStatus === 'matching' || normStatus === 'pending') {
+    if (!isBookingUpdatedView(normStatus) && (normStatus === 'matching' || normStatus === 'pending')) {
         var iconPrefix = '';
         var labelBody = headerText;
         if (normStatus === 'pending') {
@@ -1264,9 +1274,11 @@ function syncStatusSections(normStatus) {
         return;
     }
 
+    const isUpdatedBooking = isBookingUpdatedView(normStatus);
     const shouldShowDetailBox =
         isInstantOrder ||
         isCancelled ||
+        isUpdatedBooking ||
         normStatus === 'completed' ||
         normStatus === 'matching' ||
         hasAssignedColleagueInfo(normStatus);
@@ -1282,8 +1294,8 @@ function syncStatusSections(normStatus) {
     const isFollowed = normStatus === 'followed';
     const isDriverDirect = isMatched && isClaimedByDriverAccount;
     const showUnassignedCancelCall = isCancelled && isOpenUnassignedTimeoutCancel(cancelledByReason);
-    const showDriverActions = hasAssignedColleagueInfo(normStatus) && !isCompleted;
-    const showBookmarkBtn = isCompleted || isMatched || isFollowed;
+    const showDriverActions = (hasAssignedColleagueInfo(normStatus) || isUpdatedBooking) && !isCompleted;
+    const showBookmarkBtn = isCompleted || isMatched || isFollowed || isUpdatedBooking;
 
     const rawContactPhone = isDriverDirect
         ? (assignedDriverPhone || shipperAdminPhone)
@@ -1292,12 +1304,12 @@ function syncStatusSections(normStatus) {
     const contactDigits = cleanDriverPhone.length >= 7 ? cleanDriverPhone : FALLBACK_HOTLINE_HK;
 
     detailBox.classList.remove('hidden');
-    detailBox.classList.toggle('is-accepted', isMatched || isCompleted || isFollowed);
+    detailBox.classList.toggle('is-accepted', isMatched || isCompleted || isFollowed || isUpdatedBooking);
     detailBox.classList.toggle('is-cancelled', isCancelled);
 
     if (noticeEl) {
-        if (isFollowed) {
-            const useUpdatedNotice = isUpdatedOrderPage && !isConvertedOrderPage;
+        if (isFollowed || isUpdatedBooking) {
+            const useUpdatedNotice = isUpdatedBooking || (isUpdatedOrderPage && !isConvertedOrderPage);
             noticeEl.innerHTML = useUpdatedNotice ? t.booking_updated_notice : t.booking_followed_notice;
             noticeEl.classList.remove('hidden');
             noticeEl.classList.add('has-gap');
@@ -1316,7 +1328,7 @@ function syncStatusSections(normStatus) {
     const btnContainer = document.getElementById('action-buttons-container');
     const bookingIdRow = document.getElementById('booking-id-row');
     if (btnContainer) {
-        if (isFollowed && actionsEl && actionsEl.parentNode === detailBox) {
+        if ((isFollowed || isUpdatedBooking) && actionsEl && actionsEl.parentNode === detailBox) {
             btnContainer.classList.remove('mt-4');
             btnContainer.style.marginBottom = '10px';
             detailBox.insertBefore(btnContainer, actionsEl);
@@ -1340,7 +1352,7 @@ function syncStatusSections(normStatus) {
         callLink.href = 'tel:' + contactDigits;
     }
     if (callLabel) {
-        callLabel.textContent = isFollowed
+        callLabel.textContent = (isFollowed || isUpdatedBooking)
             ? t.btn_call_order_cs
             : (isMatched
                 ? (isDriverDirect ? t.btn_call_driver : t.btn_call_order_cs)
@@ -1374,7 +1386,7 @@ function syncInstantButtonsAndStatus() {
     }
     if (statusTextEl) {
         renderStatusTextContent(statusTextEl, norm);
-        statusTextEl.classList.toggle('is-accepted', norm === 'matched' || norm === 'completed' || norm === 'followed');
+        statusTextEl.classList.toggle('is-accepted', norm === 'matched' || norm === 'completed' || norm === 'followed' || isBookingUpdatedView(norm));
         statusTextEl.classList.toggle('is-cancelled', norm === 'cancelled');
     }
 
