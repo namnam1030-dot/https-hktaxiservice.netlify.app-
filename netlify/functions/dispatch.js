@@ -2944,7 +2944,7 @@ exports.handler = async function (event) {
       });
     }
 
-    if (statusBucketMatchesCompleted(row) && (row.completed_at || row.completed_by)) {
+    if (statusBucketMatchesCompleted(row) && (row.completed_at || row.completed_by) && !logs.some((l) => l.kind === 'complete')) {
       const doneActor = String(row.completed_by || row.claimed_by_name || '已完成').trim();
       const doneAt = row.completed_at || null;
       const doneText = `已完成 · ${doneActor}`;
