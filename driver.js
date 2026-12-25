@@ -9,6 +9,7 @@ const BOOKING_META_STORAGE_KEY = 'taxi_dispatch_booking_meta_v1';
 const BOOKING_SNAPSHOT_STORAGE_KEY = 'taxi_dispatch_booking_snapshots_v1';
 const BOOKING_MODIFIED_STORAGE_KEY = 'taxi_dispatch_booking_modified_v1';
 const BOOKING_NEW_ACK_STORAGE_KEY = 'taxi_dispatch_booking_new_ack_v1';
+const BOOKING_JUST_CLAIMED_PIN_STORAGE_KEY = 'taxi_dispatch_booking_just_claimed_pin_v1';
 const ORDER_SNAPSHOT_STORAGE_KEY = 'taxi_dispatch_order_snapshots_v1';
 const ORDER_MODIFIED_STORAGE_KEY = 'taxi_dispatch_order_modified_v1';
 const BOOKING_REMINDER30_STORAGE_KEY = 'taxi_dispatch_booking_rem30_v1';
@@ -788,6 +789,59 @@ function acknowledgeNewBooking(bookingKey, silent = false) {
   if (!silent) renderOrders();
 }
 window.acknowledgeNewBooking = acknowledgeNewBooking;
+
+function markBookingJustClaimedPin(bookingId, eventId) {
+  if (!currentUser) return;
+  const keys = [eventId, bookingId].map(v => String(v || '').trim()).filter(Boolean);
+  if (!keys.length) return;
+  const nowMs = Date.now();
+  const pinMap = readUserScopedStorageJsonMap(BOOKING_JUST_CLAIMED_PIN_STORAGE_KEY);
+  keys.forEach(k => {
+    pinMap[k] = { pinnedAtMs: nowMs };
+  });
+  Object.keys(pinMap).forEach(k => {
+    const ts = Number(pinMap[k]?.pinnedAtMs || 0);
+    if (ts > 0 && nowMs - ts > SEVEN_DAYS_MS) {
+      delete pinMap[k];
+    }
+  });
+  writeUserScopedStorageJsonMap(BOOKING_JUST_CLAIMED_PIN_STORAGE_KEY, pinMap);
+}
+
+function getBookingJustClaimedPinMs(bk) {
+  if (!bk || !currentUser) return 0;
+  const st = String(bk.dispatchStatus || bk.status || '').trim().toLowerCase();
+  if (st === 'completed' || st === 'cancelled' || st === 'canceled' || bk.isCompleted === true || Boolean(bk.completedAtIso)) {
+    return 0;
+  }
+  const pinMap = readUserScopedStorageJsonMap(BOOKING_JUST_CLAIMED_PIN_STORAGE_KEY);
+  const keys = [getBookingIdentityKey(bk), bk.id, bk.bookingId].map(v => String(v || '').trim()).filter(Boolean);
+  let maxMs = 0;
+  keys.forEach(k => {
+    const ts = Number(pinMap[k]?.pinnedAtMs || 0);
+    if (ts > maxMs) maxMs = ts;
+  });
+  return maxMs;
+}
+
+function acknowledgeJustClaimedBooking(bookingKey, fallbackId = '', silent = false) {
+  if (!currentUser) return;
+  const keys = [bookingKey, fallbackId].map(v => String(v || '').trim()).filter(Boolean);
+  if (!keys.length) return;
+  const pinMap = readUserScopedStorageJsonMap(BOOKING_JUST_CLAIMED_PIN_STORAGE_KEY);
+  let dirty = false;
+  keys.forEach(k => {
+    if (Object.prototype.hasOwnProperty.call(pinMap, k)) {
+      delete pinMap[k];
+      dirty = true;
+    }
+  });
+  if (dirty) {
+    writeUserScopedStorageJsonMap(BOOKING_JUST_CLAIMED_PIN_STORAGE_KEY, pinMap);
+  }
+  if (!silent) renderOrders();
+}
+window.acknowledgeJustClaimedBooking = acknowledgeJustClaimedBooking;
 
 function buildOrderSnapshotPayload(ord) {
   const payload = {
@@ -7112,6 +7166,7 @@ function buildBookingCardHtml(bk) {
   const modTitleLabel = isStaffMod ? `訂單已修改 · 由 ${modByName} 修改` : '客人已修改預約內容';
 
   const isReleasedPin = Boolean(bk.releasedPinUnread);
+  const isJustClaimedPin = Boolean(!isCompleted && isClaimed && getBookingJustClaimedPinMs(bk) > 0);
   const testOrderBadgeHtml = isTestOrderClient(bk)
     ? `<span class="booking-modified-badge" style="background:rgba(168,85,247,0.18); color:#A855F7; border-color:rgba(168,85,247,0.55); font-weight:900;">🧪 測試</span>`
     : '';
@@ -7121,7 +7176,9 @@ function buildBookingCardHtml(bk) {
         ? (isReleasedPin
             ? `<span class="booking-modified-badge" style="background:rgba(245,158,11,0.18); color:#D97706; border-color:rgba(245,158,11,0.5);"><i class="fa-solid fa-rotate-left"></i> 剛放出</span>`
             : `<span class="booking-modified-badge" style="background:rgba(16,185,129,0.16); color:#059669; border-color:rgba(16,185,129,0.45);"><i class="fa-solid fa-sparkles"></i> 新預約</span>`)
-        : '');
+        : (isJustClaimedPin
+            ? `<span class="booking-modified-badge" style="background:rgba(59,130,246,0.16); color:#2563EB; border-color:rgba(59,130,246,0.45);"><i class="fa-solid fa-thumbtack"></i> 剛接單</span>`
+            : ''));
 
   const modifiedBoxHtml = hasModifiedUnread
     ? `<div class="booking-modified-box">
@@ -7159,7 +7216,18 @@ function buildBookingCardHtml(bk) {
                    </button>
                  </div>
                </div>`)
-        : '');
+        : (isJustClaimedPin
+            ? `<div class="booking-modified-box" style="background:rgba(59,130,246,0.12); border-color:rgba(59,130,246,0.45);">
+                 <div class="booking-modified-header" style="margin-bottom:0;">
+                   <span class="booking-modified-title" style="color:#2563EB;">
+                     <i class="fa-solid fa-thumbtack"></i> 剛接預約單（已暫時置頂，方便聯絡客人）
+                   </span>
+                   <button type="button" class="btn-secondary" style="padding:3px 9px;" onclick="acknowledgeJustClaimedBooking('${escapeDriverHtml(bookingKey)}', '${escapeDriverHtml(bookingCode)}')">
+                     已知悉
+                   </button>
+                 </div>
+               </div>`
+            : ''));
 
   const contactedLine = (isContacted && (contactedByName || contactedAt))
     ? `<div style="margin-top:4px; font-weight:800;">
@@ -7305,7 +7373,7 @@ function buildBookingCardHtml(bk) {
     : '';
 
   return `
-    <div class="order-card ${escapeDriverHtml(visualStatus)} ${(hasModifiedUnread || hasNewBookingUnread) ? 'has-modified-unread' : ''} ${dueAlertInfo ? 'has-due-alert' : ''}">
+    <div class="order-card ${escapeDriverHtml(visualStatus)} ${(hasModifiedUnread || hasNewBookingUnread || isJustClaimedPin) ? 'has-modified-unread' : ''} ${dueAlertInfo ? 'has-due-alert' : ''}">
       <div class="order-header">
         <div class="order-header-top">
           <div class="order-header-left">
@@ -7508,7 +7576,12 @@ function renderOrders() {
     };
 
     const dueAlertBookings = normalActiveBookings.filter(bk => Boolean(getBookingDueAlertInfo(bk)));
-    const otherActiveBookings = normalActiveBookings.filter(bk => !getBookingDueAlertInfo(bk));
+    const nonDueActiveBookings = normalActiveBookings.filter(bk => !getBookingDueAlertInfo(bk));
+
+    const justClaimedPinnedBookings = nonDueActiveBookings
+      .filter(bk => getBookingJustClaimedPinMs(bk) > 0)
+      .sort((a, b) => getBookingJustClaimedPinMs(b) - getBookingJustClaimedPinMs(a));
+    const otherActiveBookings = nonDueActiveBookings.filter(bk => getBookingJustClaimedPinMs(bk) === 0);
 
     const normalEntries = [
       ...normalActiveInstants.map(item => ({ kind: 'instant', item })),
@@ -7525,9 +7598,10 @@ function renderOrders() {
 
     const dueAlertBookingsHtml = dueAlertBookings.map(bk => buildBookingCardHtml(bk)).join('');
     const unreadModifiedHtml = unreadModifiedItems.map(renderClaimedEntry).join('');
+    const justClaimedPinnedHtml = justClaimedPinnedBookings.map(bk => buildBookingCardHtml(bk)).join('');
     const unshippedCardsHtml = unshippedEntries.map(renderClaimedEntry).join('');
     const shippedCardsHtml = shippedEntries.map(renderClaimedEntry).join('');
-    container.innerHTML = dueAlertBookingsHtml + unreadModifiedHtml + unshippedCardsHtml + shippedCardsHtml;
+    container.innerHTML = dueAlertBookingsHtml + unreadModifiedHtml + justClaimedPinnedHtml + unshippedCardsHtml + shippedCardsHtml;
     return;
   }
 
@@ -7970,6 +8044,7 @@ async function claimBookingOrder(bookingId, eventId) {
     updateLocalBookingMeta(eventId, patch);
     updateLocalBookingMeta(bookingId, patch);
     acknowledgeNewBooking(eventId || bookingId, true);
+    markBookingJustClaimedPin(bookingId, eventId);
     if (isCurrentUserAdmin()) {
       switchTab('claimed');
     }
@@ -8062,6 +8137,7 @@ async function adminUpdateBooking(bookingId, eventId, subAction, targetDriverLog
       clearAdminUnshippedReminderLocal(eventId, bookingId);
     } else if (subAction === 'release' || subAction === 'cancel') {
       removeLocalBookingMeta(eventId, bookingId);
+      acknowledgeJustClaimedBooking(eventId, bookingId, true);
       if (subAction === 'release') {
         clearSeenBadgeKeyForBucket('bookings', eventId);
         clearSeenBadgeKeyForBucket('bookings', bookingId);
@@ -8078,6 +8154,7 @@ async function adminUpdateBooking(bookingId, eventId, subAction, targetDriverLog
       updateLocalBookingMeta(eventId, patch);
       updateLocalBookingMeta(bookingId, patch);
       clearDriverBookingContactReminderLocal(eventId, bookingId);
+      acknowledgeJustClaimedBooking(eventId, bookingId, true);
       if (!isCurrentUserAdmin()) {
         switchTab('claimed');
       }
@@ -8091,7 +8168,10 @@ async function adminUpdateBooking(bookingId, eventId, subAction, targetDriverLog
       updateLocalBookingMeta(eventId, patch);
       updateLocalBookingMeta(bookingId, patch);
       clearAdminUnshippedReminderLocal(eventId, bookingId);
+      acknowledgeJustClaimedBooking(eventId, bookingId, true);
       dismissPendingVoiceAlertBanner();
+    } else if (subAction === 'complete') {
+      acknowledgeJustClaimedBooking(eventId, bookingId, true);
     }
 
     await refreshOrders();
