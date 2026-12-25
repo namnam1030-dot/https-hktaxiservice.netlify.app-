@@ -5317,7 +5317,12 @@ function handleNewOrderAlerts(allOrders) {
   return newlyArrived.length;
 }
 
+const BOOKING_REMINDER30_FIRST_REPEAT_MS = 10 * 60 * 1000;
 const BOOKING_REMINDER30_REPEAT_MS = 5 * 60 * 1000;
+
+function getBookingReminderRepeatIntervalMs(prevCount) {
+  return Number(prevCount || 0) <= 1 ? BOOKING_REMINDER30_FIRST_REPEAT_MS : BOOKING_REMINDER30_REPEAT_MS;
+}
 
 function clearAdminUnshippedReminderLocal(...keys) {
   const remMap = readUserScopedStorageJsonMap(BOOKING_REMINDER30_STORAGE_KEY);
@@ -5378,8 +5383,9 @@ function checkUpcomingBookingReminders30(allBookings) {
       : Number(prevEntry?.seenAtMs || 0);
 
     const bkBucket = isBookingInProgress(bk) ? 'claimed' : 'bookings';
-    const isDueForBadge = !alertAtMs || (nowMs - alertAtMs >= BOOKING_REMINDER30_REPEAT_MS);
-    const isDueForSound = isPageVisible && (!lastMs || (nowMs - lastMs >= BOOKING_REMINDER30_REPEAT_MS));
+    const repeatIntervalMs = getBookingReminderRepeatIntervalMs(prevCount);
+    const isDueForBadge = !alertAtMs || (nowMs - alertAtMs >= repeatIntervalMs);
+    const isDueForSound = isPageVisible && (!lastMs || (nowMs - lastMs >= repeatIntervalMs));
 
     if (isDueForBadge) {
       alertAtMs = nowMs;
@@ -5472,8 +5478,9 @@ function checkDriverBookingContactReminders(allBookings) {
       ? 0
       : Number(prevEntry?.seenAtMs || 0);
 
-    const isDueForBadge = !alertAtMs || (nowMs - alertAtMs >= BOOKING_REMINDER30_REPEAT_MS);
-    const isDueForSound = isPageVisible && (!lastMs || (nowMs - lastMs >= BOOKING_REMINDER30_REPEAT_MS));
+    const repeatIntervalMs = getBookingReminderRepeatIntervalMs(prevCount);
+    const isDueForBadge = !alertAtMs || (nowMs - alertAtMs >= repeatIntervalMs);
+    const isDueForSound = isPageVisible && (!lastMs || (nowMs - lastMs >= repeatIntervalMs));
 
     if (isDueForBadge) {
       alertAtMs = nowMs;
