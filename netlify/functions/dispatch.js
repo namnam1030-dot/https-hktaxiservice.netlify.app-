@@ -27,6 +27,14 @@ const driverContactRemLockMap = new Map();
 const hkiaLiveCache = new Map();
 const hkiaBaggagePatchedSet = new Set();
 const HKIA_LIVE_CACHE_TTL_MS = 60 * 1000;
+const DRIVERS_CACHE_TTL_MS = 5 * 60 * 1000;
+const PROFILE_CACHE_TTL_MS = 60 * 1000;
+const PRUNE_OLD_ORDERS_INTERVAL_MS = 30 * 60 * 1000;
+const SYNC_DELETED_CAL_INTERVAL_MS = 60 * 1000;
+let driversListCache = { list: null, fetchedAtMs: 0 };
+const userProfileCache = new Map();
+let lastPruneOldOrdersMs = 0;
+let lastSyncDeletedCalMs = 0;
 
 function normalizeFlightNoForHkia(raw) {
   return String(raw || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
@@ -3689,9 +3697,36 @@ exports.handler = async function (event) {
     };
   }
 
-  async function fetchDriversList() {
+  async function fetchDriversList(forceRefresh = false) {
+    const nowMs = Date.now();
+    if (!forceRefresh && Array.isArray(driversListCache.list) && (nowMs - driversListCache.fetchedAtMs) < DRIVERS_CACHE_TTL_MS) {
+      return driversListCache.list;
+    }
     const rows = await sbRequest('profiles?order=display_name.asc&limit=200');
-    return (Array.isArray(rows) ? rows : []).map(mapProfileToDriver).filter(Boolean);
+    const mapped = (Array.isArray(rows) ? rows : []).map(mapProfileToDriver).filter(Boolean);
+    driversListCache = { list: mapped, fetchedAtMs: nowMs };
+    return mapped;
+  }
+
+  function invalidateProfilesCaches() {
+    driversListCache = { list: null, fetchedAtMs: 0 };
+    userProfileCache.clear();
+  }
+
+  async function getUserProfileCached(userId) {
+    const key = String(userId || '').trim();
+    if (!key) return null;
+    const nowMs = Date.now();
+    const cached = userProfileCache.get(key);
+    if (cached && (nowMs - cached.fetchedAtMs) < PROFILE_CACHE_TTL_MS) {
+      return cached.profile;
+    }
+    const rows = await sbRequest(`profiles?id=eq.${encodeURIComponent(key)}&limit=1`);
+    const prof = Array.isArray(rows) ? rows[0] : null;
+    if (prof) {
+      userProfileCache.set(key, { profile: prof, fetchedAtMs: nowMs });
+    }
+    return prof;
   }
 
   function resolveFareModeFromRow(row) {
@@ -4241,8 +4276,7 @@ exports.handler = async function (event) {
         };
       }
 
-      const profiles = await sbRequest(`profiles?id=eq.${encodeURIComponent(userId)}&limit=1`);
-      const profile = Array.isArray(profiles) ? profiles[0] : null;
+      const profile = await getUserProfileCached(userId);
       if (!profile || !profile.is_active) {
         return {
           statusCode: 401,
@@ -4251,9 +4285,39 @@ exports.handler = async function (event) {
         };
       }
 
-      const sevenDaysAgoIso = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+      const nowMs = Date.now();
+      const sevenDaysAgoIso = new Date(nowMs - 7 * 24 * 60 * 60 * 1000).toISOString();
+      const scopeParam = String(params.scope || '').trim().toLowerCase();
+      const includeDrivers = String(params.includeDrivers || '1').trim() !== '0';
+      const recentOrFilter = `or=(created_at.gte.${sevenDaysAgoIso},cancelled_at.gte.${sevenDaysAgoIso},completed_at.gte.${sevenDaysAgoIso})`;
+      const recentInstantQuery = `instant_orders?${encodeURIComponent(recentOrFilter).replace(/%3D/g, '=').replace(/%28/g, '(').replace(/%29/g, ')').replace(/%2C/g, ',')}&order=created_at.desc&limit=300`;
 
-      if (!IS_TEST_SITE) {
+      if (scopeParam === 'instant') {
+        const rows = await sbRequest(recentInstantQuery).catch(() => sbRequest('instant_orders?order=created_at.desc&limit=250'));
+        const rawList = Array.isArray(rows) ? [...rows] : [];
+        const list = await autoEnforceInstantOrderTimeouts(rawList);
+        const scopedList = list.filter((r) => canAccountAccessOrder(profile, isTestOrderEntity(r), ALLOW_TEST_TO_PROD));
+        const isAdmin = String(profile.role || '').toLowerCase() === 'admin';
+        const filteredRows = isAdmin
+          ? scopedList
+          : scopedList.filter((r) => r.status === 'open' || r.claimed_by_profile_id === profile.id);
+        const formattedInstantOrders = filteredRows.map((r) => formatOrderForRole(r, profile.role));
+
+        return {
+          statusCode: 200,
+          headers,
+          body: JSON.stringify({
+            success: true,
+            scope: 'instant',
+            allowTestToProd: ALLOW_TEST_TO_PROD,
+            ...(realtimeConfig ? { realtimeConfig } : {}),
+            orders: formattedInstantOrders
+          })
+        };
+      }
+
+      if (!IS_TEST_SITE && (nowMs - lastPruneOldOrdersMs) >= PRUNE_OLD_ORDERS_INTERVAL_MS) {
+        lastPruneOldOrdersMs = nowMs;
         const pruneFilter = `and=(created_at.lt.${sevenDaysAgoIso},or(cancelled_at.is.null,cancelled_at.lt.${sevenDaysAgoIso}),or(completed_at.is.null,completed_at.lt.${sevenDaysAgoIso}))`;
         sbRequest(`instant_orders?${encodeURIComponent(pruneFilter).replace(/%3D/g, '=').replace(/%28/g, '(').replace(/%29/g, ')').replace(/%2C/g, ',')}`, {
           method: 'DELETE'
@@ -4261,12 +4325,9 @@ exports.handler = async function (event) {
       }
 
       let calendarFetchOk = false;
-      const recentOrFilter = `or=(created_at.gte.${sevenDaysAgoIso},cancelled_at.gte.${sevenDaysAgoIso},completed_at.gte.${sevenDaysAgoIso})`;
       const [rows, drivers, allCalendarBookings] = await Promise.all([
-        sbRequest(
-          `instant_orders?${encodeURIComponent(recentOrFilter).replace(/%3D/g, '=').replace(/%28/g, '(').replace(/%29/g, ')').replace(/%2C/g, ',')}&order=created_at.desc&limit=300`
-        ).catch(() => sbRequest('instant_orders?order=created_at.desc&limit=250')),
-        fetchDriversList().catch(() => []),
+        sbRequest(recentInstantQuery).catch(() => sbRequest('instant_orders?order=created_at.desc&limit=250')),
+        includeDrivers ? fetchDriversList().catch(() => []) : Promise.resolve(null),
         listCalendarBookings({ daysAhead: Number(params.daysAhead) || 4, isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD })
           .then((listRes) => {
             calendarFetchOk = true;
@@ -4277,7 +4338,8 @@ exports.handler = async function (event) {
 
       const rawList = Array.isArray(rows) ? [...rows] : [];
       const profileIsTest = isTestAccountProfile(profile);
-      if (calendarFetchOk) {
+      if (calendarFetchOk && (nowMs - lastSyncDeletedCalMs) >= SYNC_DELETED_CAL_INTERVAL_MS) {
+        lastSyncDeletedCalMs = nowMs;
         const syncedDeletedRows = await syncManuallyDeletedCalendarBookings(
           allCalendarBookings,
           Number(params.daysAhead) || 4,
@@ -4298,9 +4360,11 @@ exports.handler = async function (event) {
       const scopedList = list.filter((r) => canAccountAccessOrder(profile, isTestOrderEntity(r), ALLOW_TEST_TO_PROD));
       const openRowsAll = scopedList.filter((r) => normalizeOrderStatusBucket(r.status) === 'open');
       const isAdmin = String(profile.role || '').toLowerCase() === 'admin';
-      const scopedDrivers = ALLOW_TEST_TO_PROD
-        ? drivers
-        : (profileIsTest ? drivers.filter((drv) => isTestAccountProfile(drv)) : drivers.filter((drv) => !isTestAccountProfile(drv)));
+      const scopedDrivers = Array.isArray(drivers)
+        ? (ALLOW_TEST_TO_PROD
+            ? drivers
+            : (profileIsTest ? drivers.filter((drv) => isTestAccountProfile(drv)) : drivers.filter((drv) => !isTestAccountProfile(drv))))
+        : null;
 
       let filteredRows = scopedList;
       if (!isAdmin) {
@@ -4347,7 +4411,7 @@ exports.handler = async function (event) {
           success: true,
           allowTestToProd: ALLOW_TEST_TO_PROD,
           ...(realtimeConfig ? { realtimeConfig } : {}),
-          drivers: scopedDrivers,
+          ...(Array.isArray(scopedDrivers) ? { drivers: scopedDrivers } : {}),
           badges: orderBadges,
           ...(isAdmin ? { adminBadges: orderBadges } : {}),
           bookings: activeBookings,
@@ -4980,7 +5044,8 @@ exports.handler = async function (event) {
           };
         }
 
-        const drivers = await fetchDriversList().catch(() => []);
+        invalidateProfilesCaches();
+        const drivers = await fetchDriversList(true).catch(() => []);
         return {
           statusCode: 200,
           headers,
@@ -5041,7 +5106,8 @@ exports.handler = async function (event) {
           };
         }
 
-        const drivers = await fetchDriversList().catch(() => []);
+        invalidateProfilesCaches();
+        const drivers = await fetchDriversList(true).catch(() => []);
         return {
           statusCode: 200,
           headers,
@@ -5092,7 +5158,8 @@ exports.handler = async function (event) {
           }
 
           await sbRequest(`profiles?${filterQuery}`, { method: 'DELETE' });
-          const drivers = await fetchDriversList().catch(() => []);
+          invalidateProfilesCaches();
+        const drivers = await fetchDriversList(true).catch(() => []);
           return {
             statusCode: 200,
             headers,
@@ -5151,7 +5218,8 @@ exports.handler = async function (event) {
               method: 'POST',
               body: JSON.stringify(insertPayload)
             });
-            const drivers = await fetchDriversList().catch(() => []);
+            invalidateProfilesCaches();
+        const drivers = await fetchDriversList(true).catch(() => []);
             return {
               statusCode: 200,
               headers,
@@ -5216,7 +5284,8 @@ exports.handler = async function (event) {
             method: 'PATCH',
             body: JSON.stringify(updatePayload)
           });
-          const drivers = await fetchDriversList().catch(() => []);
+          invalidateProfilesCaches();
+        const drivers = await fetchDriversList(true).catch(() => []);
           return {
             statusCode: 200,
             headers,
