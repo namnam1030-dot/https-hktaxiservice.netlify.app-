@@ -1043,14 +1043,14 @@ function processInstantOrdersModifications(rawOrders) {
     const isArchivedBooking = Boolean(ord?.isBookingOrder || ord?.orderType === 'booking');
     const st = String(ord?.status || '').trim().toLowerCase();
     const isTrackableOrder = Boolean(
+      isAdmin &&
       key &&
       !isArchivedBooking &&
       !isOrderCancelled(ord) &&
       st !== 'completed' &&
       st !== 'done' &&
       st !== 'finished' &&
-      (st === 'open' || isInstantOrderActiveInProgress(ord)) &&
-      (isAdmin || st === 'open' || isOrderAssignedToCurrentUser(ord))
+      (st === 'open' || isInstantOrderActiveInProgress(ord))
     );
 
     if (!isTrackableOrder) {
@@ -8078,7 +8078,7 @@ function buildOrderCardHtml(order, isAdmin) {
   const manualDescText = (!isAdmin && visualStatus === 'completed') ? stripContactForDriverDone(rawManualDesc) : rawManualDesc;
 
   const orderKey = getOrderUniqueKey(order);
-  const hasOrderModifiedUnread = Boolean(order.modifiedUnread && !isCancelled && order.status !== 'completed');
+  const hasOrderModifiedUnread = Boolean(isAdmin && order.modifiedUnread && !isCancelled && order.status !== 'completed');
   const orderModSummaryList = Array.isArray(order.modifiedSummary) ? order.modifiedSummary : [];
   const orderModByName = String(order.modifiedBy || '').trim();
   const isOrderStaffMod = Boolean(orderModByName && orderModByName !== '自助修改');
