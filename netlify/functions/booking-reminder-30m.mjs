@@ -1221,10 +1221,14 @@ export default async function handler() {
     // 1. 檢查並同步日曆手動刪除嘅預約單（歸檔至已取消 + 刪除 TG / Discord 訊息）
     const manualDeletedSynced = await syncManuallyDeletedCalendarBookings(calendar, items, nowMs, IS_TEST_SITE, ALLOW_TEST_TO_PROD).catch(() => 0);
 
-    // 2. 檢查「的士預約」日曆內 30 分鐘內出發嘅預約單：
-    //    (a) 未指派司機且尚未「已出貨」→ 每 5 分鐘提醒管理員直至已出貨（已指派司機則唔再響管理員）
-    //    (b) 已指派司機但司機尚未按「已成功聯絡」→ 每 5 分鐘提醒該司機直至按下已成功聯絡
+    // 2. 檢查「的士預約」日曆內 30 分鐘內出發嘅預約單（及機場抵港單）：
+    //    (a) 未指派司機且尚未「已出貨」→ 首次提醒後隔 10 分鐘再提一次，之後每 5 分鐘提醒管理員直至已出貨
+    //    (b) 已指派司機但司機尚未按「已成功聯絡」→ 首次提醒後隔 10 分鐘再提一次，之後每 5 分鐘提醒該司機直至按下已成功聯絡
+    const REMINDER30_FIRST_REPEAT_COOLDOWN_MS = 9.5 * 60 * 1000;
     const REMINDER30_COOLDOWN_MS = 4.5 * 60 * 1000;
+    function getReminderCooldownMs(prevCount) {
+      return Number(prevCount || 0) <= 1 ? REMINDER30_FIRST_REPEAT_COOLDOWN_MS : REMINDER30_COOLDOWN_MS;
+    }
 
     function isPrivAssignedToDriver(priv, allAdminIdSet) {
       const st = String(priv.dispatchStatus || '').trim().toLowerCase();
@@ -1729,8 +1733,9 @@ export default async function handler() {
         if (!(diffMs > 0 && diffMs <= 30 * 60 * 1000)) return false;
       }
 
+      const prevAdminCount = Number(priv.reminder30Count || 0) || (priv.reminder30Sent === 'true' ? 1 : 0);
       const lastSentMs = priv.reminder30LastSentAt ? Date.parse(priv.reminder30LastSentAt) : NaN;
-      if (Number.isFinite(lastSentMs) && nowMs - lastSentMs < REMINDER30_COOLDOWN_MS) {
+      if (Number.isFinite(lastSentMs) && nowMs - lastSentMs < getReminderCooldownMs(prevAdminCount)) {
         return false;
       }
       return true;
@@ -1765,8 +1770,9 @@ export default async function handler() {
         if (!(diffMs > 0 && diffMs <= 30 * 60 * 1000)) return false;
       }
 
+      const prevDriverCount = Number(priv.driverContactRemCount || 0) || (priv.driverContactRemSent === 'true' ? 1 : 0);
       const lastSentMs = priv.driverContactRemLastSentAt ? Date.parse(priv.driverContactRemLastSentAt) : NaN;
-      if (Number.isFinite(lastSentMs) && nowMs - lastSentMs < REMINDER30_COOLDOWN_MS) {
+      if (Number.isFinite(lastSentMs) && nowMs - lastSentMs < getReminderCooldownMs(prevDriverCount)) {
         return false;
       }
       return true;
