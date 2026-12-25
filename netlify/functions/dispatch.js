@@ -3546,10 +3546,12 @@ exports.handler = async function (event) {
           ? `⏰ 未出貨催促${reminderMinutesLeft > 0 ? `（剩餘 ${reminderMinutesLeft} 分鐘）` : ''} #${bookingId}`
           : `⏰ 預約單30分鐘內出發 #${bookingId}`;
       }
-      else if (isDriverAssigned) titleText = `📅 新指派預約單 #${bookingId}`;
+      else if (isDriverAssigned) titleText = `📅 收到專屬預約單，請及時聯絡 #${bookingId}`;
       else if (isReleased) titleText = `🔄 放出預約單 #${bookingId}`;
       else if (isConvertedFromInstant) titleText = `🔄 即時轉預約 #${bookingId}`;
       else titleText = `📅 新預約單 #${bookingId}`;
+    } else if (isDriverAssigned) {
+      titleText = `🚨 收到專屬即時單，請及時聯絡 #${bookingId}`;
     } else if (isReleased) {
       titleText = `🔄 放出即時單 #${bookingId}`;
     }
@@ -3565,9 +3567,11 @@ exports.handler = async function (event) {
       bkStatusLower === 'contacted' ||
       Boolean(order.assignedDriverName || order.followedByName || order.shipped || order.contacted)
     );
-    const targetTab = (isDriverContactReminder || isDriverAssigned)
-      ? 'bookings'
-      : (isBooking ? (isBookingInProg ? 'claimed' : 'bookings') : (isInstantClaimed ? 'claimed' : 'open'));
+    const targetTab = isDriverAssigned
+      ? 'claimed'
+      : (isDriverContactReminder
+          ? 'claimed'
+          : (isBooking ? (isBookingInProg ? 'claimed' : 'bookings') : (isInstantClaimed ? 'claimed' : 'open')));
     const pushTagPrefix = isDriverContactReminder
       ? 'driver-contact-rem'
       : (isDriverAssigned ? 'booking-assigned' : (isReminder30 ? 'reminder30' : (isModified ? 'modified' : (isBooking ? 'booking' : 'instant'))));
@@ -3591,7 +3595,9 @@ exports.handler = async function (event) {
       ? 'driver_contact'
       : (isReminder30 ? 'unshipped' : (isModified ? 'modified' : (isBooking ? 'booking' : 'instant')));
     let ttsText = '有新即時訂單，請盡快接單';
-    if (fcmCategory === 'driver_contact') {
+    if (isDriverAssigned) {
+      ttsText = isBooking ? '收到專屬預約單，請及時聯絡' : '收到專屬即時單，請及時聯絡';
+    } else if (fcmCategory === 'driver_contact') {
       ttsText = '有預約訂單將於三十分鐘內出發，尚未聯絡客人，請盡快聯絡';
     } else if (fcmCategory === 'unshipped') {
       ttsText = isReminder30Repeat
@@ -6383,6 +6389,13 @@ exports.handler = async function (event) {
             : nextLogs,
           remarks: stripReassignmentTag(updated[0].remarks ?? cleanedRemarks)
         };
+
+        await broadcastNewOrderPush(mergedUpdatedRow, {
+          orderType: 'instant',
+          isTest: isTestOrderEntity(mergedUpdatedRow),
+          isDriverAssigned: true,
+          targetUserIds: [String(dUser.id)]
+        }).catch(() => {});
 
         return {
           statusCode: 200,
