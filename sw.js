@@ -1,10 +1,14 @@
-// ✅ HTML：網絡優先（確保反閃黑及最新頁面邏輯）
-// ✅ CSS / JS：網絡優先（確保主畫面 App 即時同步最新代碼，離線時 fallback cache）
+// ✅ 客戶端頁面 (index / fleet / booking) 及 CSS / JS：Stale-While-Revalidate（秒開快取，背景自動更新）
+// ✅ 司機／後台頁面 (driver / database)：網絡優先
 // ✅ 圖片 / 字體 / 鈴聲：緩存優先
-const CACHE_NAME = 'taxi-service-20261221-v1';
+const CACHE_NAME = 'taxi-service-20261225-v2';
 const urlsToCache = [
   '/',
   '/index.html',
+  '/fleet.html',
+  '/tailwind-compiled.css',
+  '/theme.css',
+  '/theme.js',
   '/logo.jpeg',
   '/icon.jpeg',
   '/icon192.jpeg',
@@ -70,6 +74,10 @@ function isStaticAsset(url) {
   return /\.(jpe?g|png|gif|webp|svg|ico|woff2?|ttf|otf|mp3)(\?.*)?$/i.test(url.pathname);
 }
 
+function isPortalPage(url) {
+  return url.pathname === '/driver.html' || url.pathname === '/database.html';
+}
+
 // ⭐ 用 reload 模式繞過瀏覽器 HTTP 緩存
 function fetchFresh(request) {
   try {
@@ -77,6 +85,34 @@ function fetchFresh(request) {
   } catch (e) {
     return fetch(request);
   }
+}
+
+// ⭐ Stale-While-Revalidate：即時回傳快取秒開畫面，同時背景更新快取
+function staleWhileRevalidate(event, fallbackUrl) {
+  const req = event.request;
+  const networkUpdate = fetchFresh(req)
+    .then(response => {
+      if (response && response.ok) {
+        const copy = response.clone();
+        caches.open(CACHE_NAME).then(cache => cache.put(req, copy));
+      }
+      return response;
+    })
+    .catch(() => null);
+
+  event.waitUntil(networkUpdate);
+
+  return caches.match(req, { ignoreSearch: false }).then(cached => {
+    if (cached) return cached;
+    if (fallbackUrl) {
+      return caches.match(fallbackUrl).then(fb => fb || networkUpdate);
+    }
+    return networkUpdate;
+  }).then(res => {
+    if (res) return res;
+    if (fallbackUrl) return caches.match(fallbackUrl);
+    return new Response('Offline', { status: 503, statusText: 'Service Unavailable' });
+  });
 }
 
 // =========================================================
@@ -94,37 +130,33 @@ self.addEventListener('fetch', event => {
   // 只處理 GET
   if (event.request.method !== 'GET') return;
 
-  // ── 1) HTML：網絡優先（確保反閃黑及最新介面）──
+  // ── 1) HTML ──
   if (isHTML(event.request)) {
-    event.respondWith(
-      fetchFresh(event.request)
-        .then(response => {
-          if (response && response.ok) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then(cache => cache.put(event.request, copy));
-          }
-          return response;
-        })
-        .catch(() =>
-          caches.match(event.request).then(r => r || caches.match('/index.html'))
-        )
-    );
+    // 司機／後台頁面維持網絡優先
+    if (isPortalPage(url)) {
+      event.respondWith(
+        fetchFresh(event.request)
+          .then(response => {
+            if (response && response.ok) {
+              const copy = response.clone();
+              caches.open(CACHE_NAME).then(cache => cache.put(event.request, copy));
+            }
+            return response;
+          })
+          .catch(() => caches.match(event.request))
+      );
+      return;
+    }
+
+    // 客戶頁面（index / fleet / booking 等）：秒開快取＋背景自動更新
+    const fallback = (url.pathname === '/' || url.pathname === '/index.html') ? '/index.html' : null;
+    event.respondWith(staleWhileRevalidate(event, fallback));
     return;
   }
 
-  // ── 2) CSS / JS：網絡優先（確保主畫面 App 同步最新腳本與樣式）──
+  // ── 2) CSS / JS：秒開快取＋背景自動更新 ──
   if (isCSSorJS(url)) {
-    event.respondWith(
-      fetchFresh(event.request)
-        .then(response => {
-          if (response && response.ok) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then(cache => cache.put(event.request, copy));
-          }
-          return response;
-        })
-        .catch(() => caches.match(event.request))
-    );
+    event.respondWith(staleWhileRevalidate(event, null));
     return;
   }
 
