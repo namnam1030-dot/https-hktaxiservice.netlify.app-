@@ -4493,6 +4493,37 @@ exports.handler = async function (event) {
         }
         const nowIso = new Date().toISOString();
         const formattedBk = formatCalendarBookingEvent(targetEv);
+        const bkStatusLower = String(formattedBk.dispatchStatus || formattedBk.status || '').trim().toLowerCase();
+        const bkHasAssignedDriver = Boolean(
+          String(formattedBk.assignedDriverName || formattedBk.assignedDriverId || formattedBk.assignedDriverLoginCode || formattedBk.claimedBy?.name || '').trim()
+        );
+        const bkIsLockedByDispatch = Boolean(
+          bkHasAssignedDriver ||
+          formattedBk.shipped ||
+          formattedBk.contacted ||
+          ['assigned', 'claimed', 'matched', 'matching', 'shipped', 'contacted', 'completed', 'cancelled', 'canceled'].includes(bkStatusLower)
+        );
+        if (bkIsLockedByDispatch) {
+          return {
+            statusCode: 409,
+            headers,
+            body: JSON.stringify({
+              success: false,
+              error: '此預約單已指派司機或進入跟進／出貨程序，未能自助取消，請直接聯絡客服或跟進同事'
+            })
+          };
+        }
+        const bkStartMs = parseBookingStartMs(targetEv, priv);
+        if (bkStartMs !== null && (bkStartMs - Date.now()) <= 60 * 60 * 1000) {
+          return {
+            statusCode: 409,
+            headers,
+            body: JSON.stringify({
+              success: false,
+              error: '預約單出發前 1 小時內禁止自助取消，請直接聯絡客服或跟進同事'
+            })
+          };
+        }
         try {
           const syncRec = await sbRequest(`booking_calendar_sync?calendar_event_id=eq.${encodeURIComponent(targetEv.id)}&select=dispatch_logs&limit=1`);
           if (Array.isArray(syncRec) && syncRec[0] && Array.isArray(syncRec[0].dispatch_logs)) {
@@ -5606,6 +5637,25 @@ exports.handler = async function (event) {
           `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&limit=1`
         ).catch(() => []);
         const existingRow = Array.isArray(existingRows) ? existingRows[0] : null;
+        if (existingRow) {
+          const instStatusLower = String(existingRow.status || '').trim().toLowerCase();
+          const instHasDriver = Boolean(
+            String(existingRow.claimed_by_profile_id || existingRow.claimed_by_name || '').trim() ||
+            existingRow.assigned_by_admin ||
+            existingRow.matched_at ||
+            existingRow.shipped_at
+          );
+          if (instHasDriver || !['open', 'pending'].includes(instStatusLower)) {
+            return {
+              statusCode: 409,
+              headers,
+              body: JSON.stringify({
+                success: false,
+                error: '此訂單已指派司機或進入跟進／出貨程序，未能自助取消，請直接聯絡客服或跟進同事'
+              })
+            };
+          }
+        }
 
         const nowIso = new Date().toISOString();
         const prevInstLogs = existingRow
