@@ -119,70 +119,6 @@ let pendingBlockedVoiceAlert = null;
 let isSyncingPush = false;
 let initialTabApplied = false;
 let serverAllowTestToProd = false;
-const DASHBOARD_CACHE_PREFIX = 'taxi_dispatch_dashboard_cache_v1_';
-const DASHBOARD_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
-let _lastRenderedOrdersHtml = '';
-
-function getDashboardCacheKey() {
-  if (!currentUser || !currentUser.id) return '';
-  const mode = isTestAccountClient(currentUser) ? 'test' : 'prod';
-  return `${DASHBOARD_CACHE_PREFIX}${mode}_${String(currentUser.id).trim()}`;
-}
-
-function saveDashboardCache() {
-  const key = getDashboardCacheKey();
-  if (!key) return;
-  try {
-    const payload = {
-      savedAt: Date.now(),
-      orders: Array.isArray(orders) ? orders : [],
-      bookings: Array.isArray(bookings) ? bookings : [],
-      bookingsError: String(bookingsError || '')
-    };
-    localStorage.setItem(key, JSON.stringify(payload));
-  } catch (e) {}
-}
-
-function restoreDashboardCache() {
-  const key = getDashboardCacheKey();
-  if (!key) return false;
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return false;
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return false;
-    const age = Date.now() - Number(parsed.savedAt || 0);
-    if (age < 0 || age > DASHBOARD_CACHE_MAX_AGE_MS) return false;
-    if (Array.isArray(parsed.orders)) {
-      orders = parsed.orders;
-    }
-    if (Array.isArray(parsed.bookings)) {
-      bookings = parsed.bookings.map(mergeBookingWithLocalMeta);
-    }
-    bookingsError = String(parsed.bookingsError || '');
-    return true;
-  } catch (e) {
-    return false;
-  }
-}
-
-function setOrdersListHtml(container, nextHtml) {
-  if (!container) return;
-  const htmlStr = String(nextHtml || '');
-  if (_lastRenderedOrdersHtml === htmlStr && container.childNodes.length > 0) {
-    return;
-  }
-  _lastRenderedOrdersHtml = htmlStr;
-  container.innerHTML = htmlStr;
-}
-
-function setTextIfChanged(el, val) {
-  if (!el) return;
-  const next = String(val ?? '');
-  if (el.innerText !== next) {
-    el.innerText = next;
-  }
-}
 
 function isCurrentUserAdmin() {
   return Boolean(currentUser && String(currentUser.role || '').toLowerCase() === 'admin');
@@ -5789,10 +5725,8 @@ function handleManualLogin() {
 
 function logout() {
   currentUser = null;
-  orders = [];
   bookings = [];
   bookingsError = '';
-  _lastRenderedOrdersHtml = '';
   activeDispatchBookingId = '';
   activeDispatchEventId = '';
   activeDispatchTargetKind = 'instant';
@@ -5882,8 +5816,6 @@ function enterDashboard() {
       currentTab = urlTab;
     }
   }
-  _lastRenderedOrdersHtml = '';
-  restoreDashboardCache();
   switchTab(currentTab);
   updateAdminStatusBadges();
   syncPushSubscriptionForCurrentUser(false);
@@ -6014,7 +5946,6 @@ async function refreshOrders() {
         playAlertEventsQueue(alertEvents, false);
         triggerNewOrderAlert();
       }
-      saveDashboardCache();
       renderOrders();
     }
   } catch (e) {
@@ -6118,7 +6049,8 @@ function buildOrderHeaderMetaHtml(record, fallbackCode = '') {
   let subParts = [];
   if (isAdmin) {
     if (record?.isManualCalendarBooking) {
-      subParts.push('📅 日曆手動單');
+      const calCreator = String(record.calendarCreatorName || staffName || '').trim();
+      subParts.push(calCreator ? `📅 日曆由 ${escapeDriverHtml(calCreator)} 新增` : '📅 日曆手動單');
     } else {
       subParts.push(staffName ? `由 ${escapeDriverHtml(staffName)} 落單` : '網站自助落單');
     }
@@ -7488,14 +7420,14 @@ function renderOrders() {
         .sort((a, b) => getOrderReferenceMs(b) - getOrderReferenceMs(a))
     : [];
 
-  setTextIfChanged(document.getElementById('count-open'), openOrders.length);
+  document.getElementById('count-open').innerText = openOrders.length;
   const countBookingsEl = document.getElementById('count-bookings');
   if (countBookingsEl) {
-    setTextIfChanged(countBookingsEl, bookingsTabList.length);
+    countBookingsEl.innerText = bookingsTabList.length;
   }
-  setTextIfChanged(document.getElementById('count-active'), activeInstantOrders.length + activeBookingOrders.length);
-  setTextIfChanged(document.getElementById('count-completed'), completedRecentOrders.length);
-  setTextIfChanged(document.getElementById('count-claimed'), completedRecentOrders.length);
+  document.getElementById('count-active').innerText = activeInstantOrders.length + activeBookingOrders.length;
+  document.getElementById('count-completed').innerText = completedRecentOrders.length;
+  document.getElementById('count-claimed').innerText = completedRecentOrders.length;
 
   const weeklySearchInput = document.getElementById('weekly-search-input');
   const weeklyQuery = currentTab === 'weekly' && weeklySearchInput ? weeklySearchInput.value : '';
@@ -7521,29 +7453,29 @@ function renderOrders() {
 
   if (currentTab === 'bookings') {
     if (bookingsError) {
-      setOrdersListHtml(container, `<div class="empty-state">
+      container.innerHTML = `<div class="empty-state">
         <i class="fa-solid fa-triangle-exclamation" style="margin-bottom:10px; display:block; color:var(--red);"></i>
         未能載入預約日曆：${escapeDriverHtml(bookingsError)}
-      </div>`);
+      </div>`;
       return;
     }
     if (!Array.isArray(bookingsTabList) || bookingsTabList.length === 0) {
-      setOrdersListHtml(container, `<div class="empty-state">
+      container.innerHTML = `<div class="empty-state">
         <i class="fa-solid fa-calendar-xmark" style="margin-bottom:10px; display:block;"></i>
         暫時未有預約單
-      </div>`);
+      </div>`;
       return;
     }
-    setOrdersListHtml(container, bookingsTabList.map(bk => buildBookingCardHtml(bk)).join(''));
+    container.innerHTML = bookingsTabList.map(bk => buildBookingCardHtml(bk)).join('');
     return;
   }
 
   if (currentTab === 'claimed') {
     if (activeInstantOrders.length === 0 && activeBookingOrders.length === 0) {
-      setOrdersListHtml(container, `<div class="empty-state">
+      container.innerHTML = `<div class="empty-state">
         <i class="fa-solid fa-inbox" style="margin-bottom:10px; display:block;"></i>
         暫時未有進行中訂單
-      </div>`);
+      </div>`;
       return;
     }
     const unreadModifiedItems = [
@@ -7595,7 +7527,7 @@ function renderOrders() {
     const unreadModifiedHtml = unreadModifiedItems.map(renderClaimedEntry).join('');
     const unshippedCardsHtml = unshippedEntries.map(renderClaimedEntry).join('');
     const shippedCardsHtml = shippedEntries.map(renderClaimedEntry).join('');
-    setOrdersListHtml(container, dueAlertBookingsHtml + unreadModifiedHtml + unshippedCardsHtml + shippedCardsHtml);
+    container.innerHTML = dueAlertBookingsHtml + unreadModifiedHtml + unshippedCardsHtml + shippedCardsHtml;
     return;
   }
 
@@ -7657,16 +7589,16 @@ function renderOrders() {
     const emptyMsg = currentTab === 'weekly' && String(weeklyQuery || '').trim()
       ? `找不到符合「${escapeDriverHtml(weeklyQuery.trim())}」嘅一週紀錄`
       : '暫時未有相關訂單';
-    setOrdersListHtml(container, `<div class="empty-state">
+    container.innerHTML = `<div class="empty-state">
       <i class="fa-solid fa-inbox" style="margin-bottom:10px; display:block;"></i>
       ${emptyMsg}
-    </div>`);
+    </div>`;
     return;
   }
 
-  setOrdersListHtml(container, listToRender.map(item =>
+  container.innerHTML = listToRender.map(item =>
     item && item._isLiveBooking ? buildBookingCardHtml(item) : buildOrderCardHtml(item, isAdmin)
-  ).join(''));
+  ).join('');
 }
 
 function buildOrderCardHtml(order, isAdmin) {
