@@ -2093,6 +2093,15 @@ exports.handler = async function (event) {
   const ALLOW_TEST_TO_PROD = isAllowTestToProdEnabled();
 
   const supabaseUrl = process.env.SUPABASE_URL;
+  const supabaseAnonKey = String(
+    process.env.SUPABASE_ANON_KEY ||
+    process.env.SUPABASE_PUBLISHABLE_KEY ||
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+    ''
+  ).trim();
+  const realtimeConfig = (supabaseUrl && supabaseAnonKey)
+    ? { url: supabaseUrl, anonKey: supabaseAnonKey }
+    : null;
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   const driverAdminPin = String(process.env.DRIVER_ADMIN_PIN || '852852').trim();
 
@@ -4337,6 +4346,7 @@ exports.handler = async function (event) {
         body: JSON.stringify({
           success: true,
           allowTestToProd: ALLOW_TEST_TO_PROD,
+          ...(realtimeConfig ? { realtimeConfig } : {}),
           drivers: scopedDrivers,
           badges: orderBadges,
           ...(isAdmin ? { adminBadges: orderBadges } : {}),
@@ -4761,6 +4771,7 @@ exports.handler = async function (event) {
             success: true,
             pinVerified: true,
             allowTestToProd: ALLOW_TEST_TO_PROD,
+            ...(realtimeConfig ? { realtimeConfig } : {}),
             drivers,
             user: {
               id: user.id,
