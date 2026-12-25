@@ -1,0 +1,12 @@
+{
+  "name": "hktaxiservice",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "build": "echo 'Build OK'"
+  },
+  "dependencies": {
+    "googleapis": "^144.0.0",
+    "web-push": "^3.6.7"
+  }
+}
