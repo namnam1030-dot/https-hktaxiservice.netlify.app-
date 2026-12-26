@@ -184,19 +184,17 @@ function buildHkiaLiveInfoFromMatch(matchedFlight, fetchedAtIso, matchedDateStr 
   if (/^At gate\b/i.test(rawStatus)) {
     state = 'at_gate';
     arrivedAtMs = statusTimeMs;
-    if (Number.isFinite(arrivedAtMs) && nowMs >= arrivedAtMs) {
-      label = `已抵港 ${formatFlightElapsedHk(nowMs - arrivedAtMs)}`;
-    } else {
-      label = statusTime ? `已抵港 ${statusTime}${dateSuffix}` : '已抵港';
-    }
+    const elapsed = Number.isFinite(arrivedAtMs) && nowMs >= arrivedAtMs ? formatFlightElapsedHk(nowMs - arrivedAtMs) : '';
+    const timePart = statusTime ? ` ${statusTime}${dateSuffix}` : '';
+    const elapsedPart = elapsed ? (elapsed === '剛剛' ? '（剛剛）' : `（已過 ${elapsed}）`) : '';
+    label = `已埋閘${timePart}${elapsedPart}`;
   } else if (/^Landed\b/i.test(rawStatus)) {
     state = 'landed';
     arrivedAtMs = statusTimeMs;
-    if (Number.isFinite(arrivedAtMs) && nowMs >= arrivedAtMs) {
-      label = `已抵港 ${formatFlightElapsedHk(nowMs - arrivedAtMs)}`;
-    } else {
-      label = statusTime ? `已抵港 ${statusTime}${dateSuffix}` : '已抵港';
-    }
+    const elapsed = Number.isFinite(arrivedAtMs) && nowMs >= arrivedAtMs ? formatFlightElapsedHk(nowMs - arrivedAtMs) : '';
+    const timePart = statusTime ? ` ${statusTime}${dateSuffix}` : '';
+    const elapsedPart = elapsed ? (elapsed === '剛剛' ? '（剛剛）' : `（已過 ${elapsed}）`) : '';
+    label = `已降落${timePart}${elapsedPart}`;
   } else if (/^Approaching\b/i.test(rawStatus)) {
     state = 'approaching';
     estAtMs = statusTimeMs;
@@ -389,7 +387,7 @@ async function enrichBookingsWithLiveHkia(bookings) {
     } else {
       const fallbackRaw = String(bk.flightLastStatus || '').trim();
       bk.flightLive = {
-        state: /^At gate\b/i.test(fallbackRaw) ? 'at_gate' : 'unavailable',
+        state: /^At gate\b/i.test(fallbackRaw) ? 'at_gate' : (/^Landed\b/i.test(fallbackRaw) ? 'landed' : 'unavailable'),
         label: fallbackRaw ? fallbackRaw : '暫未能連接機管局',
         rawStatus: fallbackRaw,
         scheduledTime: timeStr,
