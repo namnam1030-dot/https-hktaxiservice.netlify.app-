@@ -1283,36 +1283,42 @@ function getAirportFlightArrivedInfoClient(bk, nowMs = Date.now()) {
     } else if (live && live.estTime) {
       refMs = parseClientHkTimeNearStart(live.estTime, bk, startMs);
     }
-    if (!Number.isFinite(refMs) && gateTime) {
+    if (!Number.isFinite(refMs) && mode === 'at_gate' && gateTime) {
       refMs = parseClientHkTimeNearStart(gateTime, bk, startMs);
     }
-    if (!Number.isFinite(refMs) && gateAt) {
+    if (!Number.isFinite(refMs) && mode === 'at_gate' && gateAt) {
       const parsedGateAt = Date.parse(gateAt);
       if (Number.isFinite(parsedGateAt)) refMs = parsedGateAt;
     }
     if (!Number.isFinite(refMs) && Number.isFinite(startMs)) {
       refMs = startMs;
     }
-    const elapsedText = Number.isFinite(refMs) ? formatFlightElapsedTextClient(nowMs - refMs) : '';
-    const shortLabel = elapsedText ? `已抵港 ${elapsedText}` : '已抵港';
+    const rawTimeCandidate = String(
+      (live && live.estTime) ||
+      (mode === 'at_gate' ? gateTime : '') ||
+      (statusStr.match(/(\d{1,2}:\d{2})/) ? statusStr.match(/(\d{1,2}:\d{2})/)[1].padStart(5, '0') : '')
+    ).trim();
+    const displayTime = rawTimeCandidate ? normalize24HourTimeStr(rawTimeCandidate) : '';
+    const elapsedText = Number.isFinite(refMs) && nowMs >= refMs ? formatFlightElapsedTextClient(nowMs - refMs) : '';
+    const prefix = mode === 'at_gate' ? '已埋閘' : '已降落';
+    const timePart = displayTime ? ` ${displayTime}` : '';
+    const elapsedPart = elapsedText ? (elapsedText === '剛剛' ? '（剛剛）' : `（已過 ${elapsedText}）`) : '';
+    const shortLabel = `${prefix}${timePart}${elapsedPart}`;
     return { mode, refMs, elapsedText, shortLabel };
   }
 
-  if (startMs === null) return { mode: '', refMs: null, elapsedText: '', shortLabel: '' };
-  let refEtaMs = startMs;
-  if (live && Number.isFinite(Number(live.estAtMs)) && Number(live.estAtMs) > 0) {
-    refEtaMs = Math.max(startMs, Number(live.estAtMs));
-  } else if (live && live.estTime) {
-    const estMs = parseClientHkTimeNearStart(live.estTime, bk, startMs);
-    if (Number.isFinite(estMs)) refEtaMs = Math.max(startMs, estMs);
+  // 平時機管局實時資料正常連線時，停用 10 分鐘後備自動響；只喺 API 斷線／查無班次時先啟用後備提示
+  const isHkiaUnavailableOrNotFound = !live || !liveState || liveState === 'unavailable' || liveState === 'not_found';
+  if (!isHkiaUnavailableOrNotFound || startMs === null) {
+    return { mode: '', refMs: null, elapsedText: '', shortLabel: '' };
   }
-  if ((nowMs - refEtaMs) >= AIRPORT_FALLBACK_PAST_ETA_MS) {
-    const elapsedText = formatFlightElapsedTextClient(nowMs - refEtaMs);
+  if ((nowMs - startMs) >= AIRPORT_FALLBACK_PAST_ETA_MS) {
+    const elapsedText = formatFlightElapsedTextClient(nowMs - startMs);
     return {
       mode: 'eta_fallback',
-      refMs: refEtaMs,
+      refMs: startMs,
       elapsedText,
-      shortLabel: `預計已抵港 ${elapsedText}`
+      shortLabel: `預計已抵港（已過 ${elapsedText}）`
     };
   }
   return { mode: '', refMs: null, elapsedText: '', shortLabel: '' };
@@ -5306,11 +5312,11 @@ function getCantoneseVoiceTextForAlert(alertType) {
     all: '有新即時及預約訂單，同埋有未出貨預約訂單將於三十分鐘內出發，請盡快查看',
     modified: '有訂單修改，請留意',
     driver_contact: '有預約訂單將於三十分鐘內出發，尚未聯絡客人，請盡快聯絡',
-    airport_at_gate: '航班已抵港，請準備接機',
-    airport_landed: '航班已抵港，請準備接機',
+    airport_at_gate: '航班已埋閘，請準備接機',
+    airport_landed: '航班已降落，請準備接機',
     airport_eta_fallback: '航班預計已抵港，請準備接機',
-    driver_airport_at_gate: '航班已抵港，請準備接機並聯絡客人',
-    driver_airport_landed: '航班已抵港，請準備接機並聯絡客人',
+    driver_airport_at_gate: '航班已埋閘，請準備接機並聯絡客人',
+    driver_airport_landed: '航班已降落，請準備接機並聯絡客人',
     driver_airport_eta_fallback: '航班預計已抵港，請準備接機並聯絡客人',
     assigned_instant: '收到專屬即時單，請及時聯絡',
     assigned_booking: '收到專屬預約單，請及時聯絡',
@@ -7177,7 +7183,7 @@ function formatCopyOrderText(record) {
         .replace(/\n*\[網站預約\].*$/gm, '')
         .trim()
     );
-    if (copyArrivedInfo.shortLabel && !cleanedCopy.includes('已抵港')) {
+    if (copyArrivedInfo.shortLabel && !/已抵港|已降落|已埋閘/.test(cleanedCopy)) {
       cleanedCopy = cleanedCopy.replace(
         /^((?:✈️\s*)?(?:航班編號|航班|Flight)[：:]\s*[^\n]+)$/im,
         `$1（${copyArrivedInfo.shortLabel}）`
@@ -7401,9 +7407,14 @@ function buildLiveFlightStatusRowHtml(record, atGateTime) {
     let badgeBg = 'rgba(2,132,199,0.12)';
     let iconCls = 'fa-tower-broadcast';
 
-    if (st === 'at_gate' || st === 'landed') {
+    if (st === 'at_gate') {
       valColor = '#15803d';
       badgeBg = 'rgba(22,163,74,0.14)';
+      iconCls = 'fa-door-open';
+      if (arrivedInfo.shortLabel) displayLabel = arrivedInfo.shortLabel;
+    } else if (st === 'landed') {
+      valColor = '#0f766e';
+      badgeBg = 'rgba(13,148,136,0.14)';
       iconCls = 'fa-plane-arrival';
       if (arrivedInfo.shortLabel) displayLabel = arrivedInfo.shortLabel;
     } else if (arrivedInfo.mode === 'eta_fallback' && arrivedInfo.shortLabel) {
