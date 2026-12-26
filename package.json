@@ -1,12 +1,16 @@
 {
   "name": "hktaxiservice",
   "version": "1.0.0",
-  "private": true,
+  "description": "24小時的士預約服務",
+  "main": "index.html",
   "scripts": {
-    "build": "echo 'Build OK'"
+    "build": "tailwindcss -i ./input.css -o ./tailwind-compiled.css --minify"
   },
   "dependencies": {
-    "googleapis": "^144.0.0",
+    "googleapis": "^128.0.0",
     "web-push": "^3.6.7"
+  },
+  "devDependencies": {
+    "tailwindcss": "^3.4.1"
   }
 }
