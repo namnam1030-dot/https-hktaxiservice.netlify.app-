@@ -44,6 +44,7 @@ const ADMIN_SOUND_CATEGORIES = [
   { key: 'modified', label: '✏️ 修改單', previewType: 'modified' }
 ];
 const SOUND_ENABLED_KEY = 'taxi_driver_sound_enabled';
+const USE_ALARM_STREAM_KEY = 'taxi_driver_use_alarm_stream_v1';
 const FONT_SCALE_KEY = 'taxi_driver_font_scale';
 const VALID_FONT_SCALES = ['100%', '112%', '126%', '140%'];
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
@@ -2482,6 +2483,87 @@ window.checkNativeAppUpdate = checkNativeAppUpdate;
 window.triggerNativeApkDownload = triggerNativeApkDownload;
 window.dismissNativeUpdateBanner = dismissNativeUpdateBanner;
 
+function getUseAlarmStreamSetting() {
+  try {
+    return localStorage.getItem(USE_ALARM_STREAM_KEY) === '1';
+  } catch (e) {
+    return false;
+  }
+}
+
+function setUseAlarmStreamSetting(useAlarm) {
+  const nextVal = Boolean(useAlarm);
+  try {
+    localStorage.setItem(USE_ALARM_STREAM_KEY, nextVal ? '1' : '0');
+  } catch (e) {}
+  syncAudioOutputModeUI();
+  syncNativeAndroidSoundSettings();
+  if (soundEnabled) {
+    unlockOrderAlertAudio();
+    speakCantoneseText(
+      nextVal ? '已切換為鬧鐘模式，手機同藍牙會一齊播聲' : '已切換為藍牙優先，連住藍牙時只會喺藍牙播放',
+      { cancelExisting: true, forcePreview: true }
+    );
+  }
+}
+
+function ensureAudioOutputModeUI() {
+  const drawer = document.getElementById('settings-drawer');
+  if (!drawer || document.getElementById('audio-output-mode-section')) return;
+
+  const sec = document.createElement('div');
+  sec.id = 'audio-output-mode-section';
+  sec.style.cssText = 'margin-top:10px; padding-top:10px; border-top:1px solid rgba(148,163,184,0.25);';
+  sec.innerHTML = `
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px;">
+      <label for="audio-output-mode-select" style="font-size:0.86rem; font-weight:800; display:flex; align-items:center; gap:6px;">
+        <i class="fa-solid fa-headphones"></i> 語音輸出模式（藍牙設定）
+      </label>
+    </div>
+    <select id="audio-output-mode-select" class="admin-sound-select" style="width:100%; padding:8px 10px;" onchange="onAudioOutputModeChange()">
+      <option value="bluetooth">🎧 藍牙優先（連藍牙時只在藍牙播 · 媒體音量）</option>
+      <option value="alarm">📢 鬧鐘模式（手機＋藍牙一齊播 · 鬧鐘音量）</option>
+    </select>
+    <div id="audio-output-mode-hint" style="font-size:0.76rem; color:var(--text-muted); margin-top:5px; line-height:1.4;">
+      連住藍牙耳機／車機時只會喺藍牙播放，斷開藍牙會自動用手機喇叭播（請確保媒體音量未靜音）。
+    </div>
+  `;
+
+  const adminSoundSec = document.getElementById('admin-sound-settings-section');
+  const nativeUpdateSec = document.getElementById('native-app-update-section');
+  const changePinSec = document.getElementById('change-pin-settings-section');
+  if (adminSoundSec && adminSoundSec.parentNode === drawer) {
+    drawer.insertBefore(sec, adminSoundSec.nextSibling);
+  } else if (nativeUpdateSec && nativeUpdateSec.parentNode === drawer) {
+    drawer.insertBefore(sec, nativeUpdateSec);
+  } else if (changePinSec && changePinSec.parentNode === drawer) {
+    drawer.insertBefore(sec, changePinSec);
+  } else {
+    drawer.appendChild(sec);
+  }
+  syncAudioOutputModeUI();
+}
+
+function syncAudioOutputModeUI() {
+  const sel = document.getElementById('audio-output-mode-select');
+  const hint = document.getElementById('audio-output-mode-hint');
+  const useAlarm = getUseAlarmStreamSetting();
+  if (sel) sel.value = useAlarm ? 'alarm' : 'bluetooth';
+  if (hint) {
+    hint.textContent = useAlarm
+      ? '鬧鐘聲道播報：連住藍牙時手機喇叭同藍牙都會一齊響（音量跟手機鬧鐘音量）。'
+      : '連住藍牙耳機／車機時只會喺藍牙播放，斷開藍牙會自動用手機喇叭播（請確保媒體音量未靜音）。';
+  }
+}
+
+function onAudioOutputModeChange() {
+  const sel = document.getElementById('audio-output-mode-select');
+  if (!sel) return;
+  setUseAlarmStreamSetting(sel.value === 'alarm');
+}
+
+window.onAudioOutputModeChange = onAudioOutputModeChange;
+
 function syncNativeAndroidSoundSettings() {
   if (!isNativeAndroidApp()) return;
   try {
@@ -2495,7 +2577,7 @@ function syncNativeAndroidSoundSettings() {
       unshipped: adminMap.unshipped,
       modified: adminMap.modified,
       singleChoice,
-      useAlarmStream: true
+      useAlarmStream: getUseAlarmStreamSetting()
     };
     window.TaxiNative.syncSoundSettings(JSON.stringify(payload));
   } catch (e) {}
@@ -3858,6 +3940,8 @@ async function selectDriverToAssign(targetDriverLoginCode) {
 function toggleSettingsDrawer() {
   ensureAdminSoundSettingsUI();
   syncAdminSoundSettingsVisibility();
+  ensureAudioOutputModeUI();
+  syncAudioOutputModeUI();
   ensureNativeAppUpdateUI();
   ensureChangePinUI();
   syncChangePinSettingsVisibility();
@@ -8891,6 +8975,8 @@ document.addEventListener('DOMContentLoaded', function() {
   renameCompletedTabToRecords();
   syncDriverAdminButtonVisibility();
   syncAdminSoundSettingsVisibility();
+  ensureAudioOutputModeUI();
+  syncAudioOutputModeUI();
   syncChangePinSettingsVisibility();
 });
 
