@@ -288,7 +288,8 @@
         border-color: #D1D5DB !important;
         color: #000000 !important;
     }
-    html.light-theme body #inline-route-modal .inline-route-subbtn {
+    html.light-theme body #inline-route-modal .inline-route-subbtn,
+    html.light-theme body #inline-voice-btn {
         background-color: #FFF200 !important;
         color: #000000 !important;
         border-color: #000000 !important;
@@ -735,6 +736,11 @@
             </h3>
 
             <div class="space-y-2.5 text-sm">
+                <button type="button" id="inline-voice-btn" onclick="startInlineVoiceRecognition()" class="w-full bg-brand-yellow/10 border border-brand-yellow text-brand-yellow py-2.5 px-3 rounded-xl font-bold hover:bg-brand-yellow hover:text-black transition flex items-center justify-center gap-2 cursor-pointer shadow-md text-sm">
+                    <i class="fa-solid fa-microphone text-base" id="inline-mic-icon"></i>
+                    <span id="inline-mic-text">[起點] 經 [中途站] 去 [目的地]</span>
+                </button>
+
                 <div>
                     <div class="flex justify-between items-center mb-1">
                         <label class="text-xs font-bold text-gray-300" id="inline-label-pickup">起點</label>
@@ -3536,6 +3542,7 @@ function syncInlineModalLanguage() {
     var isEn = currentLang === 'en';
     var setTxt = function(id, zh, en) { var el = document.getElementById(id); if (el) el.textContent = isEn ? en : zh; };
     setTxt('inline-route-modal-title', '修改路線', 'Edit Route');
+    setTxt('inline-mic-text', '[起點] 經 [中途站] 去 [目的地]', 'Speak your trip...');
     setTxt('inline-label-pickup', '起點', 'Pickup');
     setTxt('inline-btn-swap', '對調', 'Swap');
     setTxt('inline-label-stopover', '中途站 (最多3個)', 'Stopovers (Max 3)');
@@ -3624,7 +3631,262 @@ function goToEditRoute() {
     }
 }
 
+var _inlineRecognition = null;
+var _inlineVoiceNoSpeechTimer = null;
+var _inlineVoiceSilenceTimer = null;
+var _inlineVoiceNavTimer = null;
+
+function _clearInlineVoiceTimers() {
+    if (_inlineVoiceNoSpeechTimer) { clearTimeout(_inlineVoiceNoSpeechTimer); _inlineVoiceNoSpeechTimer = null; }
+    if (_inlineVoiceSilenceTimer)  { clearTimeout(_inlineVoiceSilenceTimer);  _inlineVoiceSilenceTimer = null; }
+    if (_inlineVoiceNavTimer)      { clearTimeout(_inlineVoiceNavTimer);      _inlineVoiceNavTimer = null; }
+}
+
+function _resetInlineVoiceUI() {
+    var micBtn = document.getElementById('inline-voice-btn');
+    var micText = document.getElementById('inline-mic-text');
+    var micIcon = document.getElementById('inline-mic-icon');
+    if (micBtn) micBtn.classList.remove('bg-brand-yellow', 'text-black');
+    if (micText) micText.innerText = currentLang === 'en' ? 'Speak your trip...' : '[起點] 經 [中途站] 去 [目的地]';
+    if (micIcon) micIcon.className = 'fa-solid fa-microphone text-base';
+}
+
+function _abortInlineVoiceRecognition() {
+    _clearInlineVoiceTimers();
+    if (_inlineRecognition) {
+        try { _inlineRecognition.onstart = null; } catch(e) {}
+        try { _inlineRecognition.onresult = null; } catch(e) {}
+        try { _inlineRecognition.onerror = null; } catch(e) {}
+        try { _inlineRecognition.onend = null; } catch(e) {}
+        try { _inlineRecognition.abort(); } catch(e) {}
+        _inlineRecognition = null;
+    }
+}
+
+window.addEventListener('pagehide', function() { _abortInlineVoiceRecognition(); });
+document.addEventListener('visibilitychange', function() {
+    if (document.hidden && _inlineRecognition) {
+        _abortInlineVoiceRecognition();
+        _resetInlineVoiceUI();
+    }
+});
+
+function startInlineVoiceRecognition() {
+    var SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+        showAppAlert(currentLang === 'en'
+            ? 'Your browser does not support voice recognition. Please type the address directly.'
+            : '您的瀏覽器暫不支援語音辨識，請直接於下方輸入地點。');
+        return;
+    }
+    if (location.protocol !== 'https:' && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
+        showAppAlert('語音辨識需要 HTTPS 安全連線。');
+        return;
+    }
+
+    if (_inlineRecognition) {
+        _abortInlineVoiceRecognition();
+        _resetInlineVoiceUI();
+        return;
+    }
+
+    var recognition = new SpeechRecognition();
+    _inlineRecognition = recognition;
+    recognition.lang = 'zh-HK';
+    recognition.continuous = false;
+    recognition.interimResults = true;
+    recognition.maxAlternatives = 1;
+
+    var micBtn = document.getElementById('inline-voice-btn');
+    var micText = document.getElementById('inline-mic-text');
+    var micIcon = document.getElementById('inline-mic-icon');
+
+    var latestTranscript = '';
+    var isFinalizing = false;
+    var hasApplied = false;
+
+    if (micBtn) micBtn.classList.add('bg-brand-yellow', 'text-black');
+    if (micText) micText.innerText = '正在啟動麥克風...';
+    if (micIcon) micIcon.className = 'fa-solid fa-spinner fa-spin text-base';
+
+    function armNoSpeechTimeout() {
+        if (_inlineVoiceNoSpeechTimer) clearTimeout(_inlineVoiceNoSpeechTimer);
+        _inlineVoiceNoSpeechTimer = setTimeout(function() {
+            if (_inlineRecognition === recognition && !latestTranscript && !isFinalizing) {
+                _abortInlineVoiceRecognition();
+                if (micText) micText.innerText = '🔇 未偵測到語音，請直接於下方輸入地點';
+                if (micIcon) micIcon.className = 'fa-solid fa-microphone-slash text-base';
+                if (micBtn) micBtn.classList.remove('bg-brand-yellow', 'text-black');
+                setTimeout(_resetInlineVoiceUI, 2500);
+            }
+        }, 8000);
+    }
+
+    function applyInlineTranscript(speechResult) {
+        if (hasApplied) return;
+        hasApplied = true;
+        _clearInlineVoiceTimers();
+        _inlineRecognition = null;
+
+        var pickup = '', dropoff = '', stopover = '';
+        var text = String(speechResult || '')
+            .replace(/我想/g, '').replace(/查詢/g, '').replace(/車費/g, '')
+            .replace(/價錢/g, '').replace(/預約/g, '').replace(/的士/g, '');
+
+        var fromMatch = text.match(/(?:由|從)(.*?)(?:經|途經|去|到|至|$)/);
+        if (fromMatch && fromMatch[1]) {
+            pickup = fromMatch[1].trim();
+        } else {
+            var firstSplit = text.split(/經|途經|去|到|至/)[0];
+            if (firstSplit) pickup = firstSplit.trim();
+        }
+
+        var viaMatch = text.match(/(?:經|途經)(.*?)(?:去|到|至|$)/);
+        if (viaMatch && viaMatch[1]) {
+            stopover = viaMatch[1].trim().split(/去|到|至/)[0].trim();
+        }
+
+        var toMatch = text.match(/(?:去|到|至)(.+)$/);
+        if (toMatch && toMatch[1]) {
+            dropoff = toMatch[1].trim();
+        } else {
+            var parts = text.split(/經|途經/);
+            if (parts.length >= 2) {
+                var lastPart = parts[parts.length - 1].trim();
+                if (lastPart && lastPart !== stopover) dropoff = lastPart;
+            } else if (!dropoff) {
+                var words = text.split(/\s+/);
+                if (words.length >= 2 && !pickup) {
+                    pickup = words[0];
+                    dropoff = words[words.length - 1];
+                }
+            }
+        }
+
+        if (pickup) {
+            var pEl = document.getElementById('inline-pickup');
+            if (pEl) {
+                pEl.value = pickup;
+                delete pEl.dataset.placeId; delete pEl.dataset.lat; delete pEl.dataset.lng;
+                toggleInlineClearBtn('inline-pickup', 'inline-clear-pickup');
+            }
+        }
+
+        if (stopover) {
+            if (_inlineStopCount === 0) addInlineStopoverField();
+            var sEl = document.getElementById('inline-stop-1');
+            if (sEl) {
+                sEl.value = stopover;
+                delete sEl.dataset.placeId; delete sEl.dataset.lat; delete sEl.dataset.lng;
+                toggleInlineClearBtn('inline-stop-1', 'inline-clear-stop-1');
+            }
+        } else {
+            while (_inlineStopCount > 0) {
+                removeInlineStopoverField(1);
+            }
+        }
+
+        if (dropoff) {
+            var dEl = document.getElementById('inline-dropoff');
+            if (dEl) {
+                dEl.value = dropoff;
+                delete dEl.dataset.placeId; delete dEl.dataset.lat; delete dEl.dataset.lng;
+                toggleInlineClearBtn('inline-dropoff', 'inline-clear-dropoff');
+            }
+        }
+
+        _inlinePreviewDirty = true;
+        _resetInlineVoiceUI();
+        previewInlineRoute();
+    }
+
+    function finishWithTranscript() {
+        if (isFinalizing) return;
+        isFinalizing = true;
+        _clearInlineVoiceTimers();
+        try { recognition.stop(); } catch(e) {}
+        _inlineVoiceNavTimer = setTimeout(function() {
+            applyInlineTranscript(latestTranscript);
+        }, 700);
+    }
+
+    recognition.onstart = function() {
+        if (_inlineRecognition !== recognition) return;
+        if (micText) micText.innerText = '🎤 請講出完整行程...';
+        armNoSpeechTimeout();
+    };
+
+    recognition.onresult = function(event) {
+        if (_inlineRecognition !== recognition || isFinalizing) return;
+        if (_inlineVoiceNoSpeechTimer) { clearTimeout(_inlineVoiceNoSpeechTimer); _inlineVoiceNoSpeechTimer = null; }
+
+        var transcript = '';
+        var gotFinal = false;
+        for (var i = 0; i < event.results.length; i++) {
+            transcript += event.results[i][0].transcript;
+            if (event.results[i].isFinal) gotFinal = true;
+        }
+        transcript = transcript.trim();
+        if (!transcript) return;
+
+        latestTranscript = transcript;
+        if (micText) micText.innerText = '聽到：「' + latestTranscript + '」';
+
+        if (gotFinal) {
+            finishWithTranscript();
+        } else {
+            if (_inlineVoiceSilenceTimer) clearTimeout(_inlineVoiceSilenceTimer);
+            _inlineVoiceSilenceTimer = setTimeout(function() {
+                if (latestTranscript && !isFinalizing) finishWithTranscript();
+            }, 1200);
+        }
+    };
+
+    recognition.onerror = function(event) {
+        if (_inlineRecognition !== recognition) return;
+        if (isFinalizing && latestTranscript) return;
+        _clearInlineVoiceTimers();
+        _inlineRecognition = null;
+
+        var errMsg = '未能識別語音，請重試或以文字輸入';
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') errMsg = '❌ 麥克風權限被拒絕，請到瀏覽器設定允許權限。';
+        else if (event.error === 'no-speech') errMsg = '🔇 未偵測到語音，請直接於下方輸入地點';
+        else if (event.error === 'audio-capture') errMsg = '🎤 找不到麥克風裝置';
+        else if (event.error === 'aborted') errMsg = '語音辨識已取消';
+
+        if (micText) micText.innerText = errMsg;
+        if (micIcon) micIcon.className = 'fa-solid fa-microphone-slash text-base';
+        if (micBtn) micBtn.classList.remove('bg-brand-yellow', 'text-black');
+        setTimeout(_resetInlineVoiceUI, 3000);
+    };
+
+    recognition.onend = function() {
+        if (_inlineRecognition === recognition) _inlineRecognition = null;
+        if (latestTranscript && !hasApplied) {
+            if (_inlineVoiceNavTimer) clearTimeout(_inlineVoiceNavTimer);
+            _inlineVoiceNavTimer = setTimeout(function() {
+                applyInlineTranscript(latestTranscript);
+            }, 80);
+        } else if (!hasApplied) {
+            _clearInlineVoiceTimers();
+            _resetInlineVoiceUI();
+        }
+    };
+
+    try {
+        recognition.start();
+        armNoSpeechTimeout();
+        loadInlineGoogleMaps().catch(function() {});
+    } catch(e) {
+        _abortInlineVoiceRecognition();
+        showAppAlert('語音辨識啟動失敗：' + e.message);
+        _resetInlineVoiceUI();
+    }
+}
+
 function closeInlineRouteModal() {
+    _abortInlineVoiceRecognition();
+    _resetInlineVoiceUI();
     if (_inlineTunnelDebounce) { clearTimeout(_inlineTunnelDebounce); _inlineTunnelDebounce = null; }
     _inlinePreviewSeq++;
     var modal = document.getElementById('inline-route-modal');
