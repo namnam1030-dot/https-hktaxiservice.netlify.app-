@@ -8630,6 +8630,48 @@ async function adminUpdateBooking(bookingId, eventId, subAction, targetDriverLog
   const actorPhone = getCurrentActorPhone();
   const actorName = String(currentUser.name || '').trim();
 
+  // 取消預約單即時更新畫面（Optimistic UI），免除 4-5 秒等待感
+  const isOptimisticCancel = subAction === 'cancel';
+  const prevBookingsSnapshot = isOptimisticCancel ? bookings.slice() : null;
+  const prevOrdersSnapshot = isOptimisticCancel ? orders.slice() : null;
+  if (isOptimisticCancel) {
+    const targetBid = String(bookingId || '').trim().replace(/^#/, '');
+    const targetEid = String(eventId || '').trim();
+    const matchedBk = bookings.find(bk => {
+      const bId = String(bk?.bookingId || '').trim().replace(/^#/, '');
+      const eId = String(bk?.id || '').trim();
+      return (targetEid && eId === targetEid) || (targetBid && (bId === targetBid || eId === targetBid));
+    });
+    bookings = bookings.filter(bk => {
+      const bId = String(bk?.bookingId || '').trim().replace(/^#/, '');
+      const eId = String(bk?.id || '').trim();
+      return !((targetEid && eId === targetEid) || (targetBid && (bId === targetBid || eId === targetBid)));
+    });
+    if (matchedBk) {
+      const nowIso = new Date().toISOString();
+      const cancelledEntry = Object.assign({}, matchedBk, {
+        isBookingOrder: true,
+        orderType: 'booking',
+        status: 'cancelled',
+        dispatchStatus: 'cancelled',
+        statusBucket: 'cancelled',
+        cancelledAt: formatNowHkShort(),
+        cancelledAtIso: nowIso,
+        cancelledBy: actorName || '同事',
+        eventAtIso: nowIso
+      });
+      const existingIdx = orders.findIndex(o => String(o?.bookingId || o?.booking_id || '').replace(/^#/, '') === String(matchedBk.bookingId || targetBid).replace(/^#/, ''));
+      if (existingIdx !== -1) {
+        orders[existingIdx] = cancelledEntry;
+      } else {
+        orders = [cancelledEntry, ...orders];
+      }
+    }
+    removeLocalBookingMeta(eventId, bookingId);
+    acknowledgeJustClaimedBooking(eventId, bookingId, true);
+    renderOrders();
+  }
+
   try {
     const res = await fetch(DISPATCH_API_URL, {
       method: 'POST',
@@ -8650,6 +8692,11 @@ async function adminUpdateBooking(bookingId, eventId, subAction, targetDriverLog
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.success === false) {
+      if (isOptimisticCancel) {
+        bookings = prevBookingsSnapshot;
+        orders = prevOrdersSnapshot;
+        renderOrders();
+      }
       alert(data.error || '更新預約單失敗');
       await refreshOrders();
       return;
@@ -8708,8 +8755,17 @@ async function adminUpdateBooking(bookingId, eventId, subAction, targetDriverLog
       acknowledgeJustClaimedBooking(eventId, bookingId, true);
     }
 
-    await refreshOrders();
+    if (isOptimisticCancel) {
+      refreshOrders();
+    } else {
+      await refreshOrders();
+    }
   } catch (e) {
+    if (isOptimisticCancel && prevBookingsSnapshot) {
+      bookings = prevBookingsSnapshot;
+      orders = prevOrdersSnapshot;
+      renderOrders();
+    }
     alert('更新預約單請求失敗');
   }
 }
