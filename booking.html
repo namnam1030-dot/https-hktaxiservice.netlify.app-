@@ -943,21 +943,27 @@ function stripTunnelSuffix(text) {
 }
 
 function getFinalTunnels() {
+    var detected = [];
+    var forced = [];
     try {
-        var sForced = JSON.parse(sessionStorage.getItem('taxi_selectedForcedTunnels'));
-        if (sForced && sForced.length > 0) return sForced;
         var sDetected = JSON.parse(sessionStorage.getItem('taxi_detectedTunnels'));
-        if (sDetected && sDetected.length > 0) return sDetected;
+        if (Array.isArray(sDetected)) detected = sDetected;
+        var sForced = JSON.parse(sessionStorage.getItem('taxi_selectedForcedTunnels'));
+        if (Array.isArray(sForced)) forced = sForced;
     } catch(e) {}
 
     var bd = loadBookingDataFromLocalStorage();
-    if (bd) {
-        if (bd.selectedForcedTunnels && bd.selectedForcedTunnels.length > 0) return bd.selectedForcedTunnels;
-        if (bd.detectedTunnels && bd.detectedTunnels.length > 0) return bd.detectedTunnels;
+    if (detected.length === 0 && bd && Array.isArray(bd.detectedTunnels)) detected = bd.detectedTunnels;
+    if (forced.length === 0 && bd && Array.isArray(bd.selectedForcedTunnels)) forced = bd.selectedForcedTunnels;
+    if (detected.length === 0 && Array.isArray(detectedTunnels)) detected = detectedTunnels;
+    if (forced.length === 0 && Array.isArray(selectedForcedTunnels)) forced = selectedForcedTunnels;
+
+    // 以路線實際偵測到嘅隧道為準；只有「屯門公路」（非收費隧道）先會由手動選擇補上
+    var result = detected.slice();
+    if (forced.indexOf('屯門公路') >= 0 && result.indexOf('屯門公路') < 0) {
+        result.push('屯門公路');
     }
-    if (selectedForcedTunnels && selectedForcedTunnels.length > 0) return selectedForcedTunnels;
-    if (detectedTunnels && detectedTunnels.length > 0) return detectedTunnels;
-    return [];
+    return result;
 }
 
 function calculateTotalFare() {
