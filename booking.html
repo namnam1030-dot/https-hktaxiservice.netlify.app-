@@ -369,6 +369,49 @@
         border-color: #D1D5DB !important;
         color: #111827 !important;
     }
+    #inline-discount-row {
+        transition: opacity 0.15s ease;
+    }
+    #inline-discount-row.is-disabled {
+        opacity: 0.55;
+        cursor: not-allowed !important;
+    }
+    #inline-discount-row.is-disabled input {
+        cursor: not-allowed !important;
+    }
+    #inline-discount-checkbox {
+        width: 18px;
+        height: 18px;
+        accent-color: #FFF200;
+    }
+    #inline-discount-label,
+    #inline-discount-price {
+        font-size: 14px !important;
+        line-height: 1.35 !important;
+    }
+    #inline-discount-note {
+        font-size: 12px !important;
+        line-height: 1.35 !important;
+    }
+    html.light-theme body #inline-discount-row {
+        border-color: #D1D5DB !important;
+    }
+    html.light-theme body #inline-discount-label {
+        color: #000000 !important;
+    }
+    html.light-theme body #inline-discount-price {
+        color: #B45309 !important;
+    }
+    html.light-theme body #inline-discount-price.is-na {
+        color: #6B7280 !important;
+    }
+    html.light-theme body #inline-discount-note {
+        color: #4B5563 !important;
+    }
+    html.light-theme body #inline-discount-checkbox {
+        accent-color: #000000;
+        color-scheme: light !important;
+    }
     html.light-theme body #inline-tunnel-details {
         background-color: #F9FAFB !important;
         border-color: #D1D5DB !important;
@@ -833,6 +876,16 @@
                             <span id="inline-sum-tunnel-label" class="text-gray-400">途經隧道：</span>
                             <span id="inline-sum-tunnel-val" class="font-bold text-sky-400">-</span>
                         </div>
+                        <label id="inline-discount-row" class="hidden flex items-start gap-2.5 pt-2 pb-1 border-t border-gray-800 cursor-pointer select-none">
+                            <input type="checkbox" id="inline-discount-checkbox" onchange="onInlineDiscountToggle()" class="mt-0.5 rounded shrink-0 cursor-pointer">
+                            <div class="flex-1 min-w-0">
+                                <div class="flex justify-between items-center gap-2">
+                                    <span id="inline-discount-label" class="font-bold text-white">八五折優惠</span>
+                                    <span id="inline-discount-price" class="font-bold text-brand-yellow shrink-0">HK$ 0</span>
+                                </div>
+                                <div id="inline-discount-note" class="text-gray-400 mt-0.5">只限豐田混能的士・單程隧道費、免行李及寵物費</div>
+                            </div>
+                        </label>
                         <div class="flex justify-between items-center pt-1 border-t border-gray-800">
                             <span id="inline-sum-fare-label" class="text-gray-300 font-bold">新預計車費：</span>
                             <span id="inline-sum-fare-val" class="text-brand-yellow font-extrabold text-base">-</span>
@@ -3305,6 +3358,7 @@ var _inlineRoutes = [];
 var _inlineSelectedRouteIdx = 0;
 var _inlinePreviewState = null;
 var _inlinePreviewDirty = true;
+var _inlineUserWantsDiscount = false;
 var _inlineTunnelDebounce = null;
 var _inlinePreviewSeq = 0;
 
@@ -3569,6 +3623,7 @@ function goToEditRoute() {
     _inlineSelectedRouteIdx = 0;
     _inlinePreviewState = null;
     _inlinePreviewDirty = true;
+    _inlineUserWantsDiscount = (selectedFareMode === 'discount' && isInlineHybridCarEligible());
 
     var rd = loadRouteDataFromLocalStorage() || {};
     var pEl = document.getElementById('inline-pickup');
@@ -4052,21 +4107,118 @@ function inlineBuildWaypoints(stopLocs, originLatLng) {
     return wps;
 }
 
-function inlineCalcPreviewTotalFare(baseFare, normalTunnelFee, discountTunnelFee, isSZB) {
-    if (baseFare <= 0) return 0;
-    var rate = isSZB ? 0.9 : 0.85;
-    if (selectedCarName === '豐田混能的士' || !selectedCarName) {
-        if (selectedFareMode === 'discount' && Math.round(baseFare * rate) > 100) {
-            return Math.round(baseFare * rate) + discountTunnelFee;
+function isInlineHybridCarEligible() {
+    return (selectedCarName === '豐田混能的士' || !selectedCarName);
+}
+
+function getInlineDiscountLabelText(isPickupSZB) {
+    if (isPickupSZB) return currentLang === 'en' ? '10% Discount' : '九折優惠';
+    return currentLang === 'en' ? '15% Discount' : '八五折優惠';
+}
+
+function inlineCalcFareBreakdown(baseFare, normalTunnelFee, discountTunnelFee, isPickupSZB) {
+    var rate = isPickupSZB ? 0.9 : 0.85;
+    var isHybrid = isInlineHybridCarEligible();
+    var normalFare = 0;
+    if (baseFare > 0) {
+        if (isHybrid) {
+            normalFare = Math.max(baseFare, 100) + normalTunnelFee;
+        } else if (selectedCarName === 'MAXUS MIFA 7') {
+            var adj = Math.max(baseFare, 80);
+            var plus = adj + 50;
+            normalFare = (plus >= 250 ? plus - 50 : plus) + normalTunnelFee;
+        } else {
+            normalFare = Math.max(baseFare, 80) + selectedSurcharge + normalTunnelFee;
         }
-        return Math.max(baseFare, 100) + normalTunnelFee;
     }
-    if (selectedCarName === 'MAXUS MIFA 7') {
-        var adj = Math.max(baseFare, 80);
-        var plus = adj + 50;
-        return (plus >= 250 ? plus - 50 : plus) + normalTunnelFee;
+    var discountedBase = Math.round(baseFare * rate);
+    var discountEligible = isHybrid && baseFare > 0 && discountedBase > 100;
+    var discountFare = discountEligible ? (discountedBase + discountTunnelFee) : 0;
+    return {
+        isHybrid: isHybrid,
+        rate: rate,
+        normalFare: normalFare,
+        discountEligible: discountEligible,
+        discountFare: discountFare
+    };
+}
+
+function syncInlinePreviewPricingUI() {
+    if (!_inlinePreviewState) return;
+    var isEn = currentLang === 'en';
+    var st = _inlinePreviewState;
+    var brk = inlineCalcFareBreakdown(st.baseFare, st.normalTunnelFee, st.discountTunnelFee, st.isPickupSZB);
+    var discRow = document.getElementById('inline-discount-row');
+    var discCb = document.getElementById('inline-discount-checkbox');
+    var discLabel = document.getElementById('inline-discount-label');
+    var discPrice = document.getElementById('inline-discount-price');
+    var discNote = document.getElementById('inline-discount-note');
+    var tunRow = document.getElementById('inline-sum-tunnel-row');
+    var tunVal = document.getElementById('inline-sum-tunnel-val');
+    var fareEl = document.getElementById('inline-sum-fare-val');
+
+    var effectiveMode = 'normal';
+    if (discRow && discCb && discLabel && discPrice && discNote) {
+        if (!brk.isHybrid) {
+            discRow.classList.add('hidden');
+            discRow.classList.remove('is-disabled');
+            discCb.checked = false;
+            discCb.disabled = true;
+            effectiveMode = 'normal';
+        } else {
+            discRow.classList.remove('hidden');
+            discLabel.textContent = getInlineDiscountLabelText(st.isPickupSZB);
+            if (brk.discountEligible) {
+                discRow.classList.remove('is-disabled');
+                discCb.disabled = false;
+                discCb.checked = Boolean(_inlineUserWantsDiscount);
+                effectiveMode = discCb.checked ? 'discount' : 'normal';
+                discPrice.textContent = 'HK$ ' + brk.discountFare;
+                discPrice.className = 'font-bold text-brand-yellow shrink-0';
+                discNote.textContent = isEn
+                    ? 'Hybrid Taxi only · One-way tunnel fee, free luggage & pet'
+                    : '只限豐田混能的士・單程隧道費、免行李及寵物費';
+            } else {
+                discRow.classList.add('is-disabled');
+                discCb.checked = false;
+                discCb.disabled = true;
+                effectiveMode = 'normal';
+                discPrice.textContent = isEn ? 'Not Applicable' : '不適用';
+                discPrice.className = 'font-bold text-gray-400 shrink-0 is-na';
+                discNote.textContent = isEn
+                    ? 'Minimum fare not reached (Standard fare applied)'
+                    : '未達最低消費要求（已自動以正價計算）';
+            }
+        }
     }
-    return Math.max(baseFare, 80) + selectedSurcharge + normalTunnelFee;
+
+    var activeTunnelFee = (effectiveMode === 'discount') ? st.discountTunnelFee : st.normalTunnelFee;
+    var activeTotal = (effectiveMode === 'discount') ? brk.discountFare : brk.normalFare;
+
+    if (tunRow && tunVal) {
+        if (st.detectedTunnels.length > 0) {
+            tunRow.classList.remove('hidden');
+            tunVal.textContent = st.detectedTunnels.join(' + ') + (activeTunnelFee > 0 ? (' ($' + activeTunnelFee + ')') : '');
+        } else {
+            tunRow.classList.add('hidden');
+        }
+    }
+    if (fareEl) fareEl.textContent = 'HK$ ' + activeTotal;
+
+    st.effectiveFareMode = effectiveMode;
+    st.discountEligible = brk.discountEligible;
+    st.estTotal = activeTotal;
+}
+
+function onInlineDiscountToggle() {
+    var discCb = document.getElementById('inline-discount-checkbox');
+    if (!discCb || discCb.disabled || !isInlineHybridCarEligible()) {
+        if (discCb) discCb.checked = false;
+        _inlineUserWantsDiscount = false;
+    } else {
+        _inlineUserWantsDiscount = Boolean(discCb.checked);
+    }
+    syncInlinePreviewPricingUI();
 }
 
 function displayInlineRouteOption(routeIdx) {
@@ -4155,32 +4307,25 @@ function displayInlineRouteOption(routeIdx) {
     var mins = Math.round(totalSec / 60);
     var baseFare = inlineCalculateTaxiBaseFare(km);
     var tunnelRes = inlineCheckTunnels(route);
-    var isPickupSZB = (pVal.indexOf('深圳灣') >= 0 || pVal.indexOf('深圳湾') >= 0 || pVal.indexOf('皇崗') >= 0 || pVal.indexOf('皇岗') >= 0);
-    var estTotal = inlineCalcPreviewTotalFare(baseFare, tunnelRes.normalFee, tunnelRes.discountFee, isPickupSZB);
+    var isPickupSZB = (
+        pVal.indexOf('深圳灣') >= 0 || pVal.indexOf('深圳湾') >= 0 || /shenzhen\s*bay/i.test(pVal) ||
+        pVal.indexOf('皇崗') >= 0 || pVal.indexOf('皇岗') >= 0 || /huanggang/i.test(pVal)
+    );
 
     var distEl = document.getElementById('inline-sum-dist-val');
-    var tunRow = document.getElementById('inline-sum-tunnel-row');
-    var tunVal = document.getElementById('inline-sum-tunnel-val');
-    var fareEl = document.getElementById('inline-sum-fare-val');
-
     if (distEl) distEl.textContent = km.toFixed(1) + (currentLang === 'en' ? ' km · ' + mins + ' mins' : ' 公里 · ' + mins + ' 分鐘');
-    if (tunRow && tunVal) {
-        if (tunnelRes.matched.length > 0) {
-            tunRow.classList.remove('hidden');
-            tunVal.textContent = tunnelRes.matched.join(' + ') + (tunnelRes.normalFee > 0 ? (' ($' + tunnelRes.normalFee + ')') : '');
-        } else {
-            tunRow.classList.add('hidden');
-        }
-    }
-    if (fareEl) fareEl.textContent = 'HK$ ' + estTotal;
 
     _inlinePreviewState = {
         baseFare: baseFare,
         normalTunnelFee: tunnelRes.normalFee,
         discountTunnelFee: tunnelRes.discountFee,
         detectedTunnels: tunnelRes.matched,
-        isPickupSZB: isPickupSZB
+        isPickupSZB: isPickupSZB,
+        effectiveFareMode: 'normal',
+        discountEligible: false,
+        estTotal: 0
     };
+    syncInlinePreviewPricingUI();
     _inlinePreviewDirty = false;
 }
 
@@ -4309,6 +4454,7 @@ function applyInlineRouteUpdate() {
         }
         var stopTexts = stopEls.map(function(s) { return stripTunnelSuffix(s.value.trim()); });
 
+        var prevFareMode = selectedFareMode;
         isShenzhenBay = _inlinePreviewState.isPickupSZB;
         currentBaseFare = _inlinePreviewState.baseFare;
         currentTunnelFee = _inlinePreviewState.normalTunnelFee;
@@ -4316,15 +4462,30 @@ function applyInlineRouteUpdate() {
         detectedTunnels = _inlinePreviewState.detectedTunnels.slice();
         selectedForcedTunnels = _inlineForcedTunnels.indexOf('屯門公路') >= 0 ? ['屯門公路'] : [];
 
+        var canUseDiscNow = isInlineHybridCarEligible() && _inlinePreviewState.discountEligible;
+        var nextFareMode = (canUseDiscNow && _inlinePreviewState.effectiveFareMode === 'discount') ? 'discount' : 'normal';
+        selectedFareMode = nextFareMode;
+        if (nextFareMode === 'discount' && !selectedCarName) {
+            selectedCarName = '豐田混能的士';
+            selectedCarNameEn = 'Toyota Hybrid Taxi';
+        }
+
         var switchedToNormalMsg = '';
-        if (selectedFareMode === 'discount') {
-            var discBase = Math.round(currentBaseFare * getDiscountRate());
-            if (discBase <= 100) {
-                selectedFareMode = 'normal';
-                switchedToNormalMsg = currentLang === 'en' ? ' (Switched to Standard Fare due to min. fare)' : '（新路線未達折扣門檻，已自動改為正價）';
+        if (prevFareMode === 'discount' && nextFareMode === 'normal') {
+            if (!canUseDiscNow && isInlineHybridCarEligible()) {
+                switchedToNormalMsg = currentLang === 'en'
+                    ? ' (Switched to Standard Fare due to min. fare)'
+                    : '（新路線未達折扣門檻，已自動改為正價）';
+            } else {
+                switchedToNormalMsg = currentLang === 'en'
+                    ? ' (Switched to Standard Fare)'
+                    : '（已改為正價按錶收費）';
             }
-        } else if (!selectedFareMode) {
-            selectedFareMode = 'normal';
+        } else if (prevFareMode !== 'discount' && nextFareMode === 'discount') {
+            var discName = getInlineDiscountLabelText(isShenzhenBay);
+            switchedToNormalMsg = currentLang === 'en'
+                ? (' (' + discName + ' applied)')
+                : ('（已套用' + discName + '）');
         }
 
         var cleanP = stripTunnelSuffix(pVal);
