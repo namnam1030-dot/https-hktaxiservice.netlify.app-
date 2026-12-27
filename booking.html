@@ -3700,8 +3700,7 @@ function applyInlineRouteUpdate() {
         closeInlineRouteModal();
 
         var fareDiffText = (oldFare > 0 && newFare > 0 && oldFare !== newFare)
-            ? ('
-' + (currentLang === 'en' ? 'Estimated Fare: HK$' + oldFare + ' → HK$' + newFare : '預計車費：HK$' + oldFare + ' → HK$' + newFare))
+            ? ('\n' + (currentLang === 'en' ? 'Estimated Fare: HK$' + oldFare + ' → HK$' + newFare : '預計車費：HK$' + oldFare + ' → HK$' + newFare))
             : '';
         showAppAlert((currentLang === 'en' ? 'Route updated!' : '路線已更新！') + fareDiffText + switchedToNormalMsg);
     })
