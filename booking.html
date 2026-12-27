@@ -2479,6 +2479,25 @@ function submitBooking(event) {
         return;
     }
     var isInternalVerified = !!(staffOrderSession && staffOrderSession.isStaffOrder && staffOrderSession.isAdmin);
+    if (editingBookingId && !isCarChangedByUser && (selectedCarName === '豐田混能的士' || selectedCarName === 'MAXUS MIFA 7')) {
+        try {
+            var origRaw = sessionStorage.getItem('taxiOriginalOrderData') || localStorage.getItem('taxiEditPrefillData');
+            var origObj = origRaw ? JSON.parse(origRaw) : null;
+            var origCarDisplay = String((origObj && origObj.carDisplayText) || '').trim();
+            if (origCarDisplay) {
+                if (origCarDisplay.indexOf('接受') >= 0 && origCarDisplay.indexOf('只接受') === -1) {
+                    upgradeChoice = true;
+                    submitBookingAfterUpgrade();
+                    return;
+                }
+                if (origCarDisplay.indexOf('只接受') >= 0) {
+                    upgradeChoice = false;
+                    submitBookingAfterUpgrade();
+                    return;
+                }
+            }
+        } catch(e) {}
+    }
     if (!(editingInstantOrderId && orderType === 'instant') && (selectedCarName === '豐田混能的士' || selectedCarName === 'MAXUS MIFA 7')) {
         showUpgradeModal(selectedCarName, passengerCount);
         return;
@@ -3005,9 +3024,18 @@ function goToEditRoute() {
     saveAllFormData();
     try {
         sessionStorage.setItem('returningFromResult', '1');
-        if (editingBookingId || editingInstantOrderId) {
-            sessionStorage.setItem('taxiEditingRouteFromBooking', '1');
-        }
+        sessionStorage.setItem('taxiEditingRouteFromBooking', '1');
+        sessionStorage.setItem('taxiRouteEditContext', JSON.stringify({
+            selectedCarName: selectedCarName || '',
+            selectedCarNameEn: selectedCarNameEn || selectedCarName || '',
+            selectedSurcharge: selectedSurcharge || 0,
+            selectedMinFare: selectedMinFare || 0,
+            selectedFeeMode: selectedFeeMode || '',
+            selectedFeeModeEn: selectedFeeModeEn || '',
+            selectedFareMode: selectedFareMode || '',
+            editingBookingId: editingBookingId || '',
+            editingInstantOrderId: editingInstantOrderId || ''
+        }));
     } catch(e) {}
     if (editingBookingId || editingInstantOrderId) {
         saveFormSnapshot(selectedCarName || '');
@@ -3029,6 +3057,7 @@ function cancelEditMode() {
             sessionStorage.removeItem('taxiRouteUpdatedInEdit');
         sessionStorage.removeItem('taxiEditingRouteFromBooking');
         sessionStorage.removeItem('taxiRouteUpdatedInEdit');
+        sessionStorage.removeItem('taxiRouteEditContext');
     } catch(e) {}
     isCarChangedByUser = false;
     clearAllFormData();
@@ -3102,6 +3131,11 @@ window.addEventListener('DOMContentLoaded', function() {
     if (!isInstantEdit && !editingBookingId && restoreAllFormData()) {
         console.log('[DOMContentLoaded] 已恢復所有表單資料');
     }
+    try {
+        sessionStorage.removeItem('taxiEditingRouteFromBooking');
+        sessionStorage.removeItem('taxiRouteEditContext');
+        sessionStorage.removeItem('taxiRouteUpdatedInEdit');
+    } catch(e) {}
 
     if (pickingFromFleet) {
         try {

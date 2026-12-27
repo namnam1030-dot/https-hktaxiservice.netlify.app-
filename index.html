@@ -531,6 +531,18 @@
         border-color: #000000 !important;
     }
 
+    /* ⭐ 方案 A：修改路線模式頂部提示列 */
+    #route-edit-mode-banner {
+        background-color: #F59E0B;
+        color: #000000;
+        border-bottom: 2px solid rgba(0, 0, 0, 0.25);
+    }
+    html.light-theme body #route-edit-mode-banner {
+        background-color: #FFF200 !important;
+        color: #000000 !important;
+        border-bottom: 2px solid #000000 !important;
+    }
+
 </style>
 </head>
 <body class="antialiased">
@@ -593,6 +605,19 @@
     </div>
 
     <main>
+    <div id="route-edit-mode-banner" class="hidden w-full px-3 py-2.5">
+        <div class="max-w-4xl mx-auto flex items-center justify-between gap-2 flex-wrap">
+            <div class="text-sm font-extrabold flex items-center gap-1.5 leading-snug">
+                <i class="fa-solid fa-pen-to-square"></i>
+                <span data-i18n="route_edit_banner_text">正在修改路線（原車款及收費模式會自動保留）</span>
+            </div>
+            <button type="button" onclick="cancelRouteEditAndReturnToBooking()" class="bg-black text-white font-bold px-3 py-1.5 rounded-lg text-xs cursor-pointer inline-flex items-center gap-1 shrink-0 shadow">
+                <i class="fa-solid fa-arrow-left"></i>
+                <span data-i18n="btn_return_to_order">返回原訂單</span>
+            </button>
+        </div>
+    </div>
+
     <div id="hero-banner" class="w-full px-0 bg-brand-dark border-b border-gray-800">
         <div class="max-w-4xl mx-auto px-4 py-3 text-center">
             <h1 class="text-lg md:text-xl font-extrabold text-white leading-relaxed" data-i18n-html="hero_title">
@@ -868,7 +893,7 @@
                     </div>
                 </div>
 
-                <div class="mt-4 grid grid-cols-2 gap-3">
+                <div id="normal-result-actions" class="mt-4 grid grid-cols-2 gap-3">
                     <button type="button" onclick="goToFleetPage()" id="fleet-btn" class="w-full text-base font-extrabold text-black bg-brand-yellow py-3 rounded-xl transition cursor-pointer inline-flex items-center justify-center gap-1.5 shadow-md">
                         <i class="fa-solid fa-car"></i> 豪華六座的士
                     </button>
@@ -877,6 +902,13 @@
                             <i class="fa-solid fa-calendar-check"></i> <span data-i18n="btn_quick_query">立即預約</span>
                         </span>
                         <span class="text-[16px] font-extrabold" data-i18n="btn_quick_query_note">預設豐田混能的士</span>
+                    </button>
+                </div>
+
+                <div id="edit-route-result-actions" class="hidden mt-4">
+                    <button type="button" onclick="applyNewRouteAndReturnToBooking()" class="w-full bg-brand-yellow text-black px-4 py-3.5 rounded-xl font-extrabold text-base transition cursor-pointer flex items-center justify-center gap-2 shadow-lg border border-black/30">
+                        <i class="fa-solid fa-circle-check text-lg"></i>
+                        <span data-i18n="btn_apply_new_route">套用新路線並返回訂單</span>
                     </button>
                 </div>
             </div>
@@ -1165,7 +1197,9 @@ function calculateAndGoToResult() {
     }
 
     function markRouteUpdatedAndRedirect() {
-        localStorage.removeItem('taxiBookingData');
+        if (!isRouteEditMode()) {
+            localStorage.removeItem('taxiBookingData');
+        }
         saveRouteDataToLocalStorage();
         try {
             sessionStorage.removeItem('taxi_selectedForcedTunnels');
@@ -1739,6 +1773,9 @@ var translations = {
         mifa_banner_title: "恭喜你獲得升級優惠！\n乘坐MIFA 7 豪華六座的士，",
         mifa_banner_sub: "滿 HK$250 即減 HK$50！",
         btn_quick_query_note: "預設豐田混能的士",
+        route_edit_banner_text: "正在修改路線（原車款及收費模式會自動保留）",
+        btn_return_to_order: "返回原訂單",
+        btn_apply_new_route: "套用新路線並返回訂單",
         lookup_btn: "查詢預約"
     },
     en: {
@@ -1829,6 +1866,9 @@ var translations = {
         mifa_banner_title: "Congratulations! You've got an upgrade offer!\nRide MAXUS MIFA 7 Luxury 6-Seater Taxi,",
         mifa_banner_sub: "Spend HK$250, save HK$50!",
         btn_quick_query_note: "Default: Toyota Hybrid Taxi",
+        route_edit_banner_text: "Editing Route (Vehicle & fare mode will be kept)",
+        btn_return_to_order: "Back to Order",
+        btn_apply_new_route: "Apply New Route & Return to Order",
         lookup_btn: "Search Booking"
     }
 };
@@ -2399,6 +2439,84 @@ function saveBookingDataToLocalStorage() {
     localStorage.setItem('taxiBookingData', JSON.stringify(data));
 }
 
+function isRouteEditMode() {
+    try {
+        return sessionStorage.getItem('taxiEditingRouteFromBooking') === '1';
+    } catch(e) { return false; }
+}
+
+function getRouteEditContext() {
+    try {
+        var raw = sessionStorage.getItem('taxiRouteEditContext');
+        return raw ? JSON.parse(raw) : null;
+    } catch(e) { return null; }
+}
+
+function getBookingReturnUrl() {
+    var ctx = getRouteEditContext() || {};
+    var editInstantId = '';
+    var editId = '';
+    try {
+        editInstantId = sessionStorage.getItem('taxiEditingInstantOrderId') || ctx.editingInstantOrderId || '';
+        editId = sessionStorage.getItem('taxiEditingBookingId') || ctx.editingBookingId || '';
+    } catch(e) {}
+    if (editInstantId) return 'booking.html?editInstant=' + encodeURIComponent(editInstantId);
+    if (editId) return 'booking.html?edit=' + encodeURIComponent(editId);
+    return 'booking.html';
+}
+
+function syncRouteEditModeUI() {
+    var editing = isRouteEditMode();
+    var banner = document.getElementById('route-edit-mode-banner');
+    var heroBanner = document.getElementById('hero-banner');
+    var lookupBtn = document.getElementById('lookup-float-btn');
+    var normalActions = document.getElementById('normal-result-actions');
+    var editActions = document.getElementById('edit-route-result-actions');
+    var mifaBanner = document.getElementById('mifa-discount-banner');
+
+    if (banner) banner.classList.toggle('hidden', !editing);
+    if (editing) {
+        if (heroBanner) heroBanner.classList.add('hidden');
+        if (lookupBtn) lookupBtn.classList.add('hidden');
+        if (normalActions) normalActions.classList.add('hidden');
+        if (editActions) editActions.classList.remove('hidden');
+        if (mifaBanner) mifaBanner.classList.add('hidden');
+    } else {
+        if (normalActions) normalActions.classList.remove('hidden');
+        if (editActions) editActions.classList.add('hidden');
+    }
+}
+
+function cancelRouteEditAndReturnToBooking() {
+    var targetUrl = getBookingReturnUrl();
+    try {
+        sessionStorage.removeItem('taxiEditingRouteFromBooking');
+        sessionStorage.removeItem('taxiRouteEditContext');
+        sessionStorage.removeItem('taxiRouteUpdatedInEdit');
+        sessionStorage.removeItem('returningFromResult');
+    } catch(e) {}
+    window.location.href = targetUrl;
+}
+
+function applyNewRouteAndReturnToBooking() {
+    if (!selectedFareMode) {
+        selectedFareMode = 'normal';
+        var normalCb = document.getElementById('fare-mode-normal');
+        if (normalCb) normalCb.checked = true;
+    }
+    if (!selectedCarName) {
+        selectCar('豐田混能的士', '標準收費・無附加費', 0, 0, 'Toyota Hybrid Taxi', 'Standard Fare · No Surcharge', true);
+    }
+    saveBookingDataToLocalStorage();
+    var targetUrl = getBookingReturnUrl();
+    try {
+        sessionStorage.setItem('taxiRouteUpdatedInEdit', '1');
+        sessionStorage.removeItem('taxiEditingRouteFromBooking');
+        sessionStorage.removeItem('taxiRouteEditContext');
+    } catch(e) {}
+    window.location.href = targetUrl;
+}
+
 function goBackToInput(fromPopState) {
     if (_tunnelDebounceTimer) {
         clearTimeout(_tunnelDebounceTimer);
@@ -2417,9 +2535,15 @@ function goBackToInput(fromPopState) {
     var lookupFloatBtn = document.getElementById('lookup-float-btn');
 
     if (resultSection) resultSection.classList.add('hidden');
-    if (heroBanner) heroBanner.classList.remove('hidden');
     if (calcSection) calcSection.classList.remove('hidden');
-    if (lookupFloatBtn) lookupFloatBtn.classList.remove('hidden');
+    if (isRouteEditMode()) {
+        if (heroBanner) heroBanner.classList.add('hidden');
+        if (lookupFloatBtn) lookupFloatBtn.classList.add('hidden');
+    } else {
+        if (heroBanner) heroBanner.classList.remove('hidden');
+        if (lookupFloatBtn) lookupFloatBtn.classList.remove('hidden');
+    }
+    syncRouteEditModeUI();
 
     restoreCalcFareButton();
 
@@ -3891,9 +4015,17 @@ function updateFareModeAvailability() {
     const discountLabelEl = document.querySelector('[data-i18n="fare_discount_label"]');
     if (discountLabelEl) discountLabelEl.innerText = getDiscountLabel();
 
+    const normalCheckbox = document.getElementById('fare-mode-normal');
     if (discountedBaseFare > 100) {
         if (discountContainer) { discountContainer.style.opacity = '1'; discountContainer.style.pointerEvents = 'auto'; }
         if (discountCheckbox) discountCheckbox.disabled = false;
+        if (selectedFareMode === 'discount') {
+            if (discountCheckbox) discountCheckbox.checked = true;
+            if (normalCheckbox) normalCheckbox.checked = false;
+        } else if (selectedFareMode === 'normal') {
+            if (normalCheckbox) normalCheckbox.checked = true;
+            if (discountCheckbox) discountCheckbox.checked = false;
+        }
     } else {
         if (discountContainer) { discountContainer.style.opacity = '0.5'; discountContainer.style.pointerEvents = 'none'; }
         if (discountCheckbox) discountCheckbox.disabled = true;
@@ -3913,7 +4045,7 @@ function updateMifaDiscountBanner() {
 
     var adjustedBase = Math.max(currentBaseFare, 80);
     var basePlusSurcharge = adjustedBase + 50;
-    var eligible = (basePlusSurcharge >= 250) && (selectedCarName !== 'MAXUS MIFA 7');
+    var eligible = !isRouteEditMode() && (basePlusSurcharge >= 250) && (selectedCarName !== 'MAXUS MIFA 7');
 
     if (eligible) {
         var discountFare = adjustedBase + currentTunnelFee;
@@ -4045,19 +4177,31 @@ function showResultViewInPage() {
     }
 
     const bookingData = loadBookingDataFromLocalStorage();
-    if (bookingData) {
-        selectedCarName = bookingData.selectedCarName || '';
-        selectedCarNameEn = bookingData.selectedCarNameEn || '';
-        selectedSurcharge = bookingData.selectedSurcharge || 0;
-        selectedMinFare = bookingData.selectedMinFare || 0;
-        selectedFeeMode = bookingData.selectedFeeMode || '';
-        selectedFeeModeEn = bookingData.selectedFeeModeEn || '';
-        selectedFareMode = bookingData.selectedFareMode || '';
-        currentBaseFare = bookingData.currentBaseFare || 0;
-        currentTunnelFee = bookingData.currentTunnelFee || 0;
-        currentDiscountTunnelFee = bookingData.currentDiscountTunnelFee || 0;
+    const editCtx = isRouteEditMode() ? getRouteEditContext() : null;
+    const savedPref = editCtx || bookingData;
+    if (savedPref) {
+        selectedCarName = savedPref.selectedCarName || '';
+        selectedCarNameEn = savedPref.selectedCarNameEn || savedPref.selectedCarName || '';
+        selectedSurcharge = savedPref.selectedSurcharge || 0;
+        selectedMinFare = savedPref.selectedMinFare || 0;
+        selectedFeeMode = savedPref.selectedFeeMode || '';
+        selectedFeeModeEn = savedPref.selectedFeeModeEn || '';
+        selectedFareMode = savedPref.selectedFareMode || (isRouteEditMode() ? 'normal' : '');
+        if (!editCtx && bookingData) {
+            currentBaseFare = bookingData.currentBaseFare || 0;
+            currentTunnelFee = bookingData.currentTunnelFee || 0;
+            currentDiscountTunnelFee = bookingData.currentDiscountTunnelFee || 0;
+        }
+    }
+    if (isRouteEditMode()) {
+        if (selectedCarName && selectedCarName !== '豐田混能的士' && selectedFareMode === 'discount') {
+            selectedFareMode = 'normal';
+        }
+        if (normalCb) normalCb.checked = (selectedFareMode === 'normal');
+        if (discountCb) discountCb.checked = (selectedFareMode === 'discount');
     }
 
+    syncRouteEditModeUI();
     applyLanguage();
     renderTunnelButtons();
 
@@ -4127,6 +4271,7 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 
     setupStopoverDragging();
+    syncRouteEditModeUI();
 
     // ⭐ 首屏算繪後喺背景預載 Google Maps SDK，客人一撳輸入框即彈搜尋建議
     if ('requestIdleCallback' in window) {
