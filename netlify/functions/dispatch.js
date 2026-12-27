@@ -1776,19 +1776,23 @@ async function findCalendarBookingEvent({ eventId, bookingId }) {
   return null;
 }
 
-async function deleteCalendarEventSafe({ eventId, bookingId } = {}) {
+async function deleteCalendarEventSafe({ eventId, bookingId, directEventId = false } = {}) {
   if (!googleApi || !process.env.GOOGLE_SERVICE_ACCOUNT || !process.env.GOOGLE_CALENDAR_ID) {
     return false;
   }
   try {
     const calendar = getCalendarClientSafe();
-    const targetEvent = await findCalendarBookingEvent({ eventId, bookingId });
-    if (!targetEvent || !targetEvent.id) return false;
+    let resolvedEventId = directEventId ? String(eventId || '').trim() : '';
+    if (!resolvedEventId) {
+      const targetEvent = await findCalendarBookingEvent({ eventId, bookingId });
+      if (!targetEvent || !targetEvent.id) return false;
+      resolvedEventId = targetEvent.id;
+    }
 
     try {
       await calendar.events.delete({
         calendarId: process.env.GOOGLE_CALENDAR_ID,
-        eventId: targetEvent.id
+        eventId: resolvedEventId
       });
       return true;
     } catch (delErr) {
@@ -5912,13 +5916,21 @@ exports.handler = async function (event) {
             body: JSON.stringify({ success: false, error: '測試帳戶與正式帳戶不可交叉取消預約單' })
           };
         }
-        await markBookingSyncStatus({ eventId: targetEv?.id || cleanEventId, bookingId: cleanBookingId, status: 'cancelled' });
+        const cancelMeta = { ...body };
+        Object.entries(priv).forEach(([k, v]) => {
+          if (v !== undefined && v !== null && String(v).trim() !== '') cancelMeta[k] = v;
+        });
+        const cancelTasks = [
+          markBookingSyncStatus({ eventId: targetEv?.id || cleanEventId, bookingId: cleanBookingId, status: 'cancelled' }),
+          cleanupExternalMessagesOnCancel(cancelMeta, 'booking', { isTest: targetEv ? isTestOrderEntity(targetEv) : isTestOrderEntity(cancelMeta), isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD, testRoute: String(priv.testRoute || cancelMeta.testRoute || '').trim().toLowerCase() }),
+          deleteCalendarEventSafe({ eventId: targetEv?.id || cleanEventId, bookingId: cleanBookingId, directEventId: Boolean(targetEv?.id) })
+        ];
         if (targetEv) {
           const formattedCancelBk = formatCalendarBookingEvent(targetEv);
           if (dbCancelLogs.length > 0) {
             formattedCancelBk.dispatchLogs = mergeBookingDispatchLogLists(dbCancelLogs, formattedCancelBk.dispatchLogs);
           }
-          await archiveCancelledBookingToSupabase(formattedCancelBk, cancelActorName, new Date().toISOString());
+          cancelTasks.push(archiveCancelledBookingToSupabase(formattedCancelBk, cancelActorName, new Date().toISOString()));
           const bkSt = String(formattedCancelBk.dispatchStatus || '').trim().toLowerCase();
           const wasBkInProg = Boolean(
             formattedCancelBk.assignedDriverName ||
@@ -5928,21 +5940,16 @@ exports.handler = async function (event) {
             ['assigned', 'claimed', 'matched', 'matching', 'shipped', 'contacted'].includes(bkSt)
           );
           if (wasBkInProg) {
-            await broadcastNewOrderPush(formattedCancelBk, {
-              orderType: 'booking',
-              isTest: isTestOrderEntity(targetEv),
-              isCancelled: true
-            }).catch(() => {});
+            cancelTasks.push(
+              broadcastNewOrderPush(formattedCancelBk, {
+                orderType: 'booking',
+                isTest: isTestOrderEntity(targetEv),
+                isCancelled: true
+              }).catch(() => {})
+            );
           }
         }
-        const cancelMeta = { ...body };
-        Object.entries(priv).forEach(([k, v]) => {
-          if (v !== undefined && v !== null && String(v).trim() !== '') cancelMeta[k] = v;
-        });
-        await Promise.allSettled([
-          cleanupExternalMessagesOnCancel(cancelMeta, 'booking', { isTest: targetEv ? isTestOrderEntity(targetEv) : isTestOrderEntity(cancelMeta), isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD, testRoute: String(priv.testRoute || cancelMeta.testRoute || '').trim().toLowerCase() }),
-          deleteCalendarEventSafe({ eventId: targetEv?.id || cleanEventId, bookingId: cleanBookingId })
-        ]);
+        await Promise.allSettled(cancelTasks);
 
         return {
           statusCode: 200,
@@ -6205,13 +6212,21 @@ exports.handler = async function (event) {
               body: JSON.stringify({ success: false, error: '測試帳戶與正式帳戶不可交叉取消預約單' })
             };
           }
-          await markBookingSyncStatus({ eventId: targetEv?.id || body.eventId, bookingId: bookingId, status: 'cancelled' });
+          const cancelMeta = { ...body };
+          Object.entries(priv).forEach(([k, v]) => {
+            if (v !== undefined && v !== null && String(v).trim() !== '') cancelMeta[k] = v;
+          });
+          const cancelTasks = [
+            markBookingSyncStatus({ eventId: targetEv?.id || body.eventId, bookingId: bookingId, status: 'cancelled' }),
+            cleanupExternalMessagesOnCancel(cancelMeta, 'booking', { isTest: targetEv ? isTestOrderEntity(targetEv) : isTestOrderEntity(cancelMeta), isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD, testRoute: String(priv.testRoute || cancelMeta.testRoute || '').trim().toLowerCase() }),
+            deleteCalendarEventSafe({ eventId: targetEv?.id || body.eventId, bookingId, directEventId: Boolean(targetEv?.id) })
+          ];
           if (targetEv) {
             const formattedCancelBk = formatCalendarBookingEvent(targetEv);
             if (dbCancelLogs.length > 0) {
               formattedCancelBk.dispatchLogs = mergeBookingDispatchLogLists(dbCancelLogs, formattedCancelBk.dispatchLogs);
             }
-            await archiveCancelledBookingToSupabase(formattedCancelBk, actorName, nowIso);
+            cancelTasks.push(archiveCancelledBookingToSupabase(formattedCancelBk, actorName, nowIso));
             const bkSt = String(formattedCancelBk.dispatchStatus || '').trim().toLowerCase();
             const wasBkInProg = Boolean(
               formattedCancelBk.assignedDriverName ||
@@ -6221,21 +6236,16 @@ exports.handler = async function (event) {
               ['assigned', 'claimed', 'matched', 'matching', 'shipped', 'contacted'].includes(bkSt)
             );
             if (wasBkInProg) {
-              await broadcastNewOrderPush(formattedCancelBk, {
-                orderType: 'booking',
-                isTest: isTestOrderEntity(targetEv),
-                isCancelled: true
-              }).catch(() => {});
+              cancelTasks.push(
+                broadcastNewOrderPush(formattedCancelBk, {
+                  orderType: 'booking',
+                  isTest: isTestOrderEntity(targetEv),
+                  isCancelled: true
+                }).catch(() => {})
+              );
             }
           }
-          const cancelMeta = { ...body };
-          Object.entries(priv).forEach(([k, v]) => {
-            if (v !== undefined && v !== null && String(v).trim() !== '') cancelMeta[k] = v;
-          });
-          await Promise.allSettled([
-            cleanupExternalMessagesOnCancel(cancelMeta, 'booking', { isTest: targetEv ? isTestOrderEntity(targetEv) : isTestOrderEntity(cancelMeta), isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD, testRoute: String(priv.testRoute || cancelMeta.testRoute || '').trim().toLowerCase() }),
-            deleteCalendarEventSafe({ eventId: targetEv?.id || body.eventId, bookingId })
-          ]);
+          await Promise.allSettled(cancelTasks);
           return {
             statusCode: 200,
             headers,
