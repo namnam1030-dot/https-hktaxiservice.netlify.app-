@@ -394,16 +394,14 @@
     #inline-discount-checkbox {
         width: 18px;
         height: 18px;
+        margin-top: 4px !important;
         accent-color: #FFF200;
     }
     #inline-discount-label,
-    #inline-discount-price {
-        font-size: 14px !important;
-        line-height: 1.35 !important;
-    }
+    #inline-discount-price,
     #inline-discount-note {
-        font-size: 12px !important;
-        line-height: 1.35 !important;
+        font-size: 18px !important;
+        line-height: 1.5 !important;
     }
     html.light-theme body #inline-discount-row {
         border-color: #D1D5DB !important;
@@ -423,6 +421,14 @@
     html.light-theme body #inline-discount-checkbox {
         accent-color: #000000;
         color-scheme: light !important;
+    }
+    #inline-sum-min-tag {
+        color: #EF4444 !important;
+        font-size: 18px !important;
+        line-height: 1.5 !important;
+    }
+    html.light-theme body #inline-sum-min-tag {
+        color: #DC2626 !important;
     }
     html.light-theme body #inline-tunnel-details {
         background-color: #F9FAFB !important;
@@ -884,6 +890,10 @@
                             <span id="inline-sum-dist-label" class="text-gray-400">距離／時間：</span>
                             <span id="inline-sum-dist-val" class="font-bold">-</span>
                         </div>
+                        <div id="inline-sum-base-row" class="hidden flex justify-between items-center">
+                            <span id="inline-sum-base-label" class="text-gray-400">跳錶基本收費：</span>
+                            <span id="inline-sum-base-val" class="font-bold">-</span>
+                        </div>
                         <div id="inline-sum-tunnel-row" class="hidden flex justify-between items-center">
                             <span id="inline-sum-tunnel-label" class="text-gray-400">途經隧道：</span>
                             <span id="inline-sum-tunnel-val" class="font-bold text-sky-400">-</span>
@@ -891,16 +901,19 @@
                         <label id="inline-discount-row" class="hidden flex items-start gap-2.5 pt-2 pb-1 border-t border-gray-800 cursor-pointer select-none">
                             <input type="checkbox" id="inline-discount-checkbox" onchange="onInlineDiscountToggle()" class="mt-0.5 rounded shrink-0 cursor-pointer">
                             <div class="flex-1 min-w-0">
-                                <div class="flex justify-between items-center gap-2">
+                                <div class="flex flex-wrap justify-between items-center gap-x-2 gap-y-0.5">
                                     <span id="inline-discount-label" class="font-bold text-white">八五折優惠</span>
                                     <span id="inline-discount-price" class="font-bold text-brand-yellow shrink-0">HK$ 0</span>
                                 </div>
                                 <div id="inline-discount-note" class="text-gray-400 mt-0.5">只限豐田混能的士・單程隧道費、免行李及寵物費</div>
                             </div>
                         </label>
-                        <div class="flex justify-between items-center pt-1 border-t border-gray-800">
+                        <div class="flex flex-wrap justify-between items-center gap-x-2 gap-y-0.5 pt-1 border-t border-gray-800">
                             <span id="inline-sum-fare-label" class="text-gray-300 font-bold">新預計車費：</span>
-                            <span id="inline-sum-fare-val" class="text-brand-yellow font-extrabold text-base">-</span>
+                            <span class="inline-flex items-baseline flex-wrap justify-end">
+                                <span id="inline-sum-fare-val" class="text-brand-yellow font-extrabold text-base">-</span>
+                                <span id="inline-sum-min-tag" class="hidden font-bold whitespace-nowrap">（最低消費）</span>
+                            </span>
                         </div>
                     </div>
                 </div>
@@ -3618,6 +3631,7 @@ function syncInlineModalLanguage() {
     setTxt('inline-route-options-title', '選擇路線方案：', 'Select Route:');
     setTxt('inline-tunnel-title', '選擇其他隧道（可多選）：', 'Select Tunnels (Multiple):');
     setTxt('inline-sum-dist-label', '距離／時間：', 'Distance / Time:');
+    setTxt('inline-sum-base-label', '跳錶基本收費：', 'Metered Base Fare:');
     setTxt('inline-sum-tunnel-label', '途經隧道：', 'Tunnels:');
     setTxt('inline-sum-fare-label', '新預計車費：', 'New Est. Fare:');
     setTxt('inline-btn-cancel', '取消', 'Cancel');
@@ -4132,14 +4146,18 @@ function inlineCalcFareBreakdown(baseFare, normalTunnelFee, discountTunnelFee, i
     var rate = isPickupSZB ? 0.9 : 0.85;
     var isHybrid = isInlineHybridCarEligible();
     var normalFare = 0;
+    var normalIsMinCharge = false;
     if (baseFare > 0) {
         if (isHybrid) {
+            normalIsMinCharge = (baseFare <= 100);
             normalFare = Math.max(baseFare, 100) + normalTunnelFee;
         } else if (selectedCarName === 'MAXUS MIFA 7') {
+            normalIsMinCharge = (baseFare <= 80);
             var adj = Math.max(baseFare, 80);
             var plus = adj + 50;
             normalFare = (plus >= 250 ? plus - 50 : plus) + normalTunnelFee;
         } else {
+            normalIsMinCharge = (baseFare <= 80);
             normalFare = Math.max(baseFare, 80) + selectedSurcharge + normalTunnelFee;
         }
     }
@@ -4150,6 +4168,7 @@ function inlineCalcFareBreakdown(baseFare, normalTunnelFee, discountTunnelFee, i
         isHybrid: isHybrid,
         rate: rate,
         normalFare: normalFare,
+        normalIsMinCharge: normalIsMinCharge,
         discountEligible: discountEligible,
         discountFare: discountFare
     };
@@ -4165,9 +4184,12 @@ function syncInlinePreviewPricingUI() {
     var discLabel = document.getElementById('inline-discount-label');
     var discPrice = document.getElementById('inline-discount-price');
     var discNote = document.getElementById('inline-discount-note');
+    var baseRow = document.getElementById('inline-sum-base-row');
+    var baseVal = document.getElementById('inline-sum-base-val');
     var tunRow = document.getElementById('inline-sum-tunnel-row');
     var tunVal = document.getElementById('inline-sum-tunnel-val');
     var fareEl = document.getElementById('inline-sum-fare-val');
+    var minTagEl = document.getElementById('inline-sum-min-tag');
 
     var effectiveMode = 'normal';
     if (discRow && discCb && discLabel && discPrice && discNote) {
@@ -4198,8 +4220,8 @@ function syncInlinePreviewPricingUI() {
                 discPrice.textContent = isEn ? 'Not Applicable' : '不適用';
                 discPrice.className = 'font-bold text-gray-400 shrink-0 is-na';
                 discNote.textContent = isEn
-                    ? 'Minimum fare not reached (Standard fare applied)'
-                    : '未達最低消費要求（已自動以正價計算）';
+                    ? 'Minimum fare not reached (Standard fare will apply)'
+                    : '未達最低消費要求（將自動以正價計算）';
             }
         }
     }
@@ -4215,10 +4237,20 @@ function syncInlinePreviewPricingUI() {
             tunRow.classList.add('hidden');
         }
     }
+    var isMinChargeNow = (effectiveMode === 'normal') && brk.normalIsMinCharge && st.baseFare > 0;
+    if (baseRow && baseVal) {
+        baseRow.classList.toggle('hidden', !isMinChargeNow);
+        baseVal.textContent = 'HK$ ' + st.baseFare;
+    }
     if (fareEl) fareEl.textContent = 'HK$ ' + activeTotal;
+    if (minTagEl) {
+        minTagEl.textContent = isEn ? '(Minimum Fare)' : '（最低消費）';
+        minTagEl.classList.toggle('hidden', !isMinChargeNow);
+    }
 
     st.effectiveFareMode = effectiveMode;
     st.discountEligible = brk.discountEligible;
+    st.isMinCharge = isMinChargeNow;
     st.estTotal = activeTotal;
 }
 
