@@ -1,7 +1,7 @@
 {
-  "versionCode": 5,
-  "versionName": "1.0.5",
-  "apkUrl": "https://hktaxiservice.netlify.app/hktaxi-driver.apk?v=5",
-  "notes": "新增機場航班埋閘粵語語音提示（「航班已埋閘，請準備接機」）",
+  "versionCode": 6,
+  "versionName": "1.0.6",
+  "apkUrl": "https://hktaxiservice.netlify.app/hktaxi-driver.apk?v=6",
+  "notes": "支援藍牙優先語音輸出模式，並於靜音時嚴格保持靜音，唔再強制借用鬧鐘聲道",
   "forceUpdate": false
 }
