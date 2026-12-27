@@ -2365,7 +2365,18 @@ function loadBookingDataFromLocalStorage() {
     return null;
 }
 
+function getEffectiveForcedTunnels() {
+    const detectedBaseNames = (Array.isArray(detectedTunnels) ? detectedTunnels : []).map(function(t) {
+        return String(t || '').replace(/×\d+$/, '').trim();
+    });
+    return (Array.isArray(selectedForcedTunnels) ? selectedForcedTunnels : []).filter(function(name) {
+        if (name === '屯門公路') return true;
+        return detectedBaseNames.indexOf(name) >= 0;
+    });
+}
+
 function saveBookingDataToLocalStorage() {
+    const effectiveForced = getEffectiveForcedTunnels();
     const data = {
         selectedCarName: selectedCarName,
         selectedCarNameEn: selectedCarNameEn,
@@ -2377,13 +2388,13 @@ function saveBookingDataToLocalStorage() {
         currentBaseFare: currentBaseFare,
         currentTunnelFee: currentTunnelFee,
         currentDiscountTunnelFee: currentDiscountTunnelFee,
-        selectedForcedTunnels: selectedForcedTunnels,
+        selectedForcedTunnels: effectiveForced,
         detectedTunnels: detectedTunnels,
         pickup: routeData ? routeData.pickup : '',
         dropoff: routeData ? routeData.dropoff : '',
         stopovers: routeData ? routeData.stopovers : []
     };
-    sessionStorage.setItem('taxi_selectedForcedTunnels', JSON.stringify(selectedForcedTunnels));
+    sessionStorage.setItem('taxi_selectedForcedTunnels', JSON.stringify(effectiveForced));
     sessionStorage.setItem('taxi_detectedTunnels', JSON.stringify(detectedTunnels));
     localStorage.setItem('taxiBookingData', JSON.stringify(data));
 }
@@ -2923,6 +2934,9 @@ function toggleTunnel(name) {
         selectedForcedTunnels.push(name);
     }
     renderTunnelButtons();
+    try {
+        sessionStorage.setItem('taxi_selectedForcedTunnels', JSON.stringify(getEffectiveForcedTunnels()));
+    } catch(e) {}
     if (_tunnelDebounceTimer) clearTimeout(_tunnelDebounceTimer);
     _tunnelDebounceTimer = setTimeout(() => {
         _tunnelDebounceTimer = null;
