@@ -239,6 +239,60 @@
         display: none; align-items: center; justify-content: center; padding: 1rem;
     }
     #custom-alert-modal.show { display: flex !important; }
+
+    /* ⭐ 方案 B：原地修改路線彈窗樣式 */
+    .pac-container {
+        background-color: #1E1E1E !important;
+        color: #ffffff !important;
+        border: 1px solid #333 !important;
+        border-radius: 0.5rem !important;
+        font-family: 'PingFang HK', 'Microsoft JhengHei', sans-serif !important;
+        box-shadow: 0 10px 25px rgba(0, 0, 0, 0.6) !important;
+        z-index: 999999 !important;
+        max-width: calc(100% - 16px) !important;
+        margin-top: 6px !important;
+        pointer-events: auto !important;
+    }
+    .pac-item {
+        color: #ccc !important;
+        border-top: 1px solid #333 !important;
+        padding: 12px 14px !important;
+        cursor: pointer !important;
+        min-height: 44px !important;
+        display: flex !important;
+        align-items: center !important;
+        font-size: 16px !important;
+    }
+    .pac-item:hover { background-color: #333 !important; }
+    .pac-item-query { color: #FFF200 !important; font-size: 16px !important; font-weight: 600 !important; }
+    html.light-theme body .pac-container {
+        background-color: #FFFFFF !important;
+        color: #000000 !important;
+        border-color: #D1D5DB !important;
+    }
+    html.light-theme body .pac-item { color: #374151 !important; border-top-color: #E5E7EB !important; }
+    html.light-theme body .pac-item:hover { background-color: #F3F4F6 !important; }
+    html.light-theme body .pac-item-query { color: #000000 !important; font-weight: 700 !important; }
+
+    html.light-theme body #inline-route-modal > div {
+        background-color: #FFFFFF !important;
+        border-color: #000000 !important;
+        color: #000000 !important;
+    }
+    html.light-theme body #inline-route-modal h3,
+    html.light-theme body #inline-route-modal label {
+        color: #000000 !important;
+    }
+    html.light-theme body #inline-route-modal input {
+        background-color: #FFFFFF !important;
+        border-color: #D1D5DB !important;
+        color: #000000 !important;
+    }
+    html.light-theme body #inline-route-modal .inline-route-subbtn {
+        background-color: #FFF200 !important;
+        color: #000000 !important;
+        border-color: #000000 !important;
+    }
     #custom-alert-box {
         background: #161616; border: 2px solid #FFF200; border-radius: 1rem;
         padding: 1.5rem; max-width: 24rem; width: 100%; text-align: center;
@@ -579,6 +633,91 @@
 
         <p class="text-xs text-gray-600" data-i18n="footer_copy">© 2026 版權所有。網約車平台 | 車隊的士 | 星群的士 | 樂行的士 | Joie Taxi | Big Boss | 大黃鋒 | Big Bee | 八五折的士</p>
     </footer>
+
+    <!-- ⭐ 方案 B：原地修改路線彈窗（零跳頁） -->
+    <div id="inline-route-modal" class="hidden fixed inset-0 z-[260] bg-black/85 flex items-center justify-center p-3 overflow-y-auto">
+        <div class="bg-brand-gray border-2 border-brand-yellow rounded-2xl p-5 max-w-md w-full relative shadow-2xl my-auto">
+            <button type="button" onclick="closeInlineRouteModal()" aria-label="關閉" title="關閉" class="absolute top-3 right-3 text-gray-400 hover:text-white text-xl cursor-pointer">
+                <i class="fa-solid fa-xmark"></i>
+            </button>
+            <h3 class="text-lg font-extrabold text-white mb-3 flex items-center gap-2">
+                <i class="fa-solid fa-route text-brand-yellow"></i>
+                <span id="inline-route-modal-title">修改路線</span>
+            </h3>
+
+            <div class="space-y-2.5 text-sm">
+                <div>
+                    <div class="flex justify-between items-center mb-1">
+                        <label class="text-xs font-bold text-gray-300" id="inline-label-pickup">起點</label>
+                        <button type="button" onclick="swapInlineRouteLocations()" class="inline-route-subbtn bg-brand-yellow/10 border border-brand-yellow/40 hover:bg-brand-yellow hover:text-black text-brand-yellow px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer flex items-center gap-1">
+                            <i class="fa-solid fa-arrow-right-arrow-left"></i> <span id="inline-btn-swap">對調</span>
+                        </button>
+                    </div>
+                    <div class="relative flex items-center">
+                        <input type="text" id="inline-pickup" autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="輸入起點..." class="w-full bg-brand-dark border border-gray-700 rounded-xl py-2 px-3 pr-9 text-white text-sm focus:outline-none focus:border-brand-yellow" oninput="onInlineRouteInput('inline-pickup', 'inline-clear-pickup')">
+                        <button type="button" id="inline-clear-pickup" onclick="clearInlineRouteInput('inline-pickup', 'inline-clear-pickup')" class="hidden absolute right-2.5 text-gray-400 hover:text-white text-sm cursor-pointer p-1">
+                            <i class="fa-solid fa-xmark"></i>
+                        </button>
+                    </div>
+                </div>
+
+                <div>
+                    <div class="flex justify-between items-center mb-1">
+                        <label class="text-xs font-bold text-gray-300" id="inline-label-stopover">中途站 (最多3個)</label>
+                        <button type="button" id="inline-add-stop-btn" onclick="addInlineStopoverField()" class="inline-route-subbtn bg-brand-yellow/10 border border-brand-yellow/40 hover:bg-brand-yellow hover:text-black text-brand-yellow px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer flex items-center gap-1">
+                            <i class="fa-solid fa-plus"></i> <span id="inline-btn-add-stop">增加中途站</span>
+                        </button>
+                    </div>
+                    <div id="inline-stop-wrap-1" class="hidden flex items-center gap-1.5 mb-2">
+                        <div class="relative flex items-center w-full">
+                            <input type="text" id="inline-stop-1" autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="輸入中途站 1..." class="w-full bg-brand-dark border border-gray-700 rounded-xl py-2 px-3 pr-9 text-white text-sm focus:outline-none focus:border-brand-yellow" oninput="onInlineRouteInput('inline-stop-1', 'inline-clear-stop-1')">
+                            <button type="button" id="inline-clear-stop-1" onclick="clearInlineRouteInput('inline-stop-1', 'inline-clear-stop-1')" class="hidden absolute right-2.5 text-gray-400 hover:text-white text-sm cursor-pointer p-1"><i class="fa-solid fa-xmark"></i></button>
+                        </div>
+                        <button type="button" onclick="removeInlineStopoverField(1)" class="bg-brand-dark border border-red-500/50 text-red-400 px-3 py-2 rounded-xl text-xs cursor-pointer shrink-0"><i class="fa-solid fa-minus"></i></button>
+                    </div>
+                    <div id="inline-stop-wrap-2" class="hidden flex items-center gap-1.5 mb-2">
+                        <div class="relative flex items-center w-full">
+                            <input type="text" id="inline-stop-2" autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="輸入中途站 2..." class="w-full bg-brand-dark border border-gray-700 rounded-xl py-2 px-3 pr-9 text-white text-sm focus:outline-none focus:border-brand-yellow" oninput="onInlineRouteInput('inline-stop-2', 'inline-clear-stop-2')">
+                            <button type="button" id="inline-clear-stop-2" onclick="clearInlineRouteInput('inline-stop-2', 'inline-clear-stop-2')" class="hidden absolute right-2.5 text-gray-400 hover:text-white text-sm cursor-pointer p-1"><i class="fa-solid fa-xmark"></i></button>
+                        </div>
+                        <button type="button" onclick="removeInlineStopoverField(2)" class="bg-brand-dark border border-red-500/50 text-red-400 px-3 py-2 rounded-xl text-xs cursor-pointer shrink-0"><i class="fa-solid fa-minus"></i></button>
+                    </div>
+                    <div id="inline-stop-wrap-3" class="hidden flex items-center gap-1.5">
+                        <div class="relative flex items-center w-full">
+                            <input type="text" id="inline-stop-3" autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="輸入中途站 3..." class="w-full bg-brand-dark border border-gray-700 rounded-xl py-2 px-3 pr-9 text-white text-sm focus:outline-none focus:border-brand-yellow" oninput="onInlineRouteInput('inline-stop-3', 'inline-clear-stop-3')">
+                            <button type="button" id="inline-clear-stop-3" onclick="clearInlineRouteInput('inline-stop-3', 'inline-clear-stop-3')" class="hidden absolute right-2.5 text-gray-400 hover:text-white text-sm cursor-pointer p-1"><i class="fa-solid fa-xmark"></i></button>
+                        </div>
+                        <button type="button" onclick="removeInlineStopoverField(3)" class="bg-brand-dark border border-red-500/50 text-red-400 px-3 py-2 rounded-xl text-xs cursor-pointer shrink-0"><i class="fa-solid fa-minus"></i></button>
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block text-xs font-bold text-gray-300 mb-1" id="inline-label-dropoff">目的地</label>
+                    <div class="relative flex items-center">
+                        <input type="text" id="inline-dropoff" autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="輸入目的地..." class="w-full bg-brand-dark border border-gray-700 rounded-xl py-2 px-3 pr-9 text-white text-sm focus:outline-none focus:border-brand-yellow" oninput="onInlineRouteInput('inline-dropoff', 'inline-clear-dropoff')">
+                        <button type="button" id="inline-clear-dropoff" onclick="clearInlineRouteInput('inline-dropoff', 'inline-clear-dropoff')" class="hidden absolute right-2.5 text-gray-400 hover:text-white text-sm cursor-pointer p-1">
+                            <i class="fa-solid fa-xmark"></i>
+                        </button>
+                    </div>
+                </div>
+
+                <p id="inline-route-status" class="text-xs text-red-400 min-h-[1.25rem]"></p>
+
+                <div class="flex gap-2 pt-1">
+                    <button type="button" onclick="closeInlineRouteModal()" class="w-2/5 bg-gray-700 text-white font-bold py-2.5 rounded-xl text-xs cursor-pointer" id="inline-btn-cancel">取消</button>
+                    <button type="button" id="inline-route-apply-btn" onclick="applyInlineRouteUpdate()" class="w-3/5 bg-brand-yellow text-black font-extrabold py-2.5 rounded-xl text-xs cursor-pointer flex items-center justify-center gap-1.5 shadow">
+                        <i class="fa-solid fa-check"></i> <span id="inline-btn-apply">更新路線及車費</span>
+                    </button>
+                </div>
+
+                <div class="text-center pt-1">
+                    <button type="button" onclick="goToFullMapEditRoute()" class="text-xs text-gray-400 hover:text-brand-yellow underline cursor-pointer" id="inline-btn-fullmap">
+                        需要睇地圖／手動揀隧道？前往地圖頁
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
 
     <div id="edit-too-late-modal" class="hidden fixed inset-0 z-[999] bg-black/85 flex items-center justify-center p-4">
         <div class="bg-brand-gray border-2 border-red-500 rounded-2xl p-6 max-w-sm w-full text-center relative">
@@ -3020,7 +3159,265 @@ function applyLookupResultIfAny() {
     } catch(e) { console.error('[Lookup] 預填失敗：', e); return false; }
 }
 
+/* ============================================
+   ⭐ 方案 B：原地彈窗修改路線（免跳頁，即時重計車費與隧道）
+   ============================================ */
+var _inlineMapsLoadPromise = null;
+var _inlineAcInitialized = false;
+var _inlineDirectionsService = null;
+var _inlineGeocoder = null;
+var _inlineStopCount = 0;
+
+var INLINE_HARBOUR_TUNNELS = ['紅隧', '東隧', '西隧'];
+var INLINE_TUNNEL_DB = [
+    { name: "紅隧 (連回程)", shortName: "紅隧", fee: 50, discountFee: 25, lat: 22.2896118, lng: 114.1823943, radius: 300 },
+    { name: "東隧 (連回程)", shortName: "東隧", fee: 50, discountFee: 25, lat: 22.294889, lng: 114.22223, radius: 300 },
+    { name: "西隧 (連回程)", shortName: "西隧", fee: 50, discountFee: 25, lat: 22.2940599, lng: 114.150204, radius: 300 },
+    {
+        name: "中九龍繞道", shortName: "中九龍", fee: 8, discountFee: 8, lat: 22.318000, lng: 114.185500, radius: 150,
+        directionalPairs: [
+            { start: { lat: 22.318722, lng: 114.196694 }, end: { lat: 22.310889, lng: 114.164472 }, radius: 150 },
+            { start: { lat: 22.311194, lng: 114.164500 }, end: { lat: 22.318694, lng: 114.196000 }, radius: 150 }
+        ]
+    },
+    { name: "香港仔隧道", shortName: "香港仔", fee: 8, discountFee: 8, lat: 22.2614503, lng: 114.1799975, radius: 300 },
+    { name: "大老山隧道", shortName: "大老山", fee: 20, discountFee: 20, lat: 22.368694, lng: 114.212944, radius: 500 },
+    { name: "獅子山隧道", shortName: "獅隧", fee: 8, discountFee: 8, lat: 22.3527046, lng: 114.1764997, radius: 300 },
+    { name: "尖山隧道", shortName: "尖山", fee: 8, discountFee: 8, lat: 22.3523498, lng: 114.159581, radius: 200 },
+    { name: "城門隧道", shortName: "城隧", fee: 8, discountFee: 8, lat: 22.3764988, lng: 114.1487468, radius: 300 },
+    { name: "屯赤隧道", shortName: "屯赤", fee: 0, discountFee: 0, lat: 22.3545000, lng: 113.9500000, radius: 800 },
+    { name: "大欖隧道", shortName: "大欖", fee: 28, discountFee: 28, lat: 22.3953506, lng: 114.0615077, radius: 500 }
+];
+
+function loadInlineGoogleMaps() {
+    if (window.google && google.maps && google.maps.places && google.maps.geometry) {
+        initInlineAutocompletes();
+        return Promise.resolve();
+    }
+    if (_inlineMapsLoadPromise) return _inlineMapsLoadPromise;
+    _inlineMapsLoadPromise = new Promise(function(resolve, reject) {
+        var script = document.createElement('script');
+        script.src = 'https://maps.googleapis.com/maps/api/js?key=AIzaSyA_96kRHBq2ydwohDfpmUhdDNIPOgZQSL0&libraries=places,geometry&language=zh-HK';
+        script.async = true;
+        script.defer = true;
+        script.onload = function() {
+            initInlineAutocompletes();
+            resolve();
+        };
+        script.onerror = function() {
+            _inlineMapsLoadPromise = null;
+            reject(new Error('Google Maps load failed'));
+        };
+        document.head.appendChild(script);
+    });
+    return _inlineMapsLoadPromise;
+}
+
+function initInlineAutocompletes() {
+    if (_inlineAcInitialized || !window.google || !google.maps.places) return;
+    _inlineAcInitialized = true;
+    var hkBounds = new google.maps.LatLngBounds(
+        new google.maps.LatLng(22.15, 113.83),
+        new google.maps.LatLng(22.58, 114.50)
+    );
+    var opts = { bounds: hkBounds, componentRestrictions: { country: 'hk' }, fields: ['place_id', 'formatted_address', 'geometry', 'name'] };
+    var pairs = [
+        ['inline-pickup', 'inline-clear-pickup'],
+        ['inline-dropoff', 'inline-clear-dropoff'],
+        ['inline-stop-1', 'inline-clear-stop-1'],
+        ['inline-stop-2', 'inline-clear-stop-2'],
+        ['inline-stop-3', 'inline-clear-stop-3']
+    ];
+    pairs.forEach(function(pair) {
+        var el = document.getElementById(pair[0]);
+        if (!el) return;
+        var ac = new google.maps.places.Autocomplete(el, opts);
+        ac.addListener('place_changed', function() {
+            var place = ac.getPlace();
+            el._suppressClear = true;
+            if (place && place.place_id) el.dataset.placeId = place.place_id;
+            else delete el.dataset.placeId;
+            if (place && place.geometry && place.geometry.location) {
+                el.dataset.lat = place.geometry.location.lat();
+                el.dataset.lng = place.geometry.location.lng();
+            } else {
+                delete el.dataset.lat;
+                delete el.dataset.lng;
+            }
+            toggleInlineClearBtn(pair[0], pair[1]);
+            setTimeout(function() { el._suppressClear = false; }, 350);
+        });
+    });
+}
+
+function toggleInlineClearBtn(inputId, btnId) {
+    var el = document.getElementById(inputId);
+    var btn = document.getElementById(btnId);
+    if (el && btn) btn.classList.toggle('hidden', !el.value.trim());
+}
+
+function onInlineRouteInput(inputId, btnId) {
+    var el = document.getElementById(inputId);
+    if (el && !el._suppressClear) {
+        delete el.dataset.placeId;
+        delete el.dataset.lat;
+        delete el.dataset.lng;
+    }
+    toggleInlineClearBtn(inputId, btnId);
+}
+
+function clearInlineRouteInput(inputId, btnId) {
+    var el = document.getElementById(inputId);
+    if (el) {
+        el.value = '';
+        delete el.dataset.placeId;
+        delete el.dataset.lat;
+        delete el.dataset.lng;
+        toggleInlineClearBtn(inputId, btnId);
+        el.focus();
+    }
+}
+
+function swapInlineRouteLocations() {
+    var p = document.getElementById('inline-pickup');
+    var d = document.getElementById('inline-dropoff');
+    if (!p || !d) return;
+    var tv = p.value, tid = p.dataset.placeId || '', tlat = p.dataset.lat || '', tlng = p.dataset.lng || '';
+    p.value = d.value; d.value = tv;
+    if (d.dataset.placeId) p.dataset.placeId = d.dataset.placeId; else delete p.dataset.placeId;
+    if (d.dataset.lat) p.dataset.lat = d.dataset.lat; else delete p.dataset.lat;
+    if (d.dataset.lng) p.dataset.lng = d.dataset.lng; else delete p.dataset.lng;
+    if (tid) d.dataset.placeId = tid; else delete d.dataset.placeId;
+    if (tlat) d.dataset.lat = tlat; else delete d.dataset.lat;
+    if (tlng) d.dataset.lng = tlng; else delete d.dataset.lng;
+    toggleInlineClearBtn('inline-pickup', 'inline-clear-pickup');
+    toggleInlineClearBtn('inline-dropoff', 'inline-clear-dropoff');
+}
+
+function addInlineStopoverField() {
+    if (_inlineStopCount >= 3) return;
+    _inlineStopCount++;
+    var wrap = document.getElementById('inline-stop-wrap-' + _inlineStopCount);
+    if (wrap) wrap.classList.remove('hidden');
+    if (_inlineStopCount >= 3) {
+        var btn = document.getElementById('inline-add-stop-btn');
+        if (btn) btn.classList.add('hidden');
+    }
+}
+
+function removeInlineStopoverField(index) {
+    var vals = [];
+    for (var i = 1; i <= 3; i++) {
+        var el = document.getElementById('inline-stop-' + i);
+        var wrap = document.getElementById('inline-stop-wrap-' + i);
+        if (el && wrap && !wrap.classList.contains('hidden')) {
+            vals.push({ val: el.value, pid: el.dataset.placeId || '', lat: el.dataset.lat || '', lng: el.dataset.lng || '' });
+        }
+    }
+    vals.splice(index - 1, 1);
+    for (var j = 1; j <= 3; j++) {
+        var el2 = document.getElementById('inline-stop-' + j);
+        var wrap2 = document.getElementById('inline-stop-wrap-' + j);
+        if (!el2 || !wrap2) continue;
+        var item = vals[j - 1];
+        if (item) {
+            el2.value = item.val;
+            if (item.pid) el2.dataset.placeId = item.pid; else delete el2.dataset.placeId;
+            if (item.lat) el2.dataset.lat = item.lat; else delete el2.dataset.lat;
+            if (item.lng) el2.dataset.lng = item.lng; else delete el2.dataset.lng;
+            wrap2.classList.remove('hidden');
+        } else {
+            el2.value = '';
+            delete el2.dataset.placeId; delete el2.dataset.lat; delete el2.dataset.lng;
+            wrap2.classList.add('hidden');
+        }
+        toggleInlineClearBtn('inline-stop-' + j, 'inline-clear-stop-' + j);
+    }
+    _inlineStopCount = vals.length;
+    var addBtn = document.getElementById('inline-add-stop-btn');
+    if (addBtn) addBtn.classList.remove('hidden');
+}
+
+function syncInlineModalLanguage() {
+    var isEn = currentLang === 'en';
+    var setTxt = function(id, zh, en) { var el = document.getElementById(id); if (el) el.textContent = isEn ? en : zh; };
+    setTxt('inline-route-modal-title', '修改路線', 'Edit Route');
+    setTxt('inline-label-pickup', '起點', 'Pickup');
+    setTxt('inline-btn-swap', '對調', 'Swap');
+    setTxt('inline-label-stopover', '中途站 (最多3個)', 'Stopovers (Max 3)');
+    setTxt('inline-btn-add-stop', '增加中途站', 'Add Stopover');
+    setTxt('inline-label-dropoff', '目的地', 'Destination');
+    setTxt('inline-btn-cancel', '取消', 'Cancel');
+    setTxt('inline-btn-apply', '更新路線及車費', 'Update Route & Fare');
+    setTxt('inline-btn-fullmap', '需要睇地圖／手動揀隧道？前往地圖頁', 'Need map / manual tunnel selection? Open map');
+}
+
 function goToEditRoute() {
+    var modal = document.getElementById('inline-route-modal');
+    if (!modal) { goToFullMapEditRoute(); return; }
+
+    syncInlineModalLanguage();
+    var rd = loadRouteDataFromLocalStorage() || {};
+    var pEl = document.getElementById('inline-pickup');
+    var dEl = document.getElementById('inline-dropoff');
+    var statusEl = document.getElementById('inline-route-status');
+    if (statusEl) statusEl.textContent = '';
+
+    if (pEl) {
+        pEl.value = stripTunnelSuffix(rd.pickup || '');
+        if (rd.pickupPlaceId) pEl.dataset.placeId = rd.pickupPlaceId; else delete pEl.dataset.placeId;
+        if (rd.pickupLat != null && rd.pickupLng != null) { pEl.dataset.lat = rd.pickupLat; pEl.dataset.lng = rd.pickupLng; }
+        else { delete pEl.dataset.lat; delete pEl.dataset.lng; }
+        toggleInlineClearBtn('inline-pickup', 'inline-clear-pickup');
+    }
+    if (dEl) {
+        dEl.value = stripTunnelSuffix(rd.dropoff || '');
+        if (rd.dropoffPlaceId) dEl.dataset.placeId = rd.dropoffPlaceId; else delete dEl.dataset.placeId;
+        if (rd.dropoffLat != null && rd.dropoffLng != null) { dEl.dataset.lat = rd.dropoffLat; dEl.dataset.lng = rd.dropoffLng; }
+        else { delete dEl.dataset.lat; delete dEl.dataset.lng; }
+        toggleInlineClearBtn('inline-dropoff', 'inline-clear-dropoff');
+    }
+
+    _inlineStopCount = 0;
+    var stops = Array.isArray(rd.stopovers) ? rd.stopovers : [];
+    for (var i = 1; i <= 3; i++) {
+        var sEl = document.getElementById('inline-stop-' + i);
+        var sWrap = document.getElementById('inline-stop-wrap-' + i);
+        if (!sEl || !sWrap) continue;
+        if (stops[i - 1]) {
+            sEl.value = stripTunnelSuffix(stops[i - 1]);
+            var spid = (rd.stopoverPlaceIds || [])[i - 1];
+            var slat = (rd.stopoverLats || [])[i - 1];
+            var slng = (rd.stopoverLngs || [])[i - 1];
+            if (spid) sEl.dataset.placeId = spid; else delete sEl.dataset.placeId;
+            if (slat != null && slng != null) { sEl.dataset.lat = slat; sEl.dataset.lng = slng; }
+            else { delete sEl.dataset.lat; delete sEl.dataset.lng; }
+            sWrap.classList.remove('hidden');
+            _inlineStopCount = i;
+        } else {
+            sEl.value = '';
+            delete sEl.dataset.placeId; delete sEl.dataset.lat; delete sEl.dataset.lng;
+            sWrap.classList.add('hidden');
+        }
+        toggleInlineClearBtn('inline-stop-' + i, 'inline-clear-stop-' + i);
+    }
+    var addBtn = document.getElementById('inline-add-stop-btn');
+    if (addBtn) addBtn.classList.toggle('hidden', _inlineStopCount >= 3);
+
+    modal.classList.remove('hidden');
+    document.body.style.overflow = 'hidden';
+    loadInlineGoogleMaps().catch(function() {});
+}
+
+function closeInlineRouteModal() {
+    var modal = document.getElementById('inline-route-modal');
+    if (modal) modal.classList.add('hidden');
+    document.body.style.overflow = '';
+    document.querySelectorAll('.pac-container').forEach(function(pc) { pc.style.display = 'none'; });
+}
+
+function goToFullMapEditRoute() {
+    closeInlineRouteModal();
     saveAllFormData();
     try {
         sessionStorage.setItem('returningFromResult', '1');
@@ -3041,6 +3438,282 @@ function goToEditRoute() {
         saveFormSnapshot(selectedCarName || '');
     }
     window.location.href = 'index.html';
+}
+
+function inlineNormalizeLocation(loc, isPickup) {
+    if (!loc) return '';
+    var trimmed = String(loc).trim();
+    if (/二號客運大樓|二号客运大楼|機場t2|机场t2|terminal\s*2/i.test(trimmed)) return new google.maps.LatLng(22.316333, 113.937611);
+    if (/一號客運大樓|一号客运大楼|機場t1|机场t1|terminal\s*1|hkia/i.test(trimmed)) return new google.maps.LatLng(22.315500, 113.936361);
+    var cleaned = trimmed.replace(/[\s\-\(\)（）,，。\.、]/g, '');
+    var airportPickup = ['機場','机场','香港國際機場','香港国际机场','赤鱲角機場','赤鱲角机场','赤腊角机场','機場1號停車場','机场1号停车场','機場一號停車場','机场一号停车场','機場2號停車場','机场2号停车场','機場二號停車場','机场二号停车场'];
+    if (isPickup && airportPickup.indexOf(cleaned) >= 0) return new google.maps.LatLng(22.313625, 113.936071);
+    var airportDropoff = ['機場','机场','香港國際機場','香港国际机场','赤鱲角機場','赤鱲角机场','赤腊角机场'];
+    if (!isPickup && airportDropoff.indexOf(cleaned) >= 0) return new google.maps.LatLng(22.315500, 113.936361);
+    if (trimmed.indexOf('迪士尼') >= 0) return '迪士尼樂園度假區的士站';
+    if (/香園圍|香园围|蓮塘|莲塘/.test(trimmed)) return new google.maps.LatLng(22.551972, 114.153694);
+    if (/皇崗|皇岗/.test(trimmed)) return isPickup ? new google.maps.LatLng(22.518139, 114.070583) : new google.maps.LatLng(22.518611, 114.070361);
+    if (/深圳灣|深圳湾|shenzhen\s*bay/i.test(trimmed)) return new google.maps.LatLng(22.475889, 113.955944);
+    if (trimmed.indexOf('愉景灣') >= 0) return '愉景灣的士站';
+    if (trimmed.indexOf('落馬洲') >= 0) return '落馬洲支線出入境管制站';
+    return trimmed;
+}
+
+function inlineCalculateTaxiBaseFare(km) {
+    if (km <= 0) return 0;
+    if (km <= 2) return 29;
+    var fare = 29;
+    var rem = km - 2;
+    if (rem <= 7) {
+        fare += Math.ceil((rem * 1000) / 200) * 2.1;
+    } else {
+        fare += 35 * 2.1;
+        fare += Math.ceil(((rem - 7) * 1000) / 200) * 1.4;
+    }
+    return Math.round(fare);
+}
+
+function inlineCheckTunnels(route) {
+    var matched = [], normalFee = 0, discountFee = 0, harbourCount = 0;
+    if (!window.google || !google.maps.geometry || !route) {
+        return { matched: matched, normalFee: 0, discountFee: 0 };
+    }
+    var legPointSets = [];
+    if (route.legs && route.legs.length > 0) {
+        route.legs.forEach(function(leg) {
+            var pts = [];
+            if (leg.start_location) pts.push(leg.start_location);
+            if (leg.steps) leg.steps.forEach(function(step) { if (step.path) step.path.forEach(function(p) { pts.push(p); }); });
+            if (leg.end_location) pts.push(leg.end_location);
+            if (pts.length > 0) legPointSets.push(pts);
+        });
+    }
+    var counts = {};
+    legPointSets.forEach(function(pts) {
+        INLINE_TUNNEL_DB.forEach(function(tunnel) {
+            var hit = false;
+            if (Array.isArray(tunnel.directionalPairs)) {
+                hit = tunnel.directionalPairs.some(function(pair) {
+                    var sLL = new google.maps.LatLng(pair.start.lat, pair.start.lng);
+                    var eLL = new google.maps.LatLng(pair.end.lat, pair.end.lng);
+                    var firstIdx = -1;
+                    for (var i = 0; i < pts.length; i++) {
+                        if (google.maps.geometry.spherical.computeDistanceBetween(pts[i], sLL) <= pair.radius) { firstIdx = i; break; }
+                    }
+                    if (firstIdx < 0) return false;
+                    for (var j = firstIdx + 1; j < pts.length; j++) {
+                        if (google.maps.geometry.spherical.computeDistanceBetween(pts[j], eLL) <= pair.radius) return true;
+                    }
+                    return false;
+                });
+            } else {
+                var tLL = new google.maps.LatLng(tunnel.lat, tunnel.lng);
+                for (var k = 0; k < pts.length; k++) {
+                    if (google.maps.geometry.spherical.computeDistanceBetween(pts[k], tLL) <= tunnel.radius) { hit = true; break; }
+                }
+            }
+            if (hit) counts[tunnel.shortName] = (counts[tunnel.shortName] || 0) + 1;
+        });
+    });
+    INLINE_TUNNEL_DB.forEach(function(t) {
+        var c = counts[t.shortName] || 0;
+        if (c > 0) {
+            matched.push(c > 1 ? (t.shortName + '×' + c) : t.shortName);
+            if (INLINE_HARBOUR_TUNNELS.indexOf(t.shortName) >= 0) {
+                harbourCount += c;
+            } else {
+                normalFee += t.fee * c;
+                discountFee += (t.discountFee !== undefined ? t.discountFee : t.fee) * c;
+            }
+        }
+    });
+    if (harbourCount > 0) {
+        normalFee += Math.ceil(harbourCount / 2) * 50;
+        discountFee += harbourCount * 25;
+    }
+    return { matched: matched, normalFee: normalFee, discountFee: discountFee };
+}
+
+function inlineResolvePoint(el, isPickup) {
+    var val = el ? el.value.trim() : '';
+    var norm = inlineNormalizeLocation(val, isPickup);
+    if (typeof norm !== 'string') return Promise.resolve(norm);
+    if (el && el.dataset.lat && el.dataset.lng) {
+        return Promise.resolve(new google.maps.LatLng(parseFloat(el.dataset.lat), parseFloat(el.dataset.lng)));
+    }
+    if (el && el.dataset.placeId && !isPickup) {
+        return Promise.resolve({ placeId: el.dataset.placeId });
+    }
+    return new Promise(function(resolve) {
+        if (!_inlineGeocoder) _inlineGeocoder = new google.maps.Geocoder();
+        var req = (el && el.dataset.placeId)
+            ? { placeId: el.dataset.placeId }
+            : { address: val, region: 'HK', language: 'zh-HK', componentRestrictions: { country: 'HK' } };
+        _inlineGeocoder.geocode(req, function(results, status) {
+            if (status === 'OK' && results && results[0] && results[0].geometry) {
+                var loc = results[0].geometry.location;
+                if (el) {
+                    el.dataset.lat = loc.lat();
+                    el.dataset.lng = loc.lng();
+                    if (results[0].place_id) el.dataset.placeId = results[0].place_id;
+                }
+                resolve(loc);
+            } else {
+                resolve(val);
+            }
+        });
+    });
+}
+
+function applyInlineRouteUpdate() {
+    var pEl = document.getElementById('inline-pickup');
+    var dEl = document.getElementById('inline-dropoff');
+    var statusEl = document.getElementById('inline-route-status');
+    var applyBtn = document.getElementById('inline-route-apply-btn');
+
+    var pVal = pEl ? pEl.value.trim() : '';
+    var dVal = dEl ? dEl.value.trim() : '';
+    if (!pVal || !dVal) {
+        if (statusEl) statusEl.textContent = currentLang === 'en' ? 'Please enter both pickup and destination.' : '請輸入起點及目的地！';
+        return;
+    }
+
+    var stopEls = [];
+    for (var i = 1; i <= 3; i++) {
+        var sEl = document.getElementById('inline-stop-' + i);
+        var sWrap = document.getElementById('inline-stop-wrap-' + i);
+        if (sEl && sWrap && !sWrap.classList.contains('hidden') && sEl.value.trim()) {
+            stopEls.push(sEl);
+        }
+    }
+
+    var oldFare = calculateTotalFare();
+    if (statusEl) statusEl.textContent = '';
+    if (applyBtn) {
+        applyBtn.disabled = true;
+        applyBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> ' + (currentLang === 'en' ? 'Calculating...' : '正在計算車費...');
+    }
+
+    loadInlineGoogleMaps()
+    .then(function() {
+        if (!_inlineDirectionsService) _inlineDirectionsService = new google.maps.DirectionsService();
+        return Promise.all([
+            inlineResolvePoint(pEl, true),
+            inlineResolvePoint(dEl, false),
+            Promise.all(stopEls.map(function(s) { return inlineResolvePoint(s, false); }))
+        ]);
+    })
+    .then(function(resolved) {
+        var originLoc = resolved[0];
+        var destLoc = resolved[1];
+        var waypoints = resolved[2].map(function(loc) { return { location: loc, stopover: true }; });
+
+        return new Promise(function(resolve, reject) {
+            _inlineDirectionsService.route({
+                origin: originLoc,
+                destination: destLoc,
+                waypoints: waypoints,
+                travelMode: google.maps.TravelMode.DRIVING,
+                provideRouteAlternatives: false,
+                optimizeWaypoints: false
+            }, function(result, status) {
+                if (status === 'OK' && result && result.routes && result.routes[0]) {
+                    resolve(result.routes[0]);
+                } else {
+                    reject(new Error(currentLang === 'en' ? 'Unable to calculate route. Please check addresses.' : '無法計算路線，請檢查起點或目的地名稱。'));
+                }
+            });
+        });
+    })
+    .then(function(route) {
+        var totalMeters = 0;
+        (route.legs || []).forEach(function(leg) { totalMeters += leg.distance.value; });
+        var km = totalMeters / 1000;
+        var stopTexts = stopEls.map(function(s) { return stripTunnelSuffix(s.value.trim()); });
+        var isSZB = pVal.indexOf('深圳灣') >= 0 || pVal.indexOf('深圳湾') >= 0 || dVal.indexOf('深圳灣') >= 0 || dVal.indexOf('深圳湾') >= 0 || stopTexts.some(function(s) { return s.indexOf('深圳灣') >= 0 || s.indexOf('深圳湾') >= 0; });
+        var isHGB = pVal.indexOf('皇崗') >= 0 || pVal.indexOf('皇岗') >= 0 || dVal.indexOf('皇崗') >= 0 || dVal.indexOf('皇岗') >= 0 || stopTexts.some(function(s) { return s.indexOf('皇崗') >= 0 || s.indexOf('皇岗') >= 0; });
+        if (isSZB) km += 2.8;
+        if (isHGB) km += 2;
+
+        var baseFare = inlineCalculateTaxiBaseFare(km);
+        var tunnelRes = inlineCheckTunnels(route);
+
+        isShenzhenBay = (pVal.indexOf('深圳灣') >= 0 || pVal.indexOf('深圳湾') >= 0 || pVal.indexOf('皇崗') >= 0 || pVal.indexOf('皇岗') >= 0);
+        currentBaseFare = baseFare;
+        currentTunnelFee = tunnelRes.normalFee;
+        currentDiscountTunnelFee = tunnelRes.discountFee;
+        detectedTunnels = tunnelRes.matched;
+        selectedForcedTunnels = [];
+
+        var switchedToNormalMsg = '';
+        if (selectedFareMode === 'discount') {
+            var discBase = Math.round(currentBaseFare * getDiscountRate());
+            if (discBase <= 100) {
+                selectedFareMode = 'normal';
+                switchedToNormalMsg = currentLang === 'en' ? ' (Switched to Standard Fare due to min. fare)' : '（新路線未達折扣門檻，已自動改為正價）';
+            }
+        } else if (!selectedFareMode) {
+            selectedFareMode = 'normal';
+        }
+
+        var cleanP = stripTunnelSuffix(pVal);
+        var cleanD = stripTunnelSuffix(dVal);
+        var newRouteData = {
+            pickup: cleanP,
+            pickupPlaceId: pEl.dataset.placeId || '',
+            pickupLat: pEl.dataset.lat ? parseFloat(pEl.dataset.lat) : null,
+            pickupLng: pEl.dataset.lng ? parseFloat(pEl.dataset.lng) : null,
+            dropoff: cleanD,
+            dropoffPlaceId: dEl.dataset.placeId || '',
+            dropoffLat: dEl.dataset.lat ? parseFloat(dEl.dataset.lat) : null,
+            dropoffLng: dEl.dataset.lng ? parseFloat(dEl.dataset.lng) : null,
+            stopovers: stopTexts,
+            stopoverPlaceIds: stopEls.map(function(s) { return s.dataset.placeId || ''; }),
+            stopoverLats: stopEls.map(function(s) { return s.dataset.lat ? parseFloat(s.dataset.lat) : null; }),
+            stopoverLngs: stopEls.map(function(s) { return s.dataset.lng ? parseFloat(s.dataset.lng) : null; })
+        };
+        localStorage.setItem('taxiRouteData', JSON.stringify(newRouteData));
+        try {
+            sessionStorage.setItem('taxi_detectedTunnels', JSON.stringify(detectedTunnels));
+            sessionStorage.setItem('taxi_selectedForcedTunnels', '[]');
+        } catch(e) {}
+
+        var pDisp = document.getElementById('booking-pickup-display');
+        var dDisp = document.getElementById('booking-dropoff-display');
+        var swDisp = document.getElementById('booking-stopover-display-wrapper');
+        var sdDisp = document.getElementById('booking-stopover-display');
+        if (pDisp) pDisp.innerText = cleanP || '-';
+        if (dDisp) dDisp.innerText = cleanD || '-';
+        if (stopTexts.length > 0) {
+            if (sdDisp) sdDisp.innerText = stopTexts.join(' ➔ ');
+            if (swDisp) swDisp.classList.remove('hidden');
+        } else if (swDisp) {
+            swDisp.classList.add('hidden');
+        }
+
+        checkShowFlightField();
+        checkPassengerLimit();
+        updateCarDisplay();
+        saveFormSnapshot(selectedCarName || '');
+
+        var newFare = calculateTotalFare();
+        closeInlineRouteModal();
+
+        var fareDiffText = (oldFare > 0 && newFare > 0 && oldFare !== newFare)
+            ? ('
+' + (currentLang === 'en' ? 'Estimated Fare: HK$' + oldFare + ' → HK$' + newFare : '預計車費：HK$' + oldFare + ' → HK$' + newFare))
+            : '';
+        showAppAlert((currentLang === 'en' ? 'Route updated!' : '路線已更新！') + fareDiffText + switchedToNormalMsg);
+    })
+    .catch(function(err) {
+        if (statusEl) statusEl.textContent = (err && err.message) ? err.message : (currentLang === 'en' ? 'Failed to update route.' : '計算路線失敗，請重試。');
+    })
+    .finally(function() {
+        if (applyBtn) {
+            applyBtn.disabled = false;
+            applyBtn.innerHTML = '<i class="fa-solid fa-check"></i> <span id="inline-btn-apply">' + (currentLang === 'en' ? 'Update Route & Fare' : '更新路線及車費') + '</span>';
+        }
+    });
 }
 
 function cancelEditMode() {
