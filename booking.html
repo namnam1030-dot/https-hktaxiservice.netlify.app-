@@ -201,6 +201,18 @@
     html.light-theme body #internal-pin-modal h3 { color: #000000 !important; }
     html.light-theme body #internal-pin-modal p { color: #374151 !important; }
     html.light-theme body #internal-pin-input { background-color: #F3F4F6 !important; color: #000000 !important; border-color: #9CA3AF !important; }
+    #inline-btn-cancel,
+    #internal-pin-cancel-btn,
+    html.light-theme body #inline-btn-cancel,
+    html.light-theme body #internal-pin-cancel-btn {
+        background-color: #FFFFFF !important;
+        color: #000000 !important;
+        border: 1px solid #9CA3AF !important;
+    }
+    #inline-btn-cancel:hover,
+    #internal-pin-cancel-btn:hover {
+        background-color: #F3F4F6 !important;
+    }
 
     #edit-mode-banner {
         background-color: #F59E0B; color: #000000; padding: 10px 14px; border-radius: 12px;
@@ -702,7 +714,7 @@
                 class="w-full bg-brand-dark border border-gray-700 rounded-xl py-2.5 px-3 text-white text-center tracking-widest text-base focus:outline-none focus:border-brand-yellow mb-2">
             <p id="internal-pin-status" class="text-xs text-red-400 min-h-[1.5rem] mb-3"></p>
             <div class="flex gap-2">
-                <button type="button" onclick="closeInternalPinModal()" class="w-1/2 bg-gray-700 text-white font-bold py-2.5 rounded-xl text-xs cursor-pointer">取消</button>
+                <button type="button" id="internal-pin-cancel-btn" onclick="closeInternalPinModal()" class="w-1/2 font-bold py-2.5 rounded-xl text-xs cursor-pointer">取消</button>
                 <button type="button" id="internal-pin-submit-btn" onclick="verifyInternalPinAndSubmit()" class="w-1/2 bg-brand-yellow text-black font-extrabold py-2.5 rounded-xl text-xs cursor-pointer">確認並送出</button>
             </div>
         </div>
@@ -894,7 +906,7 @@
                 </div>
 
                 <div class="flex gap-2 pt-1">
-                    <button type="button" onclick="closeInlineRouteModal()" class="w-2/5 bg-gray-700 text-white font-bold py-2.5 rounded-xl text-xs cursor-pointer" id="inline-btn-cancel">取消</button>
+                    <button type="button" onclick="closeInlineRouteModal()" class="w-2/5 font-bold py-2.5 rounded-xl text-xs cursor-pointer" id="inline-btn-cancel">取消</button>
                     <button type="button" id="inline-route-apply-btn" onclick="applyInlineRouteUpdate()" class="w-3/5 bg-brand-yellow text-black font-extrabold py-2.5 rounded-xl text-xs cursor-pointer flex items-center justify-center gap-1.5 shadow">
                         <i class="fa-solid fa-check"></i> <span id="inline-btn-apply">套用新路線及車費</span>
                     </button>
