@@ -172,6 +172,21 @@
         background-color: #FFF200 !important; color: #000000 !important; border: 1px solid #000000 !important;
     }
     html.light-theme body #booking-submit-btn { border: 1px solid #000000 !important; }
+    #booking-cancel-order-btn,
+    html.light-theme body #booking-cancel-order-btn {
+        background-color: #DC2626 !important;
+        color: #FFFFFF !important;
+        border: 2px solid #991B1B !important;
+    }
+    #booking-cancel-order-btn:hover:not(:disabled),
+    html.light-theme body #booking-cancel-order-btn:hover:not(:disabled) {
+        background-color: #B91C1C !important;
+    }
+    #booking-cancel-order-btn:disabled,
+    html.light-theme body #booking-cancel-order-btn:disabled {
+        opacity: 0.55 !important;
+        cursor: not-allowed !important;
+    }
     html.light-theme body .bg-green-600\/10 { background-color: rgba(22, 163, 74, 0.1) !important; }
     html.light-theme body .text-green-400 { color: #15803D !important; }
     html.light-theme body .text-gray-200, html.light-theme body .text-gray-300 { color: #000000 !important; }
@@ -713,6 +728,9 @@
 
                 <button type="submit" id="booking-submit-btn" class="w-full bg-brand-yellow text-black font-extrabold text-base py-2.5 rounded-xl mt-3 hover:opacity-95 transition flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-brand-yellow/10">
                     <i class="fa-solid fa-calendar-check text-lg"></i> <span data-i18n="btn_confirm_booking">確認預約</span>
+                </button>
+                <button type="button" id="booking-cancel-order-btn" onclick="cancelOrderFromEditPage()" class="hidden w-full font-extrabold text-base py-2.5 rounded-xl mt-2.5 transition flex items-center justify-center gap-2 cursor-pointer shadow-lg">
+                    <i class="fa-solid fa-ban text-lg"></i> <span data-i18n="btn_cancel_order">取消訂單</span>
                 </button>
             </form>
         </div>
@@ -1298,6 +1316,7 @@ var upgradeChoice = null;
 var pendingBookingData = null;
 var editingBookingId = null;
 var editingInstantOrderId = null;
+var editingOriginalOrderType = '';
 var editingInstantPhone = '';
 var selectedForcedTunnels = [];
 var detectedTunnels = [];
@@ -1415,6 +1434,7 @@ var translations = {
         wecom_qr_hint: "手機用戶：長按圖片儲存 → 打開微信「掃一掃」→ 從相簿選取", whatsapp_inquiry: "WhatsApp",
         footer_copy: "© 2026 版權所有。網約車平台 | 車隊的士 | 星群的士 | 樂行的士 | Joie Taxi | Big Boss | 大黃鋒 | Big Bee | 八五折的士", wechat_note_title: "我想用微信聯絡", btn_add_wechat_now: "立即加微信",
         edit_mode_title: "修改模式：", edit_mode_text: "正在修改預約", btn_cancel_edit: "取消修改",
+        btn_cancel_order: "取消訂單", btn_cancelling_order: "正在取消...",
         btn_flight_lookup: "查詢",
         flight_msg_enter_no: "請先輸入航班編號。",
         flight_msg_found: "已找到 {count} 個航班資料。",
@@ -1450,6 +1470,7 @@ var translations = {
         footer_copy: "© 2026 All Rights Reserved. Online Taxi Booking | Fleet Taxi | Star Taxi | Lok Hang Taxi | Joie Taxi | Big Boss | Bumblebee | Big Bee | 15% Discount Taxi",
         wechat_note_title: "Contact me via WeChat", btn_add_wechat_now: "Add WeChat Now",
         edit_mode_title: "Edit Mode:", edit_mode_text: "Editing booking", btn_cancel_edit: "Cancel Edit",
+        btn_cancel_order: "Cancel Order", btn_cancelling_order: "Cancelling...",
         btn_flight_lookup: "Lookup",
         flight_msg_enter_no: "Please enter a flight number first.",
         flight_msg_found: "Found {count} flight record(s).",
@@ -3062,6 +3083,9 @@ function initInstantEditMode() {
         var span = submitBtn.querySelector('span');
         if (span) span.textContent = currentLang === 'en' ? 'Update Booking' : '更新預約';
     }
+    editingOriginalOrderType = 'instant';
+    showEditCancelOrderButton(true);
+    syncEditOrderCancelPermission();
 
     var storedPhone = '';
     var storedPayload = null;
@@ -3207,6 +3231,8 @@ function showEditTooLateModal() {
     if (banner) banner.classList.add('hidden');
     var submitBtn = document.getElementById('booking-submit-btn');
     if (submitBtn) submitBtn.disabled = true;
+    var cancelOrderBtn = document.getElementById('booking-cancel-order-btn');
+    if (cancelOrderBtn) cancelOrderBtn.disabled = true;
     var box = document.getElementById('too-late-admin-box');
     if (box) box.classList.add('hidden');
     var pinInput = document.getElementById('too-late-admin-pin');
@@ -3223,6 +3249,8 @@ function hideEditTooLateModal() {
     if (banner && (editingBookingId || editingInstantOrderId)) banner.classList.remove('hidden');
     var submitBtn = document.getElementById('booking-submit-btn');
     if (submitBtn) submitBtn.disabled = false;
+    var cancelOrderBtn = document.getElementById('booking-cancel-order-btn');
+    if (cancelOrderBtn) cancelOrderBtn.disabled = false;
 }
 
 function toggleTooLateAdminBox() {
@@ -3333,6 +3361,9 @@ function verifyTooLateAdminPin() {
                         } catch(e) {}
                         window._needsLookupAfterAdminUnlock = false;
                         applyLookupResultIfAny();
+                        editingOriginalOrderType = 'booking';
+                        showEditCancelOrderButton(true);
+                        syncEditOrderCancelPermission();
                         hideEditTooLateModal();
                         showAppAlert(currentLang === 'en' ? 'Admin verified. You may now edit this booking.' : '管理員驗證成功，現在可以修改此預約。');
                     } else {
@@ -3413,6 +3444,8 @@ function initEditMode() {
             sessionStorage.removeItem('taxiEditVerified');
         } catch(e) {}
         editingBookingId = null;
+        editingOriginalOrderType = '';
+        showEditCancelOrderButton(false);
         return;
     }
 
@@ -3530,6 +3563,9 @@ function initEditMode() {
 
                 window._needsLookupAfterAdminUnlock = false;
                 applyLookupResultIfAny();
+                editingOriginalOrderType = 'booking';
+                showEditCancelOrderButton(true);
+                syncEditOrderCancelPermission();
                 if (isTooLateToEdit(orderData)) {
                     showEditTooLateModal();
                 }
@@ -3558,6 +3594,9 @@ function initEditMode() {
     } catch(e) {}
 
     var originalOrderType = hasLookupResult2 ? 'booking' : snapOrderType;
+    editingOriginalOrderType = originalOrderType;
+    showEditCancelOrderButton(true);
+    syncEditOrderCancelPermission();
 
     if (originalOrderType === 'booking') {
         var instantBtn = document.getElementById('btn-instant-order');
@@ -4779,11 +4818,13 @@ function clearEditOrderSession() {
     } catch(e) {}
     editingBookingId = null;
     editingInstantOrderId = null;
+    editingOriginalOrderType = '';
     editingInstantPhone = '';
     detectedTunnels = [];
     selectedForcedTunnels = [];
     isCarChangedByUser = false;
     isRouteModifiedInEdit = false;
+    showEditCancelOrderButton(false);
     clearAllFormData();
 }
 
@@ -4796,6 +4837,253 @@ function goHomeFromBooking(e) {
         localStorage.removeItem('taxiEditPrefillData');
     } catch(err) {}
     window.location.href = 'index.html';
+}
+
+function showEditCancelOrderButton(show) {
+    var btn = document.getElementById('booking-cancel-order-btn');
+    if (!btn) return;
+    if (show && (editingBookingId || editingInstantOrderId)) {
+        btn.classList.remove('hidden');
+        btn.disabled = false;
+        var sp = btn.querySelector('span');
+        if (sp) {
+            sp.textContent = (translations[currentLang] && translations[currentLang].btn_cancel_order)
+                || (currentLang === 'en' ? 'Cancel Order' : '取消訂單');
+        }
+    } else {
+        btn.classList.add('hidden');
+    }
+}
+
+function getEditOrderPhoneForCancel() {
+    if (editingInstantPhone) return String(editingInstantPhone).trim();
+    var phoneInput = document.getElementById('phone');
+    if (phoneInput && phoneInput.value && phoneInput.value.trim()) return phoneInput.value.trim();
+    var sources = [
+        function() { return sessionStorage.getItem('taxiOriginalOrderData'); },
+        function() { return sessionStorage.getItem('taxiLookupResult'); },
+        function() { return sessionStorage.getItem('taxiLastSubmission'); },
+        function() { return localStorage.getItem('taxiEditPrefillData'); }
+    ];
+    for (var i = 0; i < sources.length; i++) {
+        try {
+            var raw = sources[i]();
+            if (!raw) continue;
+            var obj = JSON.parse(raw);
+            if (obj && obj.phone && String(obj.phone).trim()) return String(obj.phone).trim();
+        } catch(e) {}
+    }
+    return '';
+}
+
+function syncEditOrderCancelPermission() {
+    var targetId = String(editingInstantOrderId || editingBookingId || '').trim().replace(/^#/, '');
+    if (!targetId) {
+        showEditCancelOrderButton(false);
+        return;
+    }
+    var isOrigInstant = Boolean(editingInstantOrderId || editingOriginalOrderType === 'instant');
+
+    if (isOrigInstant) {
+        fetch('/.netlify/functions/passenger-order', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'status', bookingId: targetId })
+        })
+        .then(function(r) { return r.json().catch(function() { return {}; }); })
+        .then(function(data) {
+            if (!data || !data.success || !data.order) return;
+            var ord = data.order;
+            var st = String(ord.status || '').trim().toLowerCase();
+            var isLocked = (
+                ord.canCancel === false ||
+                ord.isMatched === true ||
+                st === 'cancelled' || st === 'canceled' || st === 'completed' ||
+                st === 'shipped' || st === 'matched'
+            );
+            if (isLocked && ord.isAdminFollowOnly !== true) {
+                showEditCancelOrderButton(false);
+            } else {
+                showEditCancelOrderButton(true);
+            }
+        })
+        .catch(function() {});
+        return;
+    }
+
+    fetch('/.netlify/functions/dispatch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'public_booking_status', bookingId: targetId })
+    })
+    .then(function(r) { return r.json().catch(function() { return {}; }); })
+    .then(function(data) {
+        var b = data && (data.booking || data.order);
+        if (!data || !data.success || !b) return;
+        var ds = String(b.dispatchStatus || b.status || '').trim().toLowerCase();
+        var isReleased = (ds === 'pending' || ds === 'open' || ds === 'released');
+        var isFinal = (ds === 'cancelled' || ds === 'canceled' || ds === 'completed' || ds === 'done' || ds === 'finished');
+        var isShippedBk = (ds === 'shipped' || b.shipped === true || Boolean(b.shippedAt || b.shippedByName));
+        var isContactedBk = Boolean((ds === 'contacted' || b.contacted) && String(b.contactedByName || '').trim() !== '系統自動完成');
+        var assignedName = String(b.assignedDriverName || (b.claimedBy && b.claimedBy.name) || b.driverName || '').trim();
+        var isAdminSelfFollowBk = Boolean(
+            !isReleased && !isShippedBk && !isContactedBk &&
+            (
+                b.claimedByAdmin === true ||
+                b.claimedByAdmin === 'true' ||
+                (b.claimedByAdmin !== false && b.claimedByAdmin !== 'false' && b.followedByName && b.followedByName === assignedName)
+            )
+        );
+        var hasAssigned = Boolean(!isReleased && (assignedName || ds === 'assigned' || ds === 'claimed' || ds === 'contacted'));
+        var hasExternalDriver = Boolean(!isReleased && !isShippedBk && (isContactedBk || (!isAdminSelfFollowBk && hasAssigned)));
+        if (isFinal || isShippedBk || hasExternalDriver) {
+            showEditCancelOrderButton(false);
+        } else {
+            showEditCancelOrderButton(true);
+        }
+    })
+    .catch(function() {});
+}
+
+async function cancelBookingOrderOnServerFromEdit(bookingId, phone) {
+    var cleanId = String(bookingId || '').trim().replace(/^#/, '');
+    var cleanPhone = String(phone || '').trim();
+    var endpoints = [
+        { url: '/.netlify/functions/dispatch', payload: { action: 'customer_cancel_booking', bookingId: cleanId, phone: cleanPhone } },
+        { url: '/.netlify/functions/passenger-order', payload: { action: 'cancel', bookingId: cleanId, phone: cleanPhone } },
+        { url: '/.netlify/functions/lookup-booking', payload: { action: 'cancel', bookingId: cleanId, phone: cleanPhone, accessKey: cleanPhone } },
+        { url: '/.netlify/functions/booking', payload: { action: 'cancel', bookingId: cleanId, phone: cleanPhone } }
+    ];
+    var lastError = '';
+    for (var i = 0; i < endpoints.length; i++) {
+        var ep = endpoints[i];
+        try {
+            var res = await fetch(ep.url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(ep.payload)
+            });
+            if (res.status === 404 || res.status === 405) continue;
+            var data = await res.json().catch(function() { return {}; });
+            if (res.ok && data && data.success !== false) {
+                return { ok: true, data: data };
+            }
+            var errMsg = String(data.error || data.message || '');
+            if (/notInstantOrder|not instant/i.test(errMsg)) continue;
+            lastError = errMsg;
+            if (res.status === 401 || res.status === 403 || res.status === 409) {
+                return { ok: false, status: res.status, error: lastError || (currentLang === 'en' ? 'Failed to cancel booking.' : '取消預約失敗') };
+            }
+        } catch(e) {
+            lastError = (e && e.message) ? e.message : '';
+        }
+    }
+    return {
+        ok: false,
+        error: lastError || (currentLang === 'en' ? 'Failed to cancel booking. Please contact us.' : '未能直接取消預約單，請直接聯絡我哋協助取消。')
+    };
+}
+
+function cancelOrderFromEditPage() {
+    var targetId = String(editingInstantOrderId || editingBookingId || '').trim().replace(/^#/, '');
+    if (!targetId) return;
+
+    var isOrigInstant = Boolean(editingInstantOrderId || editingOriginalOrderType === 'instant');
+    var phone = getEditOrderPhoneForCancel();
+    if (!phone || phone.replace(/\D/g, '').length < 4) {
+        var entered = prompt(
+            currentLang === 'en'
+                ? 'Please enter your phone number (or last 4 digits) to cancel order #' + targetId + ':'
+                : '請輸入落單電話（或最後 4 位）以取消訂單 #' + targetId + '：'
+        );
+        if (!entered || !entered.trim()) return;
+        phone = entered.trim();
+    }
+
+    var confirmMsg = isOrigInstant
+        ? (currentLang === 'en' ? 'Are you sure you want to cancel this instant order? This cannot be undone.' : '確定要取消呢張即時訂單嗎？取消後將無法復原。')
+        : (currentLang === 'en' ? 'Are you sure you want to cancel this booking order? This cannot be undone.' : '確定要取消呢張預約訂單嗎？取消後將無法復原。');
+
+    showAppConfirm(confirmMsg, async function() {
+        var cancelBtn = document.getElementById('booking-cancel-order-btn');
+        var submitBtn = document.getElementById('booking-submit-btn');
+        var origBtnHtml = cancelBtn ? cancelBtn.innerHTML : '';
+
+        if (cancelBtn) {
+            cancelBtn.disabled = true;
+            cancelBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin text-lg"></i> <span>' +
+                ((translations[currentLang] && translations[currentLang].btn_cancelling_order) || (currentLang === 'en' ? 'Cancelling...' : '正在取消...')) +
+                '</span>';
+        }
+        if (submitBtn) submitBtn.disabled = true;
+
+        var restoreBtns = function() {
+            if (cancelBtn) {
+                cancelBtn.disabled = false;
+                cancelBtn.innerHTML = origBtnHtml;
+            }
+            if (submitBtn) submitBtn.disabled = false;
+        };
+
+        var finishCancelled = function() {
+            try {
+                sessionStorage.removeItem('taxiLastBookingId');
+                sessionStorage.removeItem('taxiLastSubmission');
+                sessionStorage.removeItem('taxiLastSuccessUrl');
+                sessionStorage.removeItem('taxiChangedFields');
+            } catch(e) {}
+            showAppAlert(
+                currentLang === 'en'
+                    ? ('Order #' + targetId + ' has been cancelled.')
+                    : ('訂單 #' + targetId + ' 已成功取消。'),
+                function() {
+                    goHomeFromBooking();
+                }
+            );
+        };
+
+        try {
+            if (isOrigInstant) {
+                var res = await fetch('/.netlify/functions/passenger-order', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ action: 'cancel', bookingId: targetId, phone: phone })
+                });
+                var data = await res.json().catch(function() { return {}; });
+                if (res.ok && data.success) {
+                    finishCancelled();
+                    return;
+                }
+                if (res.status === 404) {
+                    var fallbackBk = await cancelBookingOrderOnServerFromEdit(targetId, phone);
+                    if (fallbackBk.ok) {
+                        finishCancelled();
+                        return;
+                    }
+                    restoreBtns();
+                    if (fallbackBk.status === 409) showEditCancelOrderButton(false);
+                    showAppAlert(fallbackBk.error);
+                    return;
+                }
+                restoreBtns();
+                if (res.status === 409) showEditCancelOrderButton(false);
+                showAppAlert(data.error || (currentLang === 'en' ? 'Failed to cancel order.' : '取消訂單失敗，請重試。'));
+                return;
+            }
+
+            var bkRes = await cancelBookingOrderOnServerFromEdit(targetId, phone);
+            if (bkRes.ok) {
+                finishCancelled();
+                return;
+            }
+            restoreBtns();
+            if (bkRes.status === 409) showEditCancelOrderButton(false);
+            showAppAlert(bkRes.error);
+        } catch(err) {
+            restoreBtns();
+            showAppAlert(currentLang === 'en' ? 'Network error. Please try again.' : '網絡錯誤，請重試。');
+        }
+    });
 }
 
 function cancelEditMode() {
