@@ -1930,7 +1930,8 @@ function renderBookingDetails(text, changedFields) {
         contact: ['👤 聯絡人：', '👤 Contact: '],
         phone: ['📞 電話：', '📞 Phone: '],
         carDisplayText: ['🚘 預約車款：', '🚘 Vehicle: '],
-        selectedFareMode: ['💎 收費模式：', '💎 Pricing: ', '💎 八五折優惠', '💎 九折優惠'],
+        selectedFareMode: ['💎 收費模式：', '💎 Pricing: ', '💎 ', '💰 收費模式：', '💰 Pricing: '],
+        feeMode: ['💎 收費模式：', '💎 Pricing: ', '💎 ', '💰 收費模式：', '💰 Pricing: '],
         totalFare: ['💰 預計車費總額：', '💰 Estimated Total: ', '💰 收費模式：最低消費', '💰 Pricing: Minimum charge'],
         remarks: ['📝 備注：', '📝 Remarks: '],
         isWechatCustomer: ['💚 備注：', '💚 Note: ']
@@ -1939,7 +1940,9 @@ function renderBookingDetails(text, changedFields) {
     if (changedFields && typeof changedFields === 'object') {
         for (const key of Object.keys(changedFields)) {
             if (Array.isArray(prefixMap[key])) {
-                prefixMap[key].forEach(p => changedPrefixes.push(p));
+                prefixMap[key].forEach(p => {
+                    if (!changedPrefixes.includes(p)) changedPrefixes.push(p);
+                });
             }
         }
     }
@@ -1948,6 +1951,9 @@ function renderBookingDetails(text, changedFields) {
         for (const prefix of changedPrefixes) {
             if (line.startsWith(prefix)) {
                 const value = line.substring(prefix.length);
+                if (!value) {
+                    return '<span class="changed-value">' + escapeHtml(line) + '</span>';
+                }
                 return escapeHtml(prefix) + '<span class="changed-value">' + escapeHtml(value) + '</span>';
             }
         }
