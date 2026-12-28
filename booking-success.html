@@ -580,6 +580,7 @@ let statusEndpointUnsupported = false;
 let isConfirmedBookingOrder = false;
 let isPairedTaxi = false;
 let isClaimedByDriverAccount = false;
+let isBookingAssignedToExternalDriver = false;
 
 const STATUS_POLL_INTERVAL_MS = 3000;
 const MATCHING_AUTO_CANCEL_MS = 8 * 60 * 1000;
@@ -808,8 +809,8 @@ function isAdminAccountClaim(orderObj, topData) {
     const src = (orderObj && typeof orderObj === 'object') ? orderObj : {};
     const extra = (topData && typeof topData === 'object') ? topData : {};
 
-    if (!isExplicitlyShippedByAdmin(src, extra) && hasExplicitAssignedDriver(src, extra)) {
-        return false;
+    if (src.isAdminFollowOnly === true || extra.isAdminFollowOnly === true) {
+        return true;
     }
 
     const roleCandidates = [
@@ -828,6 +829,10 @@ function isAdminAccountClaim(orderObj, topData) {
         if (r === 'driver' || r === 'driver_account') {
             return false;
         }
+    }
+
+    if (!isExplicitlyShippedByAdmin(src, extra) && hasExplicitAssignedDriver(src, extra)) {
+        return false;
     }
 
     const byAdminFlag = src.assignedByAdmin ?? src.assigned_by_admin ?? extra.assignedByAdmin ?? extra.assigned_by_admin;
@@ -877,6 +882,10 @@ function classifyOrderPairingState(orderObj, topData) {
 
     if (isShippedOrder(src, extra)) {
         return 'matched';
+    }
+
+    if (src.isAdminFollowOnly === true || extra.isAdminFollowOnly === true) {
+        return 'matching';
     }
 
     const isAdminClaim = isAdminAccountClaim(src, extra);
@@ -1395,8 +1404,9 @@ function syncInstantButtonsAndStatus() {
     const isMatched = norm === 'matched';
 
     const showEditBtn = hasBookingId && (norm === 'pending' || norm === 'matching' || norm === 'followed');
+    const showCancelBtn = hasBookingId && !isFinal && !isMatched && (isInstantOrder || !isBookingAssignedToExternalDriver);
 
-    if (!hasBookingId || isFinal || isMatched) {
+    if (!hasBookingId || isFinal || isMatched || (!showEditBtn && !showCancelBtn)) {
         if (editBtn) editBtn.classList.add('hidden');
         if (cancelBtn) cancelBtn.classList.add('hidden');
         if (btnContainer) btnContainer.classList.add('hidden');
@@ -1407,8 +1417,8 @@ function syncInstantButtonsAndStatus() {
             editBtn.disabled = !showEditBtn;
         }
         if (cancelBtn) {
-            cancelBtn.classList.remove('hidden');
-            cancelBtn.disabled = false;
+            cancelBtn.classList.toggle('hidden', !showCancelBtn);
+            cancelBtn.disabled = !showCancelBtn;
         }
     }
 
@@ -1515,31 +1525,53 @@ async function refreshBookingAssignmentFromDispatch(bookingId) {
     }
 
     const isShippedBk = ds === 'shipped' || isExplicitlyShippedByAdmin(b, {});
+    const isContactedBk = Boolean((ds === 'contacted' || b.contacted) && String(b.contactedByName || '').trim() !== '系統自動完成');
+    const isAdminSelfFollowBk = Boolean(
+        !isReleased &&
+        !isShippedBk &&
+        !isContactedBk &&
+        (
+            b.claimedByAdmin === true ||
+            b.claimedByAdmin === 'true' ||
+            (b.claimedByAdmin !== false && b.claimedByAdmin !== 'false' && b.followedByName && b.followedByName === assignedDriverName)
+        )
+    );
     const hasAssignedColleague = Boolean(!isReleased && (assignedDriverName || ds === 'assigned' || ds === 'claimed' || ds === 'contacted'));
+    const hasExternalDriverBk = Boolean(
+        !isReleased &&
+        !isShippedBk &&
+        (isContactedBk || (!isAdminSelfFollowBk && hasAssignedColleague))
+    );
 
     if (isReleased) {
         isPairedTaxi = false;
         isClaimedByDriverAccount = false;
+        isBookingAssignedToExternalDriver = false;
         currentOrderStatus = 'pending';
     } else if (ds === 'cancelled' || ds === 'canceled') {
         isPairedTaxi = false;
         isClaimedByDriverAccount = false;
+        isBookingAssignedToExternalDriver = false;
         currentOrderStatus = 'cancelled';
     } else if (ds === 'completed' || ds === 'done' || ds === 'finished') {
         isPairedTaxi = true;
         isClaimedByDriverAccount = false;
+        isBookingAssignedToExternalDriver = false;
         currentOrderStatus = 'completed';
     } else if (isShippedBk) {
         isPairedTaxi = true;
         isClaimedByDriverAccount = false;
+        isBookingAssignedToExternalDriver = true;
         currentOrderStatus = 'matched';
     } else if (hasAssignedColleague) {
         isPairedTaxi = false;
         isClaimedByDriverAccount = false;
+        isBookingAssignedToExternalDriver = hasExternalDriverBk;
         currentOrderStatus = 'followed';
     } else {
         isPairedTaxi = false;
         isClaimedByDriverAccount = false;
+        isBookingAssignedToExternalDriver = false;
         currentOrderStatus = 'pending';
     }
 
