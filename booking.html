@@ -216,11 +216,11 @@
 
     #edit-mode-banner {
         background-color: #F59E0B; color: #000000; padding: 10px 14px; border-radius: 12px;
-        font-weight: 700; font-size: 15px; margin-bottom: 12px;
+        font-weight: 700; font-size: 18px !important; line-height: 1.5; margin-bottom: 12px;
         align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
     }
     #edit-mode-banner:not(.hidden) { display: flex; }
-    #edit-mode-banner button { background-color: #000000; color: #FFFFFF; border: none; padding: 6px 12px; border-radius: 8px; font-weight: 700; font-size: 13px; cursor: pointer; white-space: nowrap; }
+    #edit-mode-banner button { background-color: #000000; color: #FFFFFF; border: none; padding: 6px 12px; border-radius: 12px; font-weight: 700; font-size: 18px !important; line-height: 1.5; cursor: pointer; white-space: nowrap; margin-left: auto; }
 
     html.light-theme body #edit-too-late-modal > div { background-color: #FFFFFF !important; border-color: #dc2626 !important; }
     html.light-theme body #edit-too-late-modal h3 { color: #000000 !important; }
@@ -4467,11 +4467,8 @@ function goHomeFromBooking(e) {
 }
 
 function cancelEditMode() {
-    clearEditOrderSession();
-    var lastSuccessUrl = '';
-    try { lastSuccessUrl = sessionStorage.getItem('taxiLastSuccessUrl') || ''; } catch(e) {}
-    if (lastSuccessUrl) window.location.href = lastSuccessUrl;
-    else window.location.href = 'booking-success.html';
+    try { sessionStorage.removeItem('taxiLastSuccessUrl'); } catch(e) {}
+    goHomeFromBooking();
 }
 
 window.addEventListener('DOMContentLoaded', function() {
