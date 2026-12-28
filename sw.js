@@ -1,10 +1,11 @@
 // ✅ 客戶端頁面 (index / fleet / booking) 及 CSS / JS：Stale-While-Revalidate（秒開快取，背景自動更新）
 // ✅ 司機／後台頁面 (driver / database)：網絡優先
 // ✅ 圖片 / 字體 / 鈴聲：緩存優先
-const CACHE_NAME = 'taxi-service-20261225-v3';
+const CACHE_NAME = 'taxi-service-20261228-v1';
 const urlsToCache = [
   '/',
   '/index.html',
+  '/booking.html',
   '/fleet.html',
   '/driver.html',
   '/driver.js',
@@ -12,6 +13,7 @@ const urlsToCache = [
   '/tailwind-compiled.css',
   '/theme.css',
   '/theme.js',
+  '/route-engine.js',
   '/logo.jpeg',
   '/icon.jpeg',
   '/icon192.jpeg',
