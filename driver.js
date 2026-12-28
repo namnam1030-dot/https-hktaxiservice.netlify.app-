@@ -1954,7 +1954,7 @@ function updateAdminStatusBadges() {
   }
 
   setSingleBadge('badge-cancelled', computeNewCountForBucket('cancelled'));
-  setSingleBadge('badge-weekly-data', computeNewCountForBucket('weekly_data'));
+  setSingleBadge('badge-weekly-data', 0);
   if (badgeStateDirty) saveCleanBadgeState(state);
 }
 
@@ -6480,7 +6480,6 @@ function switchTab(tab) {
     markAdminBadgeSeen('completed');
   } else if (tab === 'weekly' && adminOk) {
     ensureWeeklyBookingsFilterBtn();
-    markAdminBadgeSeen('weekly_data');
   }
 
   renderOrders();
