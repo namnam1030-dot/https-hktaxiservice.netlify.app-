@@ -902,7 +902,7 @@
                             <span id="inline-sum-dist-label" class="text-gray-400">距離／時間：</span>
                             <span id="inline-sum-dist-val" class="font-bold">-</span>
                         </div>
-                        <div id="inline-sum-base-row" class="hidden flex justify-between items-center">
+                        <div id="inline-sum-base-row" class="flex justify-between items-center">
                             <span id="inline-sum-base-label" class="text-gray-400">跳錶基本收費：</span>
                             <span id="inline-sum-base-val" class="font-bold">-</span>
                         </div>
@@ -1302,6 +1302,16 @@ var editingInstantPhone = '';
 var selectedForcedTunnels = [];
 var detectedTunnels = [];
 var isCarChangedByUser = false;
+var isRouteModifiedInEdit = false;
+
+function parseTunnelNoteToList(tunnelNote) {
+    var raw = String(tunnelNote || '').trim();
+    if (!raw || /^(?:無|沒有|冇|none|nil|na|n\/a|-)$/i.test(raw)) return [];
+    return raw
+        .split(/\s*[+＋、,，]\s*/)
+        .map(function(s) { return s.trim(); })
+        .filter(Boolean);
+}
 
 function getDiscountRate() { return isShenzhenBay ? 0.9 : 0.85; }
 function getDiscountLabel() {
@@ -1318,18 +1328,25 @@ function stripTunnelSuffix(text) {
 function getFinalTunnels() {
     var detected = [];
     var forced = [];
-    try {
-        var sDetected = JSON.parse(sessionStorage.getItem('taxi_detectedTunnels'));
-        if (Array.isArray(sDetected)) detected = sDetected;
-        var sForced = JSON.parse(sessionStorage.getItem('taxi_selectedForcedTunnels'));
-        if (Array.isArray(sForced)) forced = sForced;
-    } catch(e) {}
 
-    var bd = loadBookingDataFromLocalStorage();
-    if (detected.length === 0 && bd && Array.isArray(bd.detectedTunnels)) detected = bd.detectedTunnels;
-    if (forced.length === 0 && bd && Array.isArray(bd.selectedForcedTunnels)) forced = bd.selectedForcedTunnels;
-    if (detected.length === 0 && Array.isArray(detectedTunnels)) detected = detectedTunnels;
-    if (forced.length === 0 && Array.isArray(selectedForcedTunnels)) forced = selectedForcedTunnels;
+    if (editingBookingId && !editingInstantOrderId) {
+        // 修改預約模式：只信本張訂單自己嘅隧道狀態，絕不讀取其他行程殘留於 sessionStorage 嘅快取
+        detected = Array.isArray(detectedTunnels) ? detectedTunnels.slice() : [];
+        forced = Array.isArray(selectedForcedTunnels) ? selectedForcedTunnels.slice() : [];
+    } else {
+        try {
+            var sDetected = JSON.parse(sessionStorage.getItem('taxi_detectedTunnels'));
+            if (Array.isArray(sDetected)) detected = sDetected;
+            var sForced = JSON.parse(sessionStorage.getItem('taxi_selectedForcedTunnels'));
+            if (Array.isArray(sForced)) forced = sForced;
+        } catch(e) {}
+
+        var bd = loadBookingDataFromLocalStorage();
+        if (detected.length === 0 && bd && Array.isArray(bd.detectedTunnels)) detected = bd.detectedTunnels;
+        if (forced.length === 0 && bd && Array.isArray(bd.selectedForcedTunnels)) forced = bd.selectedForcedTunnels;
+        if (detected.length === 0 && Array.isArray(detectedTunnels)) detected = detectedTunnels;
+        if (forced.length === 0 && Array.isArray(selectedForcedTunnels)) forced = selectedForcedTunnels;
+    }
 
     // 以路線實際偵測到嘅隧道為準；只有「屯門公路」（非收費隧道）先會由手動選擇補上
     var result = detected.slice();
@@ -1565,6 +1582,10 @@ function saveFormSnapshot(carDisplayText) {
             selectedCarName: selectedCarName || '', carDisplayText: carDisplayText || '', selectedFareMode: selectedFareMode || '',
             currentBaseFare: currentBaseFare || 0, currentTunnelFee: currentTunnelFee || 0, selectedSurcharge: selectedSurcharge || 0, selectedMinFare: selectedMinFare || 0,
             totalFare: calculateTotalFare(),
+            detectedTunnels: Array.isArray(detectedTunnels) ? detectedTunnels.slice() : [],
+            selectedForcedTunnels: Array.isArray(selectedForcedTunnels) ? selectedForcedTunnels.slice() : [],
+            tunnelNote: getFinalTunnels().join(' + '),
+            routeModifiedInEdit: !!isRouteModifiedInEdit,
             carChangedByUser: !!isCarChangedByUser
         };
         localStorage.setItem('taxiEditPrefillData', JSON.stringify(snapshot));
@@ -1579,7 +1600,9 @@ function saveFormSnapshot(carDisplayText) {
             selectedFareMode: selectedFareMode || existingBd.selectedFareMode || '',
             currentBaseFare: currentBaseFare || existingBd.currentBaseFare || 0,
             currentTunnelFee: currentTunnelFee || 0,
-            currentDiscountTunnelFee: currentDiscountTunnelFee || 0
+            currentDiscountTunnelFee: currentDiscountTunnelFee || 0,
+            detectedTunnels: Array.isArray(detectedTunnels) ? detectedTunnels.slice() : [],
+            selectedForcedTunnels: Array.isArray(selectedForcedTunnels) ? selectedForcedTunnels.slice() : []
         })));
     } catch(e) { console.error('[Snapshot] 保存失敗：', e); }
 }
@@ -1617,7 +1640,21 @@ function restoreFormSnapshot() {
             }
             if (latestBooking.selectedForcedTunnels) selectedForcedTunnels = latestBooking.selectedForcedTunnels;
             if (latestBooking.detectedTunnels) detectedTunnels = latestBooking.detectedTunnels;
+            isRouteModifiedInEdit = true;
         } else if (s.pickup || s.dropoff) {
+            isRouteModifiedInEdit = !!s.routeModifiedInEdit;
+            if (Array.isArray(s.detectedTunnels) || Array.isArray(s.selectedForcedTunnels)) {
+                detectedTunnels = Array.isArray(s.detectedTunnels) ? s.detectedTunnels.slice() : [];
+                selectedForcedTunnels = Array.isArray(s.selectedForcedTunnels) ? s.selectedForcedTunnels.slice() : [];
+            } else {
+                var snapTunnels = parseTunnelNoteToList(s.tunnelNote);
+                detectedTunnels = snapTunnels.filter(function(t) { return t !== '屯門公路'; });
+                selectedForcedTunnels = snapTunnels.indexOf('屯門公路') >= 0 ? ['屯門公路'] : [];
+            }
+            try {
+                sessionStorage.removeItem('taxi_detectedTunnels');
+                sessionStorage.removeItem('taxi_selectedForcedTunnels');
+            } catch(e) {}
             var stopArr = s.stopovers ? String(s.stopovers).split(/[、,，]|➔|→/).map(function(x) { return x.trim(); }).filter(Boolean) : [];
             localStorage.setItem('taxiRouteData', JSON.stringify({
                 pickup: s.pickup || '', pickupPlaceId: '', dropoff: s.dropoff || '', dropoffPlaceId: '',
@@ -2499,6 +2536,7 @@ function submitBookingAfterUpgrade() {
         tunnelFee: currentTunnelFee, tunnelNote: tunnelNoteForDb, fullMessage: fullMessage, customerMessage: customerMessage,
         orderType: orderType, isWechatCustomer: data.isWechatCustomer === true,
         bookingId: editingBookingId || undefined, changedFields: changedFields || undefined,
+        routeModifiedInEdit: editingBookingId ? !!isRouteModifiedInEdit : undefined,
         currentBaseFare: currentBaseFare, currentTunnelFee: currentTunnelFee,
         selectedFareMode: selectedFareMode, selectedCarName: selectedCarName,
         convertedFromInstantId: convertingFromInstantId || undefined,
@@ -2585,9 +2623,12 @@ function submitBookingAfterUpgrade() {
                     sessionStorage.removeItem('taxiPickingCarFromBooking');
             sessionStorage.removeItem('taxiEditingRouteFromBooking');
             sessionStorage.removeItem('taxiRouteUpdatedInEdit');
+            sessionStorage.removeItem('taxi_detectedTunnels');
+            sessionStorage.removeItem('taxi_selectedForcedTunnels');
                 } catch(e) {}
 
                 isCarChangedByUser = false;
+                isRouteModifiedInEdit = false;
                 clearAllFormData();
 
                 var isConvertedToBooking = Boolean(
@@ -3388,6 +3429,8 @@ function initEditMode() {
             sessionStorage.removeItem('taxiPickingCarFromBooking');
             sessionStorage.removeItem('taxiEditingRouteFromBooking');
             sessionStorage.removeItem('taxiRouteUpdatedInEdit');
+            sessionStorage.removeItem('taxi_detectedTunnels');
+            sessionStorage.removeItem('taxi_selectedForcedTunnels');
         } catch(e) {}
     }
 
@@ -3574,6 +3617,15 @@ function applyLookupResultIfAny() {
 
         switchOrderType('booking');
 
+        try {
+            sessionStorage.removeItem('taxi_detectedTunnels');
+            sessionStorage.removeItem('taxi_selectedForcedTunnels');
+        } catch(e) {}
+        var origOrderTunnels = parseTunnelNoteToList(o.tunnelNote);
+        detectedTunnels = origOrderTunnels.filter(function(t) { return t !== '屯門公路'; });
+        selectedForcedTunnels = origOrderTunnels.indexOf('屯門公路') >= 0 ? ['屯門公路'] : [];
+        isRouteModifiedInEdit = false;
+
         if (typeof o.baseFare === 'number' && o.baseFare > 0) currentBaseFare = o.baseFare;
         if (typeof o.tunnelFee === 'number' && o.tunnelFee >= 0) currentTunnelFee = o.tunnelFee;
         if (typeof o.surcharge === 'number' && o.surcharge >= 0) selectedSurcharge = o.surcharge;
@@ -3622,7 +3674,7 @@ function applyLookupResultIfAny() {
         updateCarDisplay();
 
         try {
-            var bookingSnapshot = { selectedCarName: selectedCarName, selectedCarNameEn: selectedCarNameEn, selectedSurcharge: selectedSurcharge, selectedMinFare: selectedMinFare, selectedFeeMode: selectedFeeMode, selectedFeeModeEn: selectedFeeModeEn, selectedFareMode: selectedFareMode, currentBaseFare: currentBaseFare, currentTunnelFee: currentTunnelFee };
+            var bookingSnapshot = { selectedCarName: selectedCarName, selectedCarNameEn: selectedCarNameEn, selectedSurcharge: selectedSurcharge, selectedMinFare: selectedMinFare, selectedFeeMode: selectedFeeMode, selectedFeeModeEn: selectedFeeModeEn, selectedFareMode: selectedFareMode, currentBaseFare: currentBaseFare, currentTunnelFee: currentTunnelFee, detectedTunnels: detectedTunnels.slice(), selectedForcedTunnels: selectedForcedTunnels.slice() };
             localStorage.setItem('taxiBookingData', JSON.stringify(bookingSnapshot));
         } catch(e) {}
 
@@ -4323,8 +4375,8 @@ function syncInlinePreviewPricingUI() {
     }
     var isMinChargeNow = (effectiveMode === 'normal') && brk.normalIsMinCharge && st.baseFare > 0;
     if (baseRow && baseVal) {
-        baseRow.classList.toggle('hidden', !isMinChargeNow);
-        baseVal.textContent = 'HK$ ' + st.baseFare;
+        baseRow.classList.toggle('hidden', !(st.baseFare > 0));
+        baseVal.textContent = st.baseFare > 0 ? ('HK$ ' + st.baseFare) : '-';
     }
     if (fareEl) fareEl.textContent = 'HK$ ' + activeTotal;
     if (minTagEl) {
@@ -4609,6 +4661,7 @@ function applyInlineRouteUpdate() {
         currentDiscountTunnelFee = _inlinePreviewState.discountTunnelFee;
         detectedTunnels = _inlinePreviewState.detectedTunnels.slice();
         selectedForcedTunnels = _inlineForcedTunnels.indexOf('屯門公路') >= 0 ? ['屯門公路'] : [];
+        isRouteModifiedInEdit = true;
 
         var canUseDiscNow = isInlineHybridCarEligible() && _inlinePreviewState.discountEligible;
         var nextFareMode = (canUseDiscNow && _inlinePreviewState.effectiveFareMode === 'discount') ? 'discount' : 'normal';
@@ -4719,13 +4772,18 @@ function clearEditOrderSession() {
             'taxiEditingRouteFromBooking',
             'taxiRouteEditContext',
             'taxiRouteUpdatedInEdit',
+            'taxi_detectedTunnels',
+            'taxi_selectedForcedTunnels',
             'returningFromResult'
         ].forEach(function(k) { sessionStorage.removeItem(k); });
     } catch(e) {}
     editingBookingId = null;
     editingInstantOrderId = null;
     editingInstantPhone = '';
+    detectedTunnels = [];
+    selectedForcedTunnels = [];
     isCarChangedByUser = false;
+    isRouteModifiedInEdit = false;
     clearAllFormData();
 }
 

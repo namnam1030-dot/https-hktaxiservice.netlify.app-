@@ -2308,6 +2308,8 @@ function submitLookup() {
             resetLookupAttempts();
 
             try {
+                sessionStorage.removeItem('taxi_detectedTunnels');
+                sessionStorage.removeItem('taxi_selectedForcedTunnels');
                 sessionStorage.setItem('taxiEditingBookingId', bookingId);
                 sessionStorage.setItem('taxiLookupResult', JSON.stringify(data.orderData || {}));
                 var isAdminAccess = (data.isInternalAccess === true)
@@ -2475,7 +2477,9 @@ function clearStaleEditSession() {
             'taxiPickingCarFromBooking',
             'taxiEditingRouteFromBooking',
             'taxiRouteEditContext',
-            'taxiRouteUpdatedInEdit'
+            'taxiRouteUpdatedInEdit',
+            'taxi_detectedTunnels',
+            'taxi_selectedForcedTunnels'
         ].forEach(function(k) { sessionStorage.removeItem(k); });
     } catch(e) {}
 }
@@ -2546,8 +2550,8 @@ function goToBookingPage() {
     if (!selectedCarName) {
         selectCar('豐田混能的士', '標準收費・無附加費', 0, 0, 'Toyota Hybrid Taxi', 'Standard Fare · No Surcharge', true);
     }
-    saveBookingDataToLocalStorage();
     clearStaleEditSession();
+    saveBookingDataToLocalStorage();
     window.location.href = 'booking.html';
 }
 
