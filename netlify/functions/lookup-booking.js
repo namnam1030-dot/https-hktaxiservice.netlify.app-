@@ -242,6 +242,22 @@ function extractStopoversFromDescription(description) {
   return '';
 }
 
+function extractTunnelNoteFromDescription(description) {
+  if (!description) return '';
+  const str = String(description);
+  const patterns = [
+    /🏁\s*(?:終點|Dropoff)[：:]\s*[^\n]*?[\(（]([^\)）]*(?:隧|橋|道|線|隧道|大橋|海底隧道|西隧|東隧|紅隧|青馬|大欖|城門|獅子山|將軍澳|中環灣仔|屯門赤鱲角|屯門公路|香港仔)[^\)）]*)[\)）]/i,
+    /🚕[^\n→]+→[^\n]*?[\(（]([^\)）]*(?:隧|橋|道|線|隧道|大橋|海底隧道|西隧|東隧|紅隧|青馬|大欖|城門|獅子山|將軍澳|中環灣仔|屯門赤鱲角|屯門公路|香港仔)[^\)）]*)[\)）]/i
+  ];
+  for (const re of patterns) {
+    const m = str.match(re);
+    if (m && m[1]) {
+      return m[1].replace(/\s*[+＋]\s*/g, ' + ').trim();
+    }
+  }
+  return '';
+}
+
 function calcTotalFareFromExt(ext) {
   const baseFare = parseInt(ext.baseFare || '0', 10) || 0;
   const tunnelFee = parseInt(ext.tunnelFee || '0', 10) || 0;
@@ -658,6 +674,7 @@ exports.handler = async (event) => {
         feeMode: ext.feeMode || '',
         baseFare: parseInt(ext.baseFare || '0', 10) || 0,
         tunnelFee: parseInt(ext.tunnelFee || '0', 10) || 0,
+        tunnelNote: String(ext.tunnelNote || '').trim() || extractTunnelNoteFromDescription(ev.description),
         surcharge: parseInt(ext.surcharge || '0', 10) || 0,
         selectedFareMode: ext.selectedFareMode || 'normal',
         selectedCarName: ext.selectedCarName || '',
@@ -698,6 +715,7 @@ exports.handler = async (event) => {
         feeMode: '',
         baseFare: 0,
         tunnelFee: 0,
+        tunnelNote: extractTunnelNoteFromDescription(desc),
         surcharge: 0,
         selectedFareMode: 'normal',
         selectedCarName: '',

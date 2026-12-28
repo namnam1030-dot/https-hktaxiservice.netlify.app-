@@ -1138,31 +1138,68 @@ exports.handler = async (event) => {
             }
           }
         }
+        const normalizeStopoverKey = (val) => {
+          if (Array.isArray(val)) {
+            return val
+              .map((s) => stripTunnelSuffix(String(s || '').replace(/中途站\d+:\s*/, '')))
+              .filter(Boolean)
+              .join('、');
+          }
+          return String(val || '')
+            .split(/[、,，\/]|➔|→/)
+            .map((s) => stripTunnelSuffix(String(s || '').replace(/中途站\d+:\s*/, '')))
+            .filter(Boolean)
+            .join('、');
+        };
+        const incomingStopsKey = Array.isArray(bookingData.stopoverTexts)
+          ? normalizeStopoverKey(bookingData.stopoverTexts)
+          : normalizeStopoverKey(bookingData.stopover || '');
+        const origStopsKey = normalizeStopoverKey(origPrivForTunnel.stopovers || '');
         const prevTunnelNote = String(origPrivForTunnel.tunnelNote || '').trim();
         const incomingTunnelNote = String(bookingData.tunnelNote || '').trim();
         const samePickup = stripTunnelSuffix(bookingData.pickup || '') === stripTunnelSuffix(origPrivForTunnel.pickup || '');
         const sameDropoff = stripTunnelSuffix(bookingData.dropoff || '') === stripTunnelSuffix(origPrivForTunnel.dropoff || '');
+        const sameStopovers = incomingStopsKey === origStopsKey;
+        const sameRoute = samePickup && sameDropoff && sameStopovers;
         const isIncomingTunnelEmpty = !incomingTunnelNote || /^(?:無|沒有|冇|none|nil|na|n\/a|-)$/i.test(incomingTunnelNote);
         const hasValidPrevTunnel = Boolean(prevTunnelNote && !/^(?:無|沒有|冇|none|nil|na|n\/a|-)$/i.test(prevTunnelNote));
+        const origTunnelFeeNum = Number(origPrivForTunnel.tunnelFee || 0) || 0;
+        const incomingTunnelFeeNum = Number(
+          bookingData.currentTunnelFee !== undefined ? bookingData.currentTunnelFee : (bookingData.tunnelFee || 0)
+        ) || 0;
+        const shouldPreserveOriginalTunnel = sameRoute && (
+          bookingData.routeModifiedInEdit === false ||
+          (bookingData.routeModifiedInEdit !== true && (
+            isIncomingTunnelEmpty ||
+            incomingTunnelFeeNum === origTunnelFeeNum
+          ))
+        );
 
-        if (samePickup && sameDropoff && isIncomingTunnelEmpty && hasValidPrevTunnel) {
-          bookingData.tunnelNote = prevTunnelNote;
-          if ((!bookingData.currentTunnelFee || Number(bookingData.currentTunnelFee) <= 0) && Number(origPrivForTunnel.tunnelFee) > 0) {
-            bookingData.currentTunnelFee = Number(origPrivForTunnel.tunnelFee);
-          }
+        if (shouldPreserveOriginalTunnel) {
+          const preservedTunnelNote = hasValidPrevTunnel ? prevTunnelNote : '無';
+          bookingData.tunnelNote = preservedTunnelNote;
+          bookingData.currentTunnelFee = origTunnelFeeNum;
+          bookingData.tunnelFee = origTunnelFeeNum;
           if (changedFields && typeof changedFields === 'object') {
             delete changedFields.tunnelNote;
             delete changedFields.tunnel;
           }
-          const ensureDropoffTunnelInMsg = (msg) => {
+          const preservedTunnelDisplay = hasValidPrevTunnel ? prevTunnelNote.replace(/\s*[+＋]\s*/g, '+') : '';
+          const syncTunnelInMsg = (msg) => {
             if (!msg) return msg;
-            return String(msg).replace(
-              /(🏁\s*(?:終點|Dropoff)[:：]\s*[^\n]+)/,
-              (line) => (line.includes(prevTunnelNote) ? line : `${line} （${prevTunnelNote}）`)
-            );
+            let out = String(msg);
+            out = out.replace(/(🏁\s*(?:終點|Dropoff)[：:]\s*)([^\n]+)/, (_, prefix, val) => {
+              const cleanVal = stripTunnelSuffix(val);
+              return prefix + cleanVal + (preservedTunnelDisplay ? ` （${preservedTunnelDisplay}）` : '');
+            });
+            out = out.replace(/(🚕[^\n→]+→\s*)([^\n]+)/, (_, prefix, val) => {
+              const cleanVal = stripTunnelSuffix(val);
+              return prefix + cleanVal + (preservedTunnelDisplay ? ` （${preservedTunnelDisplay}）` : '');
+            });
+            return out;
           };
-          if (bookingData.fullMessage) bookingData.fullMessage = ensureDropoffTunnelInMsg(bookingData.fullMessage);
-          if (bookingData.customerMessage) bookingData.customerMessage = ensureDropoffTunnelInMsg(bookingData.customerMessage);
+          if (bookingData.fullMessage) bookingData.fullMessage = syncTunnelInMsg(bookingData.fullMessage);
+          if (bookingData.customerMessage) bookingData.customerMessage = syncTunnelInMsg(bookingData.customerMessage);
         }
 
         const existingBookingIsTest = Boolean(
