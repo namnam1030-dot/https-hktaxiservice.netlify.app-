@@ -562,15 +562,16 @@ exports.handler = async (event) => {
         });
       }
       if (guardState.isCompleted) {
-        return err(409, '此預約訂單已完成，無法取消。');
+        return err(409, '此預約訂單已完成，無法取消。', { statusLocked: true, noPenalty: true });
       }
       if (!isInternalAccess) {
         if (guardState.isAssignedOrShipped) {
-          return err(409, '司機已安排或訂單已跟進中，如需取消請致電 6881 5441 或 WhatsApp 聯絡我們。');
+          return err(409, '司機已安排或訂單已跟進中，如需取消請致電 6881 5441 或 WhatsApp 聯絡我們。', { statusLocked: true, noPenalty: true });
         }
         if (guardState.isTooLate) {
           return err(403, '距離出發時間不足 45 分鐘，無法自行取消訂單。如需更改或取消請致電 6881 5441 或 WhatsApp 與我們聯絡。', {
-            tooLate: true
+            tooLate: true,
+            noPenalty: true
           });
         }
       }
@@ -614,10 +615,17 @@ exports.handler = async (event) => {
 
     // ===== 查詢修改前檢查訂單狀態 =====
     if (guardState.isCancelled) {
-      return err(409, '此預約訂單已經取消，無法修改。');
+      return err(409, '此預約訂單已經取消，無法修改。', { statusLocked: true, noPenalty: true });
     }
     if (guardState.isCompleted) {
-      return err(409, '此預約訂單已完成，無法修改。');
+      return err(409, '此預約訂單已完成，無法修改。', { statusLocked: true, noPenalty: true });
+    }
+    if (!isInternalAccess && guardState.isTooLate) {
+      return err(
+        403,
+        '距離出發時間不足 45 分鐘，只限管理員密碼修改。如需更改請致電 6881 5441 或 WhatsApp 與我們聯絡。',
+        { tooLate: true, noPenalty: true }
+      );
     }
 
     // ===== 組裝返回資料 =====
