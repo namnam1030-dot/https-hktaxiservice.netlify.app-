@@ -567,22 +567,19 @@
     #result-section details > summary .chevron { transition: transform 0.2s ease; }
 
     /* =========================================================
-       ⭐ App / PWA 簡化模式（隱藏純 SEO/GEO 文字，使用說明改為點擊「？」展開）
+       ⭐ App / PWA 簡化模式（隱藏純 SEO/GEO 文字）＆ 全版本收合使用說明（點擊「？」展開）
        ========================================================= */
     html.app-mode #hero-banner,
     html.app-mode #footer-seo-copy {
         display: none !important;
     }
-    html.app-mode #calc-tips-box {
+    #calc-tips-box {
         display: none;
     }
-    html.app-mode #calc-tips-box.tips-open {
+    #calc-tips-box.tips-open {
         display: block;
     }
     #calc-tips-toggle-btn {
-        display: none;
-    }
-    html.app-mode #calc-tips-toggle-btn {
         display: inline-flex;
     }
     html.light-theme body #calc-tips-toggle-btn {
@@ -1143,8 +1140,10 @@ function loadRouteDataFromLocalStorage() {
 
 function toggleCalcTips() {
     var box = document.getElementById('calc-tips-box');
+    var btn = document.getElementById('calc-tips-toggle-btn');
     if (box) {
-        box.classList.toggle('tips-open');
+        var isOpen = box.classList.toggle('tips-open');
+        if (btn) btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
     }
 }
 
