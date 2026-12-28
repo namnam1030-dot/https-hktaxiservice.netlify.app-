@@ -453,6 +453,64 @@
         line-height: 1.4;
     }
 
+    #lookup-too-late-modal {
+        position: fixed;
+        inset: 0;
+        background: rgba(0, 0, 0, 0.85);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 20px;
+        z-index: 260;
+    }
+    #lookup-too-late-modal.hidden {
+        display: none;
+    }
+    #lookup-too-late-modal .too-late-box {
+        background: #161616;
+        border: 2px solid #EF4444;
+        border-radius: 20px;
+        padding: 24px 20px;
+        max-width: 380px;
+        width: 100%;
+        text-align: center;
+        box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+    }
+    html.light-theme body #lookup-too-late-modal .too-late-box {
+        background: #FFFFFF !important;
+        border-color: #DC2626 !important;
+    }
+    #lookup-too-late-modal h3 {
+        color: #FFFFFF;
+        font-size: 24px;
+        font-weight: 800;
+        margin-bottom: 10px;
+    }
+    html.light-theme body #lookup-too-late-modal h3 {
+        color: #000000 !important;
+    }
+    #lookup-too-late-modal p {
+        color: #D1D5DB;
+        font-size: 17px;
+        line-height: 1.6;
+        margin-bottom: 20px;
+    }
+    html.light-theme body #lookup-too-late-modal p {
+        color: #374151 !important;
+    }
+    #lookup-too-late-modal a[href^="tel:"] {
+        background-color: #3B82F6 !important;
+        color: #FFFFFF !important;
+        border: none !important;
+    }
+    #lookup-too-late-modal a[href^="tel:"]:hover {
+        background-color: #2563EB !important;
+    }
+    html.light-theme body #lookup-too-late-close-btn {
+        background-color: #E5E7EB !important;
+        color: #000000 !important;
+    }
+
     /* =========================================================
        ⭐ 路線規劃結果區塊（單頁合併版，避免 iOS 跨頁語音失靈）
        ========================================================= */
@@ -934,6 +992,25 @@
             <div id="lookup-error"></div>
 
             <button id="lookup-submit-btn" onclick="submitLookup()" data-i18n="lookup_btn">查詢預約</button>
+        </div>
+    </div>
+
+    <div id="lookup-too-late-modal" class="hidden" role="alertdialog" aria-modal="true">
+        <div class="too-late-box">
+            <div class="text-red-500 text-5xl mb-3"><i class="fa-solid fa-clock"></i></div>
+            <h3 id="lookup-too-late-title">距離出發時間不足 45 分鐘</h3>
+            <p id="lookup-too-late-desc">只限管理員密碼修改。如需更改請致電 6881 5441 或 WhatsApp 與我們聯絡。</p>
+            <div class="flex flex-col gap-3">
+                <a href="https://wa.me/85268815441?text=%E4%BD%A0%E5%A5%BD%EF%BC%8C%E6%88%91%E6%83%B3%E6%9F%A5%E8%A9%A2%E9%A0%90%E7%B4%84%E7%9A%84%E5%A3%AB%E6%9C%8D%E5%8B%99%EF%BC%81" target="_blank" class="w-full bg-brand-yellow text-black font-bold py-3 rounded-xl text-lg flex items-center justify-center gap-2 shadow-md">
+                    <i class="fa-brands fa-whatsapp text-xl"></i> <span id="lookup-too-late-wa">WhatsApp 查詢</span>
+                </a>
+                <a href="tel:68815441" class="w-full bg-blue-500 text-white font-bold py-3 rounded-xl text-lg flex items-center justify-center gap-2 shadow-md">
+                    <i class="fa-solid fa-phone text-xl"></i> <span id="lookup-too-late-call">致電 6881 5441</span>
+                </a>
+                <button type="button" id="lookup-too-late-close-btn" onclick="closeLookupTooLateModal()" class="w-full bg-gray-700 text-white font-bold py-3 rounded-xl text-lg flex items-center justify-center gap-2 shadow-md cursor-pointer">
+                    <span id="lookup-too-late-ok">確定</span>
+                </button>
+            </div>
         </div>
     </div>
 
@@ -2145,6 +2222,45 @@ function closeLookupModal() {
     document.body.style.overflow = '';
 }
 
+function openLookupTooLateModal(customMsg) {
+    var modal = document.getElementById('lookup-too-late-modal');
+    if (!modal) {
+        alert(customMsg || (currentLang === 'en'
+            ? 'Less than 45 minutes before departure. Only admin password can edit. Please call 6881 5441 or WhatsApp us.'
+            : '距離出發時間不足 45 分鐘，只限管理員密碼修改。如需更改請致電 6881 5441 或 WhatsApp 與我們聯絡。'));
+        return;
+    }
+    var titleEl = document.getElementById('lookup-too-late-title');
+    var descEl = document.getElementById('lookup-too-late-desc');
+    var waEl = document.getElementById('lookup-too-late-wa');
+    var callEl = document.getElementById('lookup-too-late-call');
+    var okEl = document.getElementById('lookup-too-late-ok');
+    if (currentLang === 'en') {
+        if (titleEl) titleEl.textContent = 'Less Than 45 Mins to Departure';
+        if (descEl) descEl.textContent = 'Only admin password can modify this booking. Please call 6881 5441 or WhatsApp us for changes.';
+        if (waEl) waEl.textContent = 'WhatsApp Enquiry';
+        if (callEl) callEl.textContent = 'Call 6881 5441';
+        if (okEl) okEl.textContent = 'OK';
+    } else {
+        if (titleEl) titleEl.textContent = '距離出發時間不足 45 分鐘';
+        if (descEl) descEl.textContent = customMsg || '只限管理員密碼修改。如需更改請致電 6881 5441 或 WhatsApp 與我們聯絡。';
+        if (waEl) waEl.textContent = 'WhatsApp 查詢';
+        if (callEl) callEl.textContent = '致電 6881 5441';
+        if (okEl) okEl.textContent = '確定';
+    }
+    modal.classList.remove('hidden');
+    document.body.style.overflow = 'hidden';
+}
+
+function closeLookupTooLateModal() {
+    var modal = document.getElementById('lookup-too-late-modal');
+    if (modal) modal.classList.add('hidden');
+    var lookupModal = document.getElementById('lookup-modal');
+    if (!lookupModal || lookupModal.classList.contains('hidden')) {
+        document.body.style.overflow = '';
+    }
+}
+
 function submitLookup() {
     var errEl = document.getElementById('lookup-error');
     var submitBtn = document.getElementById('lookup-submit-btn');
@@ -2170,8 +2286,7 @@ function submitLookup() {
             : '請輸入 4 位數字預約編號。';
         return;
     }
-    var cleanPhone = phone.replace(/\D/g, '');
-    if (cleanPhone.length === 0) {
+    if (phone.length === 0) {
         if (errEl) errEl.textContent = currentLang === 'en'
             ? 'Please enter a phone number.'
             : '請輸入電話號碼。';
@@ -2196,7 +2311,10 @@ function submitLookup() {
             try {
                 sessionStorage.setItem('taxiEditingBookingId', bookingId);
                 sessionStorage.setItem('taxiLookupResult', JSON.stringify(data.orderData || {}));
-                if (data.isInternalAccess === true) {
+                var isAdminAccess = (data.isInternalAccess === true)
+                    && (data.isAdmin !== false)
+                    && (!data.staffRole || String(data.staffRole).toLowerCase() === 'admin');
+                if (isAdminAccess) {
                     sessionStorage.setItem('taxiInternalAccess', '1');
                 } else {
                     sessionStorage.removeItem('taxiInternalAccess');
@@ -2204,6 +2322,21 @@ function submitLookup() {
             } catch(e) {}
 
             window.location.href = 'booking.html?edit=' + encodeURIComponent(bookingId);
+        } else if (data && data.tooLate === true) {
+            resetLookupAttempts();
+            if (errEl) errEl.textContent = '';
+            if (submitBtn) {
+                submitBtn.disabled = false;
+                submitBtn.textContent = currentLang === 'en' ? 'Search Booking' : '查詢預約';
+            }
+            openLookupTooLateModal(data.error);
+        } else if (data && (data.noPenalty === true || data.statusLocked === true)) {
+            resetLookupAttempts();
+            if (errEl) errEl.textContent = data.error || (currentLang === 'en' ? 'This booking cannot be modified.' : '此預約訂單未能修改。');
+            if (submitBtn) {
+                submitBtn.disabled = false;
+                submitBtn.textContent = currentLang === 'en' ? 'Search Booking' : '查詢預約';
+            }
         } else {
             var failInfo = recordLookupFailure();
             if (failInfo.locked) {
@@ -3155,8 +3288,19 @@ document.addEventListener('DOMContentLoaded', function() {
             if (e.target === lookupModal) closeLookupModal();
         });
     }
+    var tooLateModal = document.getElementById('lookup-too-late-modal');
+    if (tooLateModal) {
+        tooLateModal.addEventListener('click', function(e) {
+            if (e.target === tooLateModal) closeLookupTooLateModal();
+        });
+    }
     document.addEventListener('keydown', function(e) {
         if (e.key === 'Escape') {
+            var tm = document.getElementById('lookup-too-late-modal');
+            if (tm && !tm.classList.contains('hidden')) {
+                closeLookupTooLateModal();
+                return;
+            }
             var m = document.getElementById('lookup-modal');
             if (m && !m.classList.contains('hidden')) closeLookupModal();
         }

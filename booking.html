@@ -232,6 +232,12 @@
     html.light-theme body #edit-too-late-back-btn:hover { background-color: #D1D5DB !important; }
     #edit-too-late-modal a[href^="tel:"] { background-color: #3B82F6 !important; color: #FFFFFF !important; border: none !important; }
     #edit-too-late-modal a[href^="tel:"]:hover { background-color: #2563EB !important; }
+    #too-late-admin-toggle-btn { background-color: transparent; color: #9CA3AF; border: 1px dashed #4B5563; }
+    #too-late-admin-toggle-btn:hover { color: #FFF200; border-color: #FFF200; }
+    html.light-theme body #too-late-admin-toggle-btn { color: #4B5563 !important; border-color: #9CA3AF !important; }
+    html.light-theme body #too-late-admin-toggle-btn:hover { color: #000000 !important; border-color: #000000 !important; }
+    html.light-theme body #too-late-admin-box { background-color: #F9FAFB !important; border-color: #D1D5DB !important; }
+    html.light-theme body #too-late-admin-pin { background-color: #FFFFFF !important; color: #000000 !important; border-color: #9CA3AF !important; }
 
     .flight-option-btn {
         background-color: #1E1E1E; border: 1px solid #374151; color: #FFFFFF;
@@ -935,7 +941,7 @@
     </div>
 
     <div id="edit-too-late-modal" class="hidden fixed inset-0 z-[999] bg-black/85 flex items-center justify-center p-4">
-        <div class="bg-brand-gray border-2 border-red-500 rounded-2xl p-6 max-w-sm w-full text-center relative">
+        <div class="bg-brand-gray border-2 border-red-500 rounded-2xl p-6 max-w-sm w-full text-center relative max-h-[92vh] overflow-y-auto">
             <div class="text-red-500 text-5xl mb-3"><i class="fa-solid fa-clock"></i></div>
             <h3 class="text-2xl font-extrabold text-white mb-3">距離出發時間不足 45 分鐘</h3>
             <p class="text-lg text-gray-300 mb-6 leading-relaxed">如需更改訂單請與我們聯絡。</p>
@@ -949,6 +955,18 @@
                 <button id="edit-too-late-back-btn" onclick="goHomeFromBooking()" class="w-full bg-gray-700 text-white font-bold py-3 rounded-xl text-lg flex items-center justify-center gap-2 shadow-md">
                     <i class="fa-solid fa-arrow-left text-xl"></i> 返回主頁
                 </button>
+                <button type="button" id="too-late-admin-toggle-btn" onclick="toggleTooLateAdminBox()" class="w-full font-bold py-2 rounded-xl text-xs flex items-center justify-center gap-1.5 cursor-pointer mt-1 transition">
+                    <i class="fa-solid fa-user-shield"></i> 管理員密碼解鎖
+                </button>
+                <div id="too-late-admin-box" class="hidden bg-black/50 border border-gray-700 rounded-xl p-3 text-left space-y-2">
+                    <input type="password" id="too-late-admin-pin" inputmode="numeric" maxlength="4" placeholder="請輸入管理員 4 位密碼"
+                        onkeydown="if(event.key==='Enter'){event.preventDefault();verifyTooLateAdminPin();}"
+                        class="w-full bg-brand-dark border border-gray-700 rounded-xl py-2 px-3 text-white text-center tracking-widest text-base focus:outline-none focus:border-brand-yellow">
+                    <p id="too-late-admin-status" class="text-xs text-red-400 text-center min-h-[1.25rem]"></p>
+                    <button type="button" id="too-late-admin-verify-btn" onclick="verifyTooLateAdminPin()" class="w-full bg-brand-yellow text-black font-extrabold py-2.5 rounded-xl text-xs cursor-pointer">
+                        確認解鎖
+                    </button>
+                </div>
             </div>
         </div>
     </div>
@@ -2304,6 +2322,12 @@ function submitBookingAfterUpgrade() {
         showAppAlert('密碼錯誤');
         return;
     }
+    if (editingBookingId && !editingInstantOrderId && orderType === 'booking' && isTooLateToEdit()) {
+        staffOrderSession = null;
+        pendingInternalAutoSubmit = false;
+        showEditTooLateModal();
+        return;
+    }
     if (!validateFullBookingBeforeSend()) {
         staffOrderSession = null;
         pendingInternalAutoSubmit = false;
@@ -2691,6 +2715,13 @@ function submitBooking(event) {
         return;
     }
 
+    if (editingBookingId && !editingInstantOrderId && orderType === 'booking' && isTooLateToEdit()) {
+        staffOrderSession = null;
+        pendingInternalAutoSubmit = false;
+        showEditTooLateModal();
+        return;
+    }
+
     checkPassengerLimit();
 
     if (!selectedFareMode && !editingInstantOrderId) {
@@ -3056,39 +3087,73 @@ function initInstantEditMode() {
     return true;
 }
 
-function isTooLateToEdit(orderData) {
+function isAdminEditAllowed() {
     try {
+        if (staffOrderSession && staffOrderSession.isStaffOrder && staffOrderSession.isAdmin) {
+            return true;
+        }
         if (sessionStorage.getItem('taxiInternalAccess') === '1') {
-            return false;
+            return true;
         }
     } catch(e) {}
+    return false;
+}
+
+function isAdminLookupResponse(data) {
+    if (!data || data.isInternalAccess !== true) return false;
+    if (data.isAdmin === false) return false;
+    if (data.staffRole && String(data.staffRole).toLowerCase() !== 'admin') return false;
+    return true;
+}
+
+function isTooLateToEdit(orderData) {
+    if (isAdminEditAllowed()) return false;
 
     var dateStr = '', timeStr = '';
+    var extractFromObj = function(obj) {
+        if (!obj || typeof obj !== 'object') return false;
+        if (obj.orderType === 'instant') return 'instant';
+        if (obj.date && obj.time) {
+            dateStr = obj.date;
+            timeStr = obj.time;
+            return true;
+        }
+        return false;
+    };
+
     if (orderData) {
-        if (orderData.orderType === 'instant') return false;
-        dateStr = orderData.date || ''; timeStr = orderData.time || '';
+        if (extractFromObj(orderData) === 'instant') return false;
     } else {
-        try {
-            var lookupRaw = sessionStorage.getItem('taxiLookupResult');
-            if (lookupRaw) {
-                var o = JSON.parse(lookupRaw);
-                if (o.orderType === 'instant') return false;
-                dateStr = o.date || ''; timeStr = o.time || '';
-            }
-        } catch(e) {}
-        if (!dateStr || !timeStr) {
+        var sources = [
+            function() { return sessionStorage.getItem('taxiOriginalOrderData'); },
+            function() { return sessionStorage.getItem('taxiLookupResult'); },
+            function() { return localStorage.getItem('taxiEditPrefillData'); }
+        ];
+        for (var i = 0; i < sources.length; i++) {
             try {
-                var snapRaw = localStorage.getItem('taxiEditPrefillData');
-                if (snapRaw) {
-                    var s = JSON.parse(snapRaw);
-                    if (s.orderType === 'instant') return false;
-                    dateStr = s.date || ''; timeStr = s.time || '';
-                }
+                var raw = sources[i]();
+                if (!raw) continue;
+                var parsed = JSON.parse(raw);
+                var res = extractFromObj(parsed);
+                if (res === 'instant') return false;
+                if (res === true) break;
             } catch(e) {}
         }
+        if ((!dateStr || !timeStr) && orderType === 'booking') {
+            var dEl = document.getElementById('date');
+            var tEl = document.getElementById('time');
+            if (dEl && dEl.value) dateStr = dEl.value;
+            if (tEl && tEl.value) timeStr = tEl.value;
+        }
     }
-    if (!dateStr || !timeStr) return false;
-    var target = new Date(dateStr + 'T' + timeStr + ':00+08:00');
+
+    var dm = String(dateStr || '').trim().match(/(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/);
+    var tm = String(timeStr || '').trim().match(/(\d{1,2}):(\d{2})/);
+    if (!dm || !tm) return false;
+
+    var iso = dm[1] + '-' + String(dm[2]).padStart(2, '0') + '-' + String(dm[3]).padStart(2, '0')
+            + 'T' + String(tm[1]).padStart(2, '0') + ':' + tm[2] + ':00+08:00';
+    var target = new Date(iso);
     if (isNaN(target.getTime())) return false;
     var diffMin = (target.getTime() - Date.now()) / (1000 * 60);
     return diffMin < 45;
@@ -3101,6 +3166,199 @@ function showEditTooLateModal() {
     if (banner) banner.classList.add('hidden');
     var submitBtn = document.getElementById('booking-submit-btn');
     if (submitBtn) submitBtn.disabled = true;
+    var box = document.getElementById('too-late-admin-box');
+    if (box) box.classList.add('hidden');
+    var pinInput = document.getElementById('too-late-admin-pin');
+    if (pinInput) { pinInput.value = ''; pinInput.disabled = false; }
+    var statusEl = document.getElementById('too-late-admin-status');
+    if (statusEl) statusEl.textContent = '';
+}
+
+function hideEditTooLateModal() {
+    var modal = document.getElementById('edit-too-late-modal');
+    if (modal) modal.classList.add('hidden');
+    document.body.style.overflow = '';
+    var banner = document.getElementById('edit-mode-banner');
+    if (banner && (editingBookingId || editingInstantOrderId)) banner.classList.remove('hidden');
+    var submitBtn = document.getElementById('booking-submit-btn');
+    if (submitBtn) submitBtn.disabled = false;
+}
+
+function toggleTooLateAdminBox() {
+    var box = document.getElementById('too-late-admin-box');
+    var pinInput = document.getElementById('too-late-admin-pin');
+    var btnEl = document.getElementById('too-late-admin-verify-btn');
+    var statusEl = document.getElementById('too-late-admin-status');
+    if (!box) return;
+    box.classList.toggle('hidden');
+    if (!box.classList.contains('hidden')) {
+        if (isInternalPinLocked()) {
+            if (pinInput) pinInput.disabled = true;
+            if (btnEl) btnEl.disabled = true;
+            if (statusEl) {
+                statusEl.className = 'text-xs text-red-400 font-bold text-center min-h-[1.25rem]';
+                statusEl.textContent = '連續輸錯 3 次管理員密碼，已暫停驗證 15 分鐘。';
+            }
+        } else {
+            if (pinInput) { pinInput.disabled = false; pinInput.value = ''; setTimeout(function() { pinInput.focus(); }, 50); }
+            if (btnEl) btnEl.disabled = false;
+            if (statusEl) {
+                var left = Math.max(0, INTERNAL_PIN_MAX_ATTEMPTS - getInternalFailCount());
+                statusEl.className = 'text-xs text-gray-400 text-center min-h-[1.25rem]';
+                statusEl.textContent = '剩餘嘗試次數：' + left + ' 次';
+            }
+        }
+    }
+}
+
+function verifyTooLateAdminPin() {
+    var pinInput = document.getElementById('too-late-admin-pin');
+    var btnEl = document.getElementById('too-late-admin-verify-btn');
+    var statusEl = document.getElementById('too-late-admin-status');
+    if (isInternalPinLocked()) {
+        if (pinInput) pinInput.disabled = true;
+        if (btnEl) btnEl.disabled = true;
+        if (statusEl) {
+            statusEl.className = 'text-xs text-red-400 font-bold text-center min-h-[1.25rem]';
+            statusEl.textContent = '連續輸錯 3 次管理員密碼，已暫停驗證 15 分鐘。';
+        }
+        return;
+    }
+
+    var rawVal = pinInput ? String(pinInput.value || '').trim() : '';
+    var digitsOnly = rawVal.replace(/\D/g, '');
+    if (!/^\d{4}$/.test(digitsOnly)) {
+        if (statusEl) {
+            statusEl.className = 'text-xs text-red-400 text-center min-h-[1.25rem]';
+            statusEl.textContent = '請輸入管理員 4 位數字密碼。';
+        }
+        return;
+    }
+
+    if (btnEl) btnEl.disabled = true;
+    if (statusEl) {
+        statusEl.className = 'text-xs text-brand-yellow text-center min-h-[1.25rem]';
+        statusEl.textContent = '正在驗證管理員密碼...';
+    }
+
+    fetchJsonDebug('/.netlify/functions/booking', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            action: 'verify-staff-pin',
+            verifyOnly: true,
+            skipNotification: true,
+            isStaffOrder: true,
+            requireAdmin: true,
+            requiredRole: 'admin',
+            staffPin: digitsOnly
+        })
+    })
+    .then(function(res) {
+        if (res && res.success) {
+            setInternalFailCount(0);
+            try {
+                sessionStorage.removeItem(INTERNAL_PIN_LOCK_KEY);
+                sessionStorage.setItem('taxiInternalAccess', '1');
+            } catch(e) {}
+            staffOrderSession = {
+                isStaffOrder: true,
+                isAdmin: true,
+                staffRole: 'admin',
+                staffPin: digitsOnly,
+                staffName: String(res.staffName || '管理員').trim()
+            };
+            var pickupDisp = document.getElementById('booking-pickup-display');
+            var needsOrderLoad = Boolean(window._needsLookupAfterAdminUnlock || (editingBookingId && (!pickupDisp || !pickupDisp.innerText || pickupDisp.innerText.trim() === '-')));
+            if (needsOrderLoad && editingBookingId) {
+                if (statusEl) {
+                    statusEl.className = 'text-xs text-brand-yellow text-center min-h-[1.25rem]';
+                    statusEl.textContent = '驗證成功，正在載入訂單資料...';
+                }
+                fetch('/.netlify/functions/lookup-booking', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ bookingId: editingBookingId, phone: digitsOnly, accessKey: digitsOnly })
+                })
+                .then(function(r) { return r.json(); })
+                .then(function(lData) {
+                    if (btnEl) btnEl.disabled = false;
+                    if (lData && lData.success && lData.orderData) {
+                        try {
+                            sessionStorage.setItem('taxiLookupResult', JSON.stringify(lData.orderData));
+                            sessionStorage.setItem('taxiOriginalOrderData', JSON.stringify(lData.orderData));
+                            sessionStorage.setItem('taxiEditVerified', editingBookingId);
+                            sessionStorage.setItem('taxiInternalAccess', '1');
+                        } catch(e) {}
+                        window._needsLookupAfterAdminUnlock = false;
+                        applyLookupResultIfAny();
+                        hideEditTooLateModal();
+                        showAppAlert(currentLang === 'en' ? 'Admin verified. You may now edit this booking.' : '管理員驗證成功，現在可以修改此預約。');
+                    } else {
+                        if (statusEl) {
+                            statusEl.className = 'text-xs text-red-400 text-center min-h-[1.25rem]';
+                            statusEl.textContent = (lData && lData.error) || '載入訂單失敗，請重試。';
+                        }
+                    }
+                })
+                .catch(function() {
+                    if (btnEl) btnEl.disabled = false;
+                    if (statusEl) {
+                        statusEl.className = 'text-xs text-red-400 text-center min-h-[1.25rem]';
+                        statusEl.textContent = '網絡錯誤，載入訂單失敗，請重試。';
+                    }
+                });
+                return;
+            }
+            if (btnEl) btnEl.disabled = false;
+            hideEditTooLateModal();
+            showAppAlert(currentLang === 'en' ? 'Admin verified. You may now edit this booking.' : '管理員驗證成功，現在可以修改此預約。');
+        } else {
+            if (res && res.locked) {
+                setInternalFailCount(INTERNAL_PIN_MAX_ATTEMPTS);
+                try { sessionStorage.setItem(INTERNAL_PIN_LOCK_KEY, '1'); } catch(e) {}
+                if (pinInput) pinInput.disabled = true;
+                if (btnEl) btnEl.disabled = true;
+                if (statusEl) {
+                    statusEl.className = 'text-xs text-red-400 font-bold text-center min-h-[1.25rem]';
+                    statusEl.textContent = res.error || '連續輸錯 3 次管理員密碼，已暫停驗證 15 分鐘。';
+                }
+            } else {
+                if (res && typeof res.remainingAttempts === 'number') {
+                    setInternalFailCount(Math.max(0, INTERNAL_PIN_MAX_ATTEMPTS - res.remainingAttempts));
+                } else {
+                    setInternalFailCount(getInternalFailCount() + 1);
+                }
+                if (isInternalPinLocked()) {
+                    try { sessionStorage.setItem(INTERNAL_PIN_LOCK_KEY, '1'); } catch(e) {}
+                    if (pinInput) pinInput.disabled = true;
+                    if (btnEl) btnEl.disabled = true;
+                    if (statusEl) {
+                        statusEl.className = 'text-xs text-red-400 font-bold text-center min-h-[1.25rem]';
+                        statusEl.textContent = (res && res.error) || '連續輸錯 3 次管理員密碼，已暫停驗證 15 分鐘。';
+                    }
+                } else {
+                    if (btnEl) btnEl.disabled = false;
+                    if (pinInput) { pinInput.value = ''; pinInput.focus(); }
+                    if (statusEl) {
+                        var leftAttempts = Math.max(0, INTERNAL_PIN_MAX_ATTEMPTS - getInternalFailCount());
+                        statusEl.className = 'text-xs text-red-400 text-center min-h-[1.25rem]';
+                        statusEl.textContent = (res && res.error && res.error !== '密碼錯誤')
+                            ? res.error
+                            : ('密碼錯誤（還剩 ' + leftAttempts + ' 次機會）');
+                    }
+                }
+            }
+        }
+    })
+    .catch(function(err) {
+        if (btnEl) btnEl.disabled = false;
+        var msg = (err && err.message) ? err.message : (currentLang === 'en' ? 'Verification failed. Please try again.' : '驗證失敗，請重試。');
+        if (statusEl) {
+            statusEl.className = 'text-xs text-red-400 text-center min-h-[1.25rem]';
+            statusEl.textContent = msg;
+        }
+    });
 }
 
 function initEditMode() {
@@ -3220,17 +3478,21 @@ function initEditMode() {
                     sessionStorage.setItem('taxiLookupResult', JSON.stringify(orderData));
                     sessionStorage.setItem('taxiOriginalOrderData', JSON.stringify(orderData));
                     sessionStorage.setItem('taxiEditVerified', editingBookingId);
-                    if (data.isInternalAccess === true) {
+                    if (isAdminLookupResponse(data)) {
                         sessionStorage.setItem('taxiInternalAccess', '1');
                     } else {
                         sessionStorage.removeItem('taxiInternalAccess');
                     }
                 } catch(e) {}
 
+                window._needsLookupAfterAdminUnlock = false;
                 applyLookupResultIfAny();
                 if (isTooLateToEdit(orderData)) {
                     showEditTooLateModal();
                 }
+            } else if (data && data.tooLate === true) {
+                window._needsLookupAfterAdminUnlock = true;
+                showEditTooLateModal();
             } else {
                 showAppAlert(data.error || (currentLang === 'en' ? 'Booking ID or phone number is incorrect.' : '預約編號或電話唔正確。'), function() {
                     goHomeFromBooking();
@@ -3268,10 +3530,16 @@ function initEditMode() {
 
     if (hasLookupResult2) {
         applyLookupResultIfAny();
+        if (isTooLateToEdit()) {
+            showEditTooLateModal();
+        }
         return;
     }
     if (hasSnapshot) {
         restoreFormSnapshot();
+        if (isTooLateToEdit()) {
+            showEditTooLateModal();
+        }
         return;
     }
     goHomeFromBooking();
