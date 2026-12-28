@@ -751,13 +751,47 @@ function isBookingCompletedOrContacted(bk) {
   return st === 'completed' || Boolean(bk.isCompleted || bk.completedAtIso);
 }
 
-function isBookingAssignedToDriver(bk) {
+function isBookingAdminSelfFollow(bk, priv = {}, rawDesc = '') {
+  if (!bk && !priv) return false;
+  const p = priv || {};
+  const st = String(bk?.dispatchStatus || bk?.status || p.dispatchStatus || '').trim().toLowerCase();
+  const isShipped = Boolean(
+    bk?.shipped ||
+    st === 'shipped' ||
+    p.shippedAt ||
+    p.shippedByName
+  );
+  const contactedBy = String(bk?.contactedByName || p.contactedByName || '').trim();
+  const isContacted = Boolean(
+    (bk?.contacted || st === 'contacted' || p.contactedAt || contactedBy) &&
+    contactedBy !== '系統自動完成'
+  );
+  if (isShipped || isContacted) return false;
+  if (bk?.claimedByAdmin === true || String(p.claimedByAdmin || '').trim().toLowerCase() === 'true') {
+    return true;
+  }
+  if (String(p.claimedByAdmin || '').trim().toLowerCase() === 'false') {
+    return false;
+  }
+  const followedName = String(bk?.followedByName || p.followedByName || '').trim();
+  const assignedName = String(bk?.assignedDriverName || p.assignedDriverName || bk?.claimedBy?.name || '').trim();
+  if (followedName && assignedName && followedName === assignedName) {
+    return true;
+  }
+  const descText = String(rawDesc || bk?.description || '');
+  if (/[\[［]已接手跟進/.test(descText) && !/[\[［]已指派[：:]/.test(descText)) {
+    return true;
+  }
+  return false;
+}
+
+function isBookingAssignedToDriver(bk, priv = {}, rawDesc = '') {
   if (!bk) return false;
   const st = String(bk.dispatchStatus || bk.status || '').trim().toLowerCase();
   if (st === 'pending' || st === 'open' || st === 'released' || st === 'completed' || st === 'cancelled' || st === 'canceled') {
     return false;
   }
-  if (bk.claimedByAdmin === true || bk.claimedByAdmin === 'true') return false;
+  if (isBookingAdminSelfFollow(bk, priv, rawDesc)) return false;
   return Boolean(
     String(bk.assignedDriverId || bk.assignedDriverLoginCode || bk.assignedDriverName || bk.claimedBy?.name || '').trim()
   );
@@ -4528,14 +4562,46 @@ exports.handler = async function (event) {
         const nowIso = new Date().toISOString();
         const formattedBk = formatCalendarBookingEvent(targetEv);
         const bkStatusLower = String(formattedBk.dispatchStatus || formattedBk.status || '').trim().toLowerCase();
-        const bkHasAssignedDriver = Boolean(
-          String(formattedBk.assignedDriverName || formattedBk.assignedDriverId || formattedBk.assignedDriverLoginCode || formattedBk.claimedBy?.name || '').trim()
+        if (bkStatusLower === 'cancelled' || bkStatusLower === 'canceled' || bkStatusLower === 'cancelled_by_customer') {
+          return {
+            statusCode: 200,
+            headers,
+            body: JSON.stringify({
+              success: true,
+              alreadyCancelled: true,
+              booking: formattedBk
+            })
+          };
+        }
+        if (bkStatusLower === 'completed' || bkStatusLower === 'done' || bkStatusLower === 'finished') {
+          return {
+            statusCode: 409,
+            headers,
+            body: JSON.stringify({
+              success: false,
+              error: '此預約單已完成，未能取消'
+            })
+          };
+        }
+
+        const isShippedBk = Boolean(formattedBk.shipped || bkStatusLower === 'shipped' || priv.shippedAt || priv.shippedByName);
+        const isContactedBk = Boolean(
+          (formattedBk.contacted || bkStatusLower === 'contacted' || priv.contactedAt || priv.contactedByName) &&
+          String(formattedBk.contactedByName || priv.contactedByName || '').trim() !== '系統自動完成'
         );
+        let isAdminFollowBk = isBookingAdminSelfFollow(formattedBk, priv, targetEv.description);
+        if (!isAdminFollowBk && !isShippedBk && !isContactedBk && String(priv.claimedByAdmin || '').trim().toLowerCase() !== 'false' && formattedBk.assignedDriverId && isUuid(formattedBk.assignedDriverId)) {
+          const assignedProf = await getUserProfileCached(formattedBk.assignedDriverId).catch(() => null);
+          if (assignedProf && String(assignedProf.role || '').trim().toLowerCase() === 'admin') {
+            isAdminFollowBk = true;
+          }
+        }
+        const bkHasExternalDriver = !isAdminFollowBk && isBookingAssignedToDriver(formattedBk, priv, targetEv.description);
         const bkIsLockedByDispatch = Boolean(
-          bkHasAssignedDriver ||
-          formattedBk.shipped ||
-          formattedBk.contacted ||
-          ['assigned', 'claimed', 'matched', 'matching', 'shipped', 'contacted', 'completed', 'cancelled', 'canceled'].includes(bkStatusLower)
+          isShippedBk ||
+          isContactedBk ||
+          bkHasExternalDriver ||
+          (!isAdminFollowBk && ['matched', 'driver_matched', 'paired'].includes(bkStatusLower))
         );
         if (bkIsLockedByDispatch) {
           return {
@@ -4543,18 +4609,18 @@ exports.handler = async function (event) {
             headers,
             body: JSON.stringify({
               success: false,
-              error: '此預約單已指派司機或進入跟進／出貨程序，未能自助取消，請直接聯絡客服或跟進同事'
+              error: '此預約單已指派司機或已出貨，未能自助取消，請直接聯絡客服或跟進同事'
             })
           };
         }
         const bkStartMs = parseBookingStartMs(targetEv, priv);
-        if (bkStartMs !== null && (bkStartMs - Date.now()) <= 60 * 60 * 1000) {
+        if (bkStartMs !== null && (bkStartMs - Date.now()) < 45 * 60 * 1000) {
           return {
             statusCode: 409,
             headers,
             body: JSON.stringify({
               success: false,
-              error: '預約單出發前 1 小時內禁止自助取消，請直接聯絡客服或跟進同事'
+              error: '距離出發時間不足 45 分鐘，無法自行取消訂單。如需取消請致電 6881 5441 或 WhatsApp 與我們聯絡'
             })
           };
         }
@@ -4566,10 +4632,20 @@ exports.handler = async function (event) {
         } catch {}
         await markBookingSyncStatus({ eventId: targetEv.id, bookingId: cleanBookingId, status: 'cancelled' });
         await archiveCancelledBookingToSupabase(formattedBk, '客人自行取消', nowIso);
-        await Promise.allSettled([
+        const customerCancelBkTasks = [
           cleanupExternalMessagesOnCancel(priv, 'booking', { isTest: isTestOrderEntity(targetEv), isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD, testRoute: String(priv.testRoute || '').trim().toLowerCase() }),
           deleteCalendarEventSafe({ eventId: targetEv.id, bookingId: cleanBookingId })
-        ]);
+        ];
+        if (isAdminFollowBk) {
+          customerCancelBkTasks.push(
+            broadcastNewOrderPush(formattedBk, {
+              orderType: 'booking',
+              isTest: isTestOrderEntity(targetEv),
+              isCancelled: true
+            }).catch(() => {})
+          );
+        }
+        await Promise.allSettled(customerCancelBkTasks);
         return {
           statusCode: 200,
           headers,
@@ -5671,21 +5747,39 @@ exports.handler = async function (event) {
           `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&limit=1`
         ).catch(() => []);
         const existingRow = Array.isArray(existingRows) ? existingRows[0] : null;
+        let wasInstantAdminFollow = false;
         if (existingRow) {
           const instStatusLower = String(existingRow.status || '').trim().toLowerCase();
-          const instHasDriver = Boolean(
-            String(existingRow.claimed_by_profile_id || existingRow.claimed_by_name || '').trim() ||
-            existingRow.assigned_by_admin ||
-            existingRow.matched_at ||
-            existingRow.shipped_at
+          const instIsShipped = Boolean(existingRow.shipped_at || instStatusLower === 'shipped');
+          const instIsDriverMatched = Boolean(existingRow.matched_at || ['matched', 'driver_matched', 'paired'].includes(instStatusLower));
+          const instIsFinished = ['completed', 'done', 'finished', 'cancelled', 'canceled', 'cancelled_by_customer'].includes(instStatusLower);
+          let claimedRole = '';
+          if (!instIsShipped && !instIsDriverMatched && !instIsFinished && existingRow.claimed_by_profile_id && isUuid(existingRow.claimed_by_profile_id)) {
+            const prof = await getUserProfileCached(existingRow.claimed_by_profile_id).catch(() => null);
+            claimedRole = String(prof?.role || '').trim().toLowerCase();
+          }
+          const instLogs = parseReassignmentLogsFromRow(existingRow);
+          const lastAssignLog = [...instLogs].reverse().find((l) => l && ['assign', 'reassign', 'claim', 'follow', 'release'].includes(String(l.kind || '').toLowerCase()));
+          const isExplicitAdminSelfClaim = Boolean(
+            !instIsShipped &&
+            !instIsDriverMatched &&
+            !instIsFinished &&
+            (
+              instStatusLower === 'matching' ||
+              claimedRole === 'admin' ||
+              (lastAssignLog && (lastAssignLog.kind === 'follow' || (lastAssignLog.kind === 'claim' && /配對中/.test(String(lastAssignLog.text || '')))))
+            ) &&
+            claimedRole !== 'driver'
           );
-          if (instHasDriver || !['open', 'pending'].includes(instStatusLower)) {
+          wasInstantAdminFollow = isExplicitAdminSelfClaim;
+          const canCustomerCancelInst = ['open', 'pending'].includes(instStatusLower) || isExplicitAdminSelfClaim;
+          if (!canCustomerCancelInst) {
             return {
               statusCode: 409,
               headers,
               body: JSON.stringify({
                 success: false,
-                error: '此訂單已指派司機或進入跟進／出貨程序，未能自助取消，請直接聯絡客服或跟進同事'
+                error: '此訂單已指派司機或已出貨，未能自助取消，請直接聯絡客服或跟進同事'
               })
             };
           }
@@ -5744,6 +5838,14 @@ exports.handler = async function (event) {
           cancelled_at: updated[0].cancelled_at || nowIso,
           cancelled_by: updated[0].cancelled_by || '客人自行取消'
         };
+
+        if (wasInstantAdminFollow) {
+          await broadcastNewOrderPush(resultRow, {
+            orderType: 'instant',
+            isTest: isTestOrderEntity(resultRow),
+            isCancelled: true
+          }).catch(() => {});
+        }
 
         return {
           statusCode: 200,

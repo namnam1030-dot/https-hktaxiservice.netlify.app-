@@ -271,17 +271,83 @@ exports.handler = async function (event) {
     return lines.join('\n');
   }
 
+  const profileRoleCache = new Map();
+
+  function isUuidStr(val) {
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+      String(val || '').trim()
+    );
+  }
+
+  async function resolveClaimedProfileRole(row) {
+    if (!row || typeof row !== 'object') return '';
+    const pid = String(row.claimed_by_profile_id || '').trim();
+    if (!pid || !isUuidStr(pid)) return '';
+    const cached = profileRoleCache.get(pid);
+    if (cached && (Date.now() - cached.ts) < 5 * 60 * 1000) {
+      return cached.role;
+    }
+    try {
+      const rows = await sbRequest(`profiles?id=eq.${encodeURIComponent(pid)}&select=role&limit=1`);
+      const role = Array.isArray(rows) && rows[0] ? String(rows[0].role || '').trim().toLowerCase() : '';
+      profileRoleCache.set(pid, { role, ts: Date.now() });
+      return role;
+    } catch {
+      return '';
+    }
+  }
+
+  function isAdminFollowFromLogs(row) {
+    const logs = Array.isArray(row?.reassignment_logs) ? row.reassignment_logs : [];
+    for (let i = logs.length - 1; i >= 0; i -= 1) {
+      const item = logs[i];
+      if (!item) continue;
+      const k = typeof item === 'object' ? String(item.kind || '').trim().toLowerCase() : '';
+      const txt = typeof item === 'string' ? item.trim() : String(item.text || item.note || '').trim();
+      if (k === 'assign' || k === 'reassign' || /^(?:已指派|已改派)/.test(txt)) return false;
+      if (k === 'follow' || /^已接手跟進/.test(txt)) return true;
+      if (k === 'claim' || /^已接單/.test(txt)) {
+        if (/司機接單/.test(txt)) return false;
+        if (/配對中/.test(txt)) return true;
+      }
+    }
+    return false;
+  }
+
   function isOrderShipped(row) {
     if (!row || typeof row !== 'object') return false;
     const s = String(row.status || '').trim().toLowerCase();
-    if (s === 'shipped' || s === 'matched' || s === 'driver_matched' || s === 'paired') {
-      return true;
-    }
-    return Boolean(row.shipped_at || row.matched_at);
+    if (s === 'shipped') return true;
+    return Boolean(row.shipped_at);
   }
 
-  function isUnshippedMatchingRow(row) {
-    if (!row || typeof row !== 'object' || isOrderShipped(row)) return false;
+  function isDriverAssignedOrMatchedRow(row, claimedRole = '') {
+    if (!row || typeof row !== 'object') return false;
+    const s = String(row.status || '').trim().toLowerCase();
+    if (s === 'open' || s === 'pending' || s === 'cancelled' || s === 'canceled' || s === 'cancelled_by_customer') {
+      return false;
+    }
+    if (s === 'matched' || s === 'driver_matched' || s === 'paired' || Boolean(row.matched_at)) {
+      return true;
+    }
+    if (claimedRole === 'driver') {
+      return true;
+    }
+    if (claimedRole === 'admin') {
+      return false;
+    }
+    if (s === 'matching' || isAdminFollowFromLogs(row)) {
+      return false;
+    }
+    if (s === 'claimed' && Boolean(row.claimed_by_profile_id || row.claimed_by_name)) {
+      return true;
+    }
+    return false;
+  }
+
+  function isUnshippedMatchingRow(row, claimedRole = '') {
+    if (!row || typeof row !== 'object') return false;
+    if (isOrderShipped(row) || isDriverAssignedOrMatchedRow(row, claimedRole)) return false;
     const s = String(row.status || '').trim().toLowerCase();
     return (
       s === 'matching' ||
@@ -307,25 +373,24 @@ exports.handler = async function (event) {
     return '狀態：正在配對的士';
   }
 
-  function formatSafeOrder(row) {
+  function formatSafeOrder(row, claimedRole = '') {
     const shipped = isOrderShipped(row);
     const statusLower = String(row.status || '').trim().toLowerCase();
-    const isMatching = statusLower === 'matching' && !shipped;
+    const isDriverAssigned = isDriverAssignedOrMatchedRow(row, claimedRole);
+    const isAdminFollowOnly = isUnshippedMatchingRow(row, claimedRole);
+    const isMatching = isAdminFollowOnly;
     const isMatched = Boolean(
       !isMatching &&
       (
         shipped ||
-        statusLower === 'matched' ||
-        statusLower === 'completed' ||
-        row.matched_at ||
-        (statusLower === 'claimed' && (row.claimed_by_profile_id || row.claimed_by_name))
+        isDriverAssigned ||
+        statusLower === 'completed'
       )
     );
     const showDriverInfo = Boolean(
       !isMatching &&
       (
         isMatched ||
-        statusLower === 'claimed' ||
         statusLower === 'completed'
       )
     );
@@ -334,12 +399,19 @@ exports.handler = async function (event) {
       : '';
     const isCancelled = statusLower === 'cancelled' || statusLower === 'canceled' || statusLower === 'cancelled_by_customer';
     const activeStartAt = getActiveStartTimestampIso(row);
+    const canCancel = Boolean(
+      !isCancelled &&
+      statusLower !== 'completed' &&
+      (statusLower === 'open' || statusLower === 'pending' || isAdminFollowOnly)
+    );
 
     return {
       bookingId: row.booking_id,
-      status: row.status,
+      status: isAdminFollowOnly ? 'matching' : row.status,
       matchStatus: isMatched ? 'matched' : 'unmatched',
       isMatched,
+      isAdminFollowOnly,
+      canCancel,
       passengerStatusText: buildPassengerStatusText(row, isMatched, isCancelled),
       pickup: row.pickup || '',
       dropoff: row.dropoff || '',
@@ -363,9 +435,9 @@ exports.handler = async function (event) {
       shippedByPhone: row.shipped_by_phone || null,
       reassignmentLogs: row.reassignment_logs || null,
       assignedByAdmin: Boolean(row.assigned_by_admin),
-      claimedByRole: row.assigned_by_admin
-        ? 'admin'
-        : ((row.claimed_by_profile_id || row.claimed_by_name) ? 'driver' : null),
+      claimedByRole: isDriverAssigned
+        ? 'driver'
+        : (isAdminFollowOnly ? 'admin' : (row.assigned_by_admin ? 'admin' : ((row.claimed_by_profile_id || row.claimed_by_name) ? 'driver' : null))),
       cancelledAt: row.cancelled_at || null,
       cancelledBy: isCancelled ? (row.cancelled_by || '客人自行取消') : null
     };
@@ -377,7 +449,7 @@ exports.handler = async function (event) {
   const MATCHING_TIMEOUT_MS = 8 * 60 * 1000;
   const CLAIMED_TIMEOUT_MS = 30 * 60 * 1000;
 
-  async function applyOrderTimeoutsIfNeeded(row) {
+  async function applyOrderTimeoutsIfNeeded(row, claimedRole = '') {
     if (!row || !row.booking_id) return row;
     const rowIsTest = isTestOrderRow(row);
     if (IS_TEST_SITE && !rowIsTest) return row;
@@ -418,7 +490,7 @@ exports.handler = async function (event) {
       return row;
     }
 
-    if (isUnshippedMatchingRow(row)) {
+    if (isUnshippedMatchingRow(row, claimedRole)) {
       const refRaw = getActiveStartTimestampIso(row);
       const refMs = refRaw ? Date.parse(refRaw) : NaN;
       if (Number.isFinite(refMs) && nowMs - refMs >= MATCHING_TIMEOUT_MS) {
@@ -504,7 +576,8 @@ exports.handler = async function (event) {
         `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&limit=1`
       );
       const rawStatusOrder = Array.isArray(statusRows) ? statusRows[0] : null;
-      const statusOrder = rawStatusOrder ? await applyOrderTimeoutsIfNeeded(rawStatusOrder) : null;
+      const statusClaimedRole = rawStatusOrder ? await resolveClaimedProfileRole(rawStatusOrder) : '';
+      const statusOrder = rawStatusOrder ? await applyOrderTimeoutsIfNeeded(rawStatusOrder, statusClaimedRole) : null;
 
       if (!statusOrder) {
         return {
@@ -514,7 +587,7 @@ exports.handler = async function (event) {
         };
       }
 
-      const safeOrder = formatSafeOrder(statusOrder);
+      const safeOrder = formatSafeOrder(statusOrder, statusClaimedRole);
       return {
         statusCode: 200,
         headers,
@@ -543,7 +616,8 @@ exports.handler = async function (event) {
       `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&limit=1`
     );
     const rawOrder = Array.isArray(rows) ? rows[0] : null;
-    const order = rawOrder ? await applyOrderTimeoutsIfNeeded(rawOrder) : null;
+    const orderClaimedRole = rawOrder ? await resolveClaimedProfileRole(rawOrder) : '';
+    const order = rawOrder ? await applyOrderTimeoutsIfNeeded(rawOrder, orderClaimedRole) : null;
 
     if (!order) {
       return {
@@ -563,7 +637,7 @@ exports.handler = async function (event) {
 
     // 1. 查詢訂單狀態
     if (action === 'lookup') {
-      const safeOrder = formatSafeOrder(order);
+      const safeOrder = formatSafeOrder(order, orderClaimedRole);
       return {
         statusCode: 200,
         headers,
@@ -741,15 +815,16 @@ exports.handler = async function (event) {
         };
       }
       const currentRawStatus = String(order.status || '').trim();
-      const canPassengerCancel = currentRawStatus === 'open' || isUnshippedMatchingRow(order);
+      const wasAdminFollowCancel = isUnshippedMatchingRow(order, orderClaimedRole);
+      const canPassengerCancel = currentRawStatus === 'open' || currentRawStatus === 'pending' || wasAdminFollowCancel;
       if (!canPassengerCancel) {
         return {
           statusCode: 409,
           headers,
           body: JSON.stringify({
             success: false,
-            error: '訂單已配對司機或已結束，如需取消請直接聯絡客服',
-            order: formatSafeOrder(order)
+            error: '訂單已指派司機、已出貨或已結束，如需取消請直接聯絡客服',
+            order: formatSafeOrder(order, orderClaimedRole)
           })
         };
       }
@@ -771,7 +846,9 @@ exports.handler = async function (event) {
         const latestRows = await sbRequest(
           `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&limit=1`
         );
-        const latestOrder = Array.isArray(latestRows) && latestRows[0] ? formatSafeOrder(latestRows[0]) : null;
+        const latestRaw = Array.isArray(latestRows) && latestRows[0] ? latestRows[0] : null;
+        const latestRole = latestRaw ? await resolveClaimedProfileRole(latestRaw) : '';
+        const latestOrder = latestRaw ? formatSafeOrder(latestRaw, latestRole) : null;
         return {
           statusCode: 409,
           headers,
@@ -793,10 +870,43 @@ exports.handler = async function (event) {
 
       await cleanupExternalMessagesOnCancel(cancelledRow);
 
+      if (wasAdminFollowCancel) {
+        try {
+          const proto =
+            (event && event.headers && (event.headers['x-forwarded-proto'] || event.headers['X-Forwarded-Proto'])) ||
+            'https';
+          const host =
+            (event && event.headers && (event.headers['x-forwarded-host'] || event.headers['host'] || event.headers['Host'])) ||
+            '';
+          if (host) {
+            const cancelledIsTest = isTestOrderRow(cancelledRow) || isTestOrderRow(order);
+            await fetch(`${proto}://${host}/.netlify/functions/dispatch`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                action: 'notify_new_order',
+                orderType: 'instant',
+                isTestOrder: cancelledIsTest,
+                bookingId: cleanBookingId,
+                order: {
+                  ...cancelledRow,
+                  orderType: 'instant',
+                  isBookingOrder: false,
+                  isTestOrder: cancelledIsTest,
+                  isCancelledNotice: true
+                }
+              })
+            });
+          }
+        } catch (pushErr) {
+          console.warn('[Passenger Cancel Push Notify Warn]', pushErr?.message || pushErr);
+        }
+      }
+
       return {
         statusCode: 200,
         headers,
-        body: JSON.stringify({ success: true, order: formatSafeOrder(cancelledRow) })
+        body: JSON.stringify({ success: true, order: formatSafeOrder(cancelledRow, orderClaimedRole) })
       };
     }
 

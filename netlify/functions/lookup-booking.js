@@ -362,12 +362,41 @@ function getBookingGuardState(ev, ext) {
     st1 === 'completed' || st1 === 'done' || st1 === 'finished' ||
     st2 === 'completed' || st2 === 'done' || st2 === 'finished'
   );
-  const isAssignedOrShipped = Boolean(
+  const isShipped = Boolean(
     safeExt.shippedAt ||
     safeExt.shippedByName ||
-    safeExt.assignedDriverId ||
-    safeExt.assignedDriverName ||
-    ['assigned', 'matched', 'shipped', 'claimed', 'accepted', 'driver_matched', 'paired'].includes(st2)
+    st2 === 'shipped'
+  );
+  const isContacted = Boolean(
+    (safeExt.contactedAt || safeExt.contactedByName || st2 === 'contacted') &&
+    String(safeExt.contactedByName || '').trim() !== '系統自動完成'
+  );
+  const descStr = String((ev && ev.description) || '');
+  const isAdminSelfFollow = Boolean(
+    !isShipped &&
+    !isContacted &&
+    (
+      String(safeExt.claimedByAdmin || '').trim().toLowerCase() === 'true' ||
+      (
+        String(safeExt.claimedByAdmin || '').trim().toLowerCase() !== 'false' &&
+        (
+          (safeExt.followedByName && safeExt.assignedDriverName && String(safeExt.followedByName).trim() === String(safeExt.assignedDriverName).trim()) ||
+          (/[\[［]已接手跟進/.test(descStr) && !/[\[［]已指派[：:]/.test(descStr))
+        )
+      )
+    )
+  );
+  const isAssignedOrShipped = Boolean(
+    isShipped ||
+    isContacted ||
+    (
+      !isAdminSelfFollow &&
+      (
+        safeExt.assignedDriverId ||
+        safeExt.assignedDriverName ||
+        ['assigned', 'matched', 'claimed', 'accepted', 'driver_matched', 'paired'].includes(st2)
+      )
+    )
   );
 
   const dtInfo = extractHktDateTimeFromCalendarEvent(ev, safeExt);
@@ -582,7 +611,7 @@ exports.handler = async (event) => {
       }
       if (!isInternalAccess) {
         if (guardState.isAssignedOrShipped) {
-          return err(409, '司機已安排或訂單已跟進中，如需取消請致電 6881 5441 或 WhatsApp 聯絡我們。', { statusLocked: true, noPenalty: true });
+          return err(409, '此預約單已指派司機或已出貨，如需取消請致電 6881 5441 或 WhatsApp 聯絡我們。', { statusLocked: true, noPenalty: true });
         }
         if (guardState.isTooLate) {
           return err(403, '距離出發時間不足 45 分鐘，無法自行取消訂單。如需更改或取消請致電 6881 5441 或 WhatsApp 與我們聯絡。', {
