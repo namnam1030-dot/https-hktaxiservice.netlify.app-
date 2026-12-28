@@ -118,8 +118,47 @@ function getEditBaseUrl(isTestSite, allowTestToProd, isTest) {
 function ok(body) {
   return { statusCode: 200, headers: CORS_HEADERS, body: JSON.stringify(body) };
 }
-function err(code, message) {
-  return { statusCode: code, headers: CORS_HEADERS, body: JSON.stringify({ success: false, error: message }) };
+function err(code, message, extra) {
+  const payload = Object.assign({ success: false, error: message }, extra || {});
+  return { statusCode: code, headers: CORS_HEADERS, body: JSON.stringify(payload) };
+}
+
+const BOOKING_EDIT_CUTOFF_MINUTES = 45;
+
+function extractExistingBookingDepartureMs(existing) {
+  const priv = (existing && existing.existingPrivateProps) || {};
+  const dm = String(priv.date || '').trim().match(/(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/);
+  const tm = String(priv.time || '').trim().match(/(\d{1,2}):(\d{2})/);
+  if (dm && tm) {
+    const iso = `${dm[1]}-${String(dm[2]).padStart(2, '0')}-${String(dm[3]).padStart(2, '0')}T${String(tm[1]).padStart(2, '0')}:${tm[2]}:00+08:00`;
+    const ms = Date.parse(iso);
+    if (Number.isFinite(ms)) return ms;
+  }
+  const startRaw = existing && existing.existingStartDateTime ? String(existing.existingStartDateTime).trim() : '';
+  if (startRaw) {
+    const ms = Date.parse(startRaw);
+    if (Number.isFinite(ms)) return ms;
+  }
+  return NaN;
+}
+
+function isPendingAdminEditorValid(prevPriv, clientIp) {
+  if (!prevPriv || typeof prevPriv !== 'object') return false;
+  const pendingName = String(prevPriv.pendingAdminEditorName || '').trim();
+  const pendingAtMs = prevPriv.pendingAdminEditorAt ? Date.parse(prevPriv.pendingAdminEditorAt) : NaN;
+  if (!pendingName || !Number.isFinite(pendingAtMs)) return false;
+
+  const nowMs = Date.now();
+  if ((nowMs - pendingAtMs) < -60000 || (nowMs - pendingAtMs) > 30 * 60 * 1000) {
+    return false;
+  }
+
+  const pendingIp = String(prevPriv.pendingAdminEditorIp || '').trim();
+  const reqIp = String(clientIp || '').trim();
+  if (pendingIp && pendingIp !== 'unknown-ip' && reqIp && reqIp !== 'unknown-ip' && pendingIp !== reqIp) {
+    return false;
+  }
+  return true;
 }
 
 function generateBookingId() {
@@ -908,6 +947,8 @@ exports.handler = async (event) => {
         },
         body: JSON.stringify({
           action: 'verify-staff-pin',
+          requireAdmin: true,
+          requiredRole: 'admin',
           staffPin: bookingData.staffPin,
           pin: bookingData.staffPin,
           loginCode: bookingData.loginCode
@@ -915,7 +956,14 @@ exports.handler = async (event) => {
       });
 
       const dispatchJson = await dispatchRes.json().catch(() => ({}));
-      if (!dispatchRes.ok || !dispatchJson || !dispatchJson.success) {
+      const isDispatchAdminOk = Boolean(
+        dispatchRes.ok &&
+        dispatchJson &&
+        dispatchJson.success &&
+        dispatchJson.isAdmin !== false &&
+        (!dispatchJson.role || String(dispatchJson.role).toLowerCase() === 'admin')
+      );
+      if (!isDispatchAdminOk) {
         return {
           statusCode: dispatchRes.status || 401,
           headers: CORS_HEADERS,
@@ -961,12 +1009,21 @@ exports.handler = async (event) => {
         },
         body: JSON.stringify({
           action: 'verify-staff-pin',
+          requireAdmin: true,
+          requiredRole: 'admin',
           staffPin: providedPin,
           pin: providedPin
         })
       });
       const recheckJson = await recheckRes.json().catch(() => ({}));
-      if (!recheckRes.ok || !recheckJson || !recheckJson.success) {
+      const isRecheckAdminOk = Boolean(
+        recheckRes.ok &&
+        recheckJson &&
+        recheckJson.success &&
+        recheckJson.isAdmin !== false &&
+        (!recheckJson.role || String(recheckJson.role).toLowerCase() === 'admin')
+      );
+      if (!isRecheckAdminOk) {
         return {
           statusCode: recheckRes.status || 401,
           headers: CORS_HEADERS,
@@ -1042,6 +1099,45 @@ exports.handler = async (event) => {
       const existing = await findExistingBooking(incomingBookingId);
       if (existing) {
         const origPrivForTunnel = existing.existingPrivateProps || {};
+        const existingStatus1 = String(origPrivForTunnel.status || '').trim().toLowerCase();
+        const existingStatus2 = String(origPrivForTunnel.dispatchStatus || '').trim().toLowerCase();
+        if (
+          existingStatus1 === 'cancelled' || existingStatus1 === 'canceled' || existingStatus1 === 'cancelled_by_customer' ||
+          existingStatus2 === 'cancelled' || existingStatus2 === 'canceled' || existingStatus2 === 'cancelled_by_customer'
+        ) {
+          console.log('[EditLock] 已攔截修改已取消預約單：', incomingBookingId);
+          return err(409, '此預約訂單已取消，未能修改。');
+        }
+        if (
+          existingStatus1 === 'completed' || existingStatus1 === 'done' || existingStatus1 === 'finished' ||
+          existingStatus2 === 'completed' || existingStatus2 === 'done' || existingStatus2 === 'finished'
+        ) {
+          console.log('[EditLock] 已攔截修改已完成預約單：', incomingBookingId);
+          return err(409, '此預約訂單已完成，未能修改。');
+        }
+
+        const clientIpForEdit = String(forwardedIp || '').split(',')[0].trim();
+        const isDirectAdminPin = Boolean(bookingData.isStaffOrder || bookingData.isInternalBooking);
+        const hasPendingAdmin = isPendingAdminEditorValid(origPrivForTunnel, clientIpForEdit);
+        const isVerifiedAdminEdit = isDirectAdminPin || hasPendingAdmin;
+        const resolvedAdminEditorName = isDirectAdminPin
+          ? String(bookingData.staffName || '管理員').trim()
+          : (hasPendingAdmin ? String(origPrivForTunnel.pendingAdminEditorName || '管理員').trim() : '');
+
+        if (!isVerifiedAdminEdit) {
+          const origDepartureMs = extractExistingBookingDepartureMs(existing);
+          if (Number.isFinite(origDepartureMs)) {
+            const minutesLeft = (origDepartureMs - Date.now()) / (1000 * 60);
+            if (minutesLeft < BOOKING_EDIT_CUTOFF_MINUTES) {
+              console.log('[EditLock 45min] 已攔截非管理員於出發前 45 分鐘內修改預約：', incomingBookingId, '剩餘分鐘:', Math.round(minutesLeft));
+              return err(
+                403,
+                '距離出發時間不足 45 分鐘，只限管理員密碼修改。如需更改請致電 6881 5441 或 WhatsApp 與我們聯絡。',
+                { tooLate: true }
+              );
+            }
+          }
+        }
         const prevTunnelNote = String(origPrivForTunnel.tunnelNote || '').trim();
         const incomingTunnelNote = String(bookingData.tunnelNote || '').trim();
         const samePickup = stripTunnelSuffix(bookingData.pickup || '') === stripTunnelSuffix(origPrivForTunnel.pickup || '');
@@ -1090,9 +1186,13 @@ exports.handler = async (event) => {
         const editSendTargets = resolveExternalTargets(channelType, effectiveIsTestEdit, IS_TEST_SITE, ALLOW_TEST_TO_PROD, '');
         const editDelTargets = resolveExternalTargets(channelType, effectiveIsTestEdit, IS_TEST_SITE, ALLOW_TEST_TO_PROD, oldTestRoute);
         const editLinkBase = getEditBaseUrl(IS_TEST_SITE, ALLOW_TEST_TO_PROD, effectiveIsTestEdit);
+        const origIsStaffCreator = origPrivForTunnel.isStaffOrder === 'true';
+        const origStaffCreatorName = String(origPrivForTunnel.staffName || '').trim();
         const updatedCalEvent = await updateGoogleCalendar(existing, bookingData, {
           isTestOrder: effectiveIsTestEdit,
-          testRoute: effectiveIsTestEdit ? editSendTargets.routeLabel : ''
+          testRoute: effectiveIsTestEdit ? editSendTargets.routeLabel : '',
+          adminEditorName: resolvedAdminEditorName,
+          clientIp: clientIpForEdit
         });
         let latestDiscordId = oldDiscordId;
         let latestTelegramId = oldTelegramId;
@@ -1102,14 +1202,32 @@ exports.handler = async (event) => {
             bookingData,
             changedFields,
             channelType,
-            { sendTargets: editSendTargets, delTargets: editDelTargets, editBaseUrl: editLinkBase, isTestOrder: effectiveIsTestEdit, testRoute: effectiveIsTestEdit ? editSendTargets.routeLabel : '' }
+            {
+              sendTargets: editSendTargets,
+              delTargets: editDelTargets,
+              editBaseUrl: editLinkBase,
+              isTestOrder: effectiveIsTestEdit,
+              testRoute: effectiveIsTestEdit ? editSendTargets.routeLabel : '',
+              adminEditorName: resolvedAdminEditorName,
+              origIsStaffOrder: origIsStaffCreator,
+              origStaffName: origStaffCreatorName
+            }
           )) || oldDiscordId;
           latestTelegramId = (await updateTelegramNotification(
             { ...existing, telegramMessageId: oldTelegramId },
             bookingData,
             changedFields,
             channelType,
-            { sendTargets: editSendTargets, delTargets: editDelTargets, editBaseUrl: editLinkBase, isTestOrder: effectiveIsTestEdit, testRoute: effectiveIsTestEdit ? editSendTargets.routeLabel : '' }
+            {
+              sendTargets: editSendTargets,
+              delTargets: editDelTargets,
+              editBaseUrl: editLinkBase,
+              isTestOrder: effectiveIsTestEdit,
+              testRoute: effectiveIsTestEdit ? editSendTargets.routeLabel : '',
+              adminEditorName: resolvedAdminEditorName,
+              origIsStaffOrder: origIsStaffCreator,
+              origStaffName: origStaffCreatorName
+            }
           )) || oldTelegramId;
         } else {
           console.log('[Test Mode] 已跳過更新 Discord 及 Telegram 通知');
@@ -1137,7 +1255,13 @@ exports.handler = async (event) => {
           existingBookingMeta: latestCalPriv
         });
         console.log('訂單已更新：', incomingBookingId);
-        return ok({ success: true, bookingId: incomingBookingId, updated: true });
+        return ok({
+          success: true,
+          bookingId: incomingBookingId,
+          updated: true,
+          date: bookingData.date || '',
+          time: bookingData.time || ''
+        });
       }
       console.log('Calendar 搵唔到 bookingId，視為首次入 Calendar：', incomingBookingId);
     }
@@ -1320,7 +1444,9 @@ exports.handler = async (event) => {
       success: true,
       bookingId: newBookingId,
       updated: isEdit || !!instantIdToCancel,
-      instantOrderCancelled: Boolean(instantIdToCancel)
+      instantOrderCancelled: Boolean(instantIdToCancel),
+      date: bookingData.date || '',
+      time: bookingData.time || ''
     });
 
   } catch (error) {
@@ -1535,6 +1661,7 @@ async function findExistingBooking(bookingId) {
     discordMessageId: priv.discordMessageId || null,
     telegramMessageId: priv.telegramMessageId || null,
     existingPrivateProps: priv,
+    existingStartDateTime: (ev.start && (ev.start.dateTime || ev.start.date)) || '',
     existingSummary: String(ev.summary || ''),
     existingDescription: String(ev.description || ''),
     editHistory
@@ -1732,14 +1859,22 @@ async function addToGoogleCalendar(data, bookingId, discordMessageId, routingOpt
 
 async function updateGoogleCalendar(existing, data, routingOpts = {}) {
   const calendar = getCalendarClient();
-  const resource = buildCalendarEvent(data, existing.bookingId, existing.discordMessageId, routingOpts);
+  const prevPriv = existing.existingPrivateProps || {};
+  const hasPrevCreatorFlag = prevPriv.isStaffOrder !== undefined && prevPriv.isStaffOrder !== null && String(prevPriv.isStaffOrder).trim() !== '';
+  const origCreatorIsStaff = hasPrevCreatorFlag ? (String(prevPriv.isStaffOrder) === 'true') : false;
+  const origCreatorName = hasPrevCreatorFlag ? String(prevPriv.staffName || '').trim() : '';
+  const dataForCalCreator = Object.assign({}, data, {
+    isStaffOrder: origCreatorIsStaff,
+    isInternalBooking: origCreatorIsStaff,
+    staffName: origCreatorName
+  });
+  const resource = buildCalendarEvent(dataForCalCreator, existing.bookingId, existing.discordMessageId, routingOpts);
 
   if (!resource.extendedProperties) resource.extendedProperties = {};
   if (!resource.extendedProperties.private) resource.extendedProperties.private = {};
   if (existing.telegramMessageId) {
     resource.extendedProperties.private.telegramMessageId = String(existing.telegramMessageId);
   }
-  const prevPriv = existing.existingPrivateProps || {};
   const preserveKeys = [
     'dispatchStatus', 'claimedByAdmin', 'followedByName', 'followedAt',
     'assignedDriverId', 'assignedDriverLoginCode', 'assignedDriverName',
@@ -1766,17 +1901,13 @@ async function updateGoogleCalendar(existing, data, routingOpts = {}) {
     resource.extendedProperties.private.staffName = String(prevPriv.staffName || '').trim();
   }
 
-  const isStaffEditCal = Boolean(data.isStaffOrder || data.isInternalBooking);
   let calEditorName = '自助修改';
-  if (isStaffEditCal) {
+  if (routingOpts && routingOpts.adminEditorName) {
+    calEditorName = String(routingOpts.adminEditorName).trim();
+  } else if (data.isStaffOrder || data.isInternalBooking) {
     calEditorName = String(data.staffName || '管理員').trim();
-  } else {
-    const pendingName = String(prevPriv.pendingAdminEditorName || '').trim();
-    const pendingAtMs = prevPriv.pendingAdminEditorAt ? Date.parse(prevPriv.pendingAdminEditorAt) : NaN;
-    const nowMs = Date.now();
-    if (pendingName && Number.isFinite(pendingAtMs) && (nowMs - pendingAtMs) >= -60000 && (nowMs - pendingAtMs) <= 30 * 60 * 1000) {
-      calEditorName = pendingName;
-    }
+  } else if (isPendingAdminEditorValid(prevPriv, routingOpts && routingOpts.clientIp)) {
+    calEditorName = String(prevPriv.pendingAdminEditorName || '管理員').trim();
   }
   const calEditedAtIso = new Date().toISOString();
   const prevCalHistory = Array.isArray(existing.editHistory) ? existing.editHistory : [];
@@ -1855,7 +1986,8 @@ function buildDiscordMessage(data, bookingId, isUpdate, changedFields, platform 
       year: 'numeric', month: '2-digit', day: '2-digit',
       hour: '2-digit', minute: '2-digit'
     });
-    let header = '🔄 **【訂單已修改】** _(' + now + ')_\n';
+    const editorNote = (opts && opts.adminEditorName) ? (' · 由 **' + String(opts.adminEditorName).trim() + '** 修改') : '';
+    let header = '🔄 **【訂單已修改】** _(' + now + ')_' + editorNote + '\n';
 
     const diffText = buildChangedFieldsText(changedFields, isInstantOrder);
     if (diffText) {
@@ -1881,9 +2013,14 @@ function buildDiscordMessage(data, bookingId, isUpdate, changedFields, platform 
     );
   }
 
-  const isStaffBooking = data.isInternalBooking === true || data.isStaffOrder === true;
+  const hasOrigCreatorOverride = isUpdate && opts && typeof opts.origIsStaffOrder === 'boolean';
+  const isStaffBooking = hasOrigCreatorOverride
+    ? opts.origIsStaffOrder
+    : (data.isInternalBooking === true || data.isStaffOrder === true);
   if (isStaffBooking && body.indexOf('落單') < 0) {
-    const resolvedStaffName = String(data.staffName || '管理員').trim();
+    const resolvedStaffName = hasOrigCreatorOverride
+      ? String(opts.origStaffName || '管理員').trim()
+      : String(data.staffName || '管理員').trim();
     if (body.indexOf('⚡ 即時訂單 ⚡') >= 0) {
       body = body.replace('⚡ 即時訂單 ⚡', '⚡ 即時訂單 ⚡ **' + resolvedStaffName + '** 落單');
     } else {
@@ -2035,7 +2172,10 @@ async function updateDiscordNotification(existing, data, changedFields, channelT
   const newMessageId = await sendDiscordNotification(data, existing.bookingId, true, true, changedFields, channelType, {
     targets: opts.sendTargets || null,
     editBaseUrl: opts.editBaseUrl,
-    isTestOrder: opts.isTestOrder
+    isTestOrder: opts.isTestOrder,
+    adminEditorName: opts.adminEditorName || '',
+    origIsStaffOrder: opts.origIsStaffOrder,
+    origStaffName: opts.origStaffName || ''
   });
 
   if (!newMessageId) {
