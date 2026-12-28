@@ -2396,6 +2396,11 @@ function saveBookingDataToLocalStorage() {
     sessionStorage.setItem('taxi_selectedForcedTunnels', JSON.stringify(effectiveForced));
     sessionStorage.setItem('taxi_detectedTunnels', JSON.stringify(detectedTunnels));
     localStorage.setItem('taxiBookingData', JSON.stringify(data));
+    if (routeData) {
+        try {
+            localStorage.setItem('taxiRouteData', JSON.stringify(routeData));
+        } catch (e) {}
+    }
 }
 
 function clearStaleEditSession() {
@@ -3701,6 +3706,23 @@ function displaySelectedRoute(directionsResult, routeIndex, isShenzhenBayRoute, 
     if (selectedRoute.legs && selectedRoute.legs.length > 0) {
         const startLoc = selectedRoute.legs[0].start_location;
         const endLoc = selectedRoute.legs[selectedRoute.legs.length - 1].end_location;
+
+        if (startLoc && routeData) {
+            if (routeData.pickupLat == null || isNaN(parseFloat(routeData.pickupLat))) {
+                routeData.pickupLat = startLoc.lat();
+            }
+            if (routeData.pickupLng == null || isNaN(parseFloat(routeData.pickupLng))) {
+                routeData.pickupLng = startLoc.lng();
+            }
+        }
+        if (endLoc && routeData) {
+            if (routeData.dropoffLat == null || isNaN(parseFloat(routeData.dropoffLat))) {
+                routeData.dropoffLat = endLoc.lat();
+            }
+            if (routeData.dropoffLng == null || isNaN(parseFloat(routeData.dropoffLng))) {
+                routeData.dropoffLng = endLoc.lng();
+            }
+        }
 
         if (startLoc) {
             const markerA = new google.maps.Marker({

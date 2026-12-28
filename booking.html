@@ -3375,6 +3375,10 @@ var _inlineMapsLoadPromise = null;
 var _inlineAcInitialized = false;
 var _inlineDirectionsService = null;
 var _inlineGeocoder = null;
+var _inlinePlacesService = null;
+var _inlineOriginLatLngCache = null;
+var _inlineDestLatLngCache = null;
+var _inlineLocationCache = {};
 var _inlineMap = null;
 var _inlineOverlays = [];
 var _inlineStopCount = 0;
@@ -3389,6 +3393,43 @@ var _inlinePreviewSeq = 0;
 
 var INLINE_HARBOUR_TUNNELS = ['紅隧', '東隧', '西隧'];
 var INLINE_TUEN_MUN_ROAD_PT = { lat: 22.365444, lng: 114.050028 };
+var INLINE_HKI_KEYWORDS = [
+    '跑馬地', '銅鑼灣', '铜锣湾', '中環', '中环', '灣仔', '湾仔', '北角',
+    '鰂魚涌', '鲗鱼涌', '太古', '西灣河', '西湾河', '筲箕灣', '筲箕湾', '柴灣', '柴湾',
+    '香港仔', '薄扶林', '山頂', '山顶', '金鐘', '金钟', '堅尼地城', '坚尼地城',
+    '西營盤', '西营盘', '上環', '上环', '康怡', '小西灣', '小西湾',
+    '赤柱', '淺水灣', '浅水湾', '南區', '南区', '數碼港', '数码港',
+    '石澳', '大潭', '陽明山莊', '阳明山庄', '天后', '炮台山',
+    '西半山', '東半山', '东半山', '半山', '寶馬山', '宝马山',
+    '深水灣', '深水湾', '石排灣', '石排湾', '鴨脷洲', '鸭脷洲',
+    '利東', '利东', '海怡', '置富', '碧瑤灣', '碧瑶湾',
+    '域多利道', '摩星嶺', '摩星岭', '大坑', '渣甸山', '畢拉山', '毕拉山',
+    '藍塘道', '蓝塘道', '山道', '西邊街', '西边街'
+];
+var INLINE_ZONE_KEYWORDS = {
+    HKI: ['跑馬地','跑马地','铜锣湾','銅鑼灣','中環','中环','灣仔','湾仔','北角','鰂魚涌','鲗鱼涌','太古','西灣河','西湾河','筲箕灣','筲箕湾','柴灣','柴湾','金鐘','金钟','堅尼地城','坚尼地城','西營盤','西营盘','上環','上环','山頂','山顶','半山','天后','炮台山','大坑','渣甸山','薄扶林','香港仔','鴨脷洲','鸭脷洲','赤柱','淺水灣','浅水湾','數碼港','数码港','石澳','大潭'],
+    HKI_N: ['跑馬地','跑马地','铜锣湾','銅鑼灣','中環','中环','灣仔','湾仔','北角','鰂魚涌','鲗鱼涌','太古','西灣河','西湾河','筲箕灣','筲箕湾','金鐘','金钟','天后','炮台山','大坑','西半山','東半山','东半山','半山'],
+    HKI_S: ['香港仔','薄扶林','鴨脷洲','鸭脷洲','赤柱','淺水灣','浅水湾','南區','南区','數碼港','数码港','影灣園','影湾园','石澳','大潭','深水灣','深水湾','石排灣','石排湾','海怡','利東','利东','置富','碧瑤灣','碧瑶湾','西營盤','西营盘','堅尼地城','坚尼地城','上環','上环'],
+    KLN: ['佐敦','尖沙咀','旺角','油麻地','深水埗','九龍塘','九龙塘','九龍城','九龙城','黃大仙','黄大仙','觀塘','观塘','九龍灣','九龙湾','鑽石山','钻石山','牛池灣','牛池湾','土瓜灣','土瓜湾','何文田','紅磡','红磡','啟德','启德','長沙灣','长沙湾','荔枝角','美孚','石硤尾','石硖尾','大角咀','奧運','奥运','南昌','柯士甸','油塘','藍田','蓝田','秀茂坪','慈雲山','慈云山','樂富','乐富','橫頭磡','横头磡','啟業','启业','新蒲崗','新蒲岗','彩虹','九龙站'],
+    NTE: ['沙田','大圍','大围','馬鞍山','马鞍山','大埔','上水','粉嶺','粉岭','火炭','小瀝源','小沥源','沙田圍','沙田围','科學園','科学园','太和','大埔墟','大埔中心','大尾篤','新翠','新翠邨','隆亨','隆亨邨','顯徑','显径','顯徑邨','显径邨','美林','美林邨','美田','美田邨','車公廟','车公庙','田心','大圍站','大围站'],
+    NTE_S: ['西貢','西贡','將軍澳','将军澳','調景嶺','调景岭','坑口','寶琳','宝琳','康城','日出康城','清水灣','清水湾','蠔涌','蚝涌','白沙灣','白沙湾','大網仔','大网仔'],
+    NTW: ['屯門','屯门','元朗','天水圍','天水围','荃灣','荃湾','葵涌','葵芳','青衣','汀九','深井','青龍頭','青龙头','錦田','锦田','洪水橋','洪水桥','流浮山','掃管笏','扫管笏','小欖','小榄','大欖涌','大榄涌'],
+    NTW_S: ['荃灣','荃湾','葵涌','葵芳','青衣','汀九','深井','青龍頭','青龙头','美孚','荔枝角','長沙灣','长沙湾'],
+    NTW_N: ['元朗','天水圍','天水围','錦田','锦田','洪水橋','洪水桥','流浮山','屯門','屯门'],
+    LANTAU: ['東涌','东涌','機場','机场','赤鱲角','赤腊角','迪士尼','大嶼山','大屿山','昂坪','大澳','梅窩','梅窝','映灣園','映湾园','愉景灣','愉景湾','逸東','逸东','富東','富东','迎東','迎东'],
+    SZ: ['深圳灣','深圳湾','皇崗','皇岗','落馬洲','落马洲','蓮塘','莲塘','香園圍','香园围','羅湖','罗湖','文錦渡','文锦渡']
+};
+var INLINE_TUNNEL_ZONE_RULES = {
+    '紅隧':  { sides: [['HKI'], ['KLN','NTE','NTE_S','NTW','LANTAU','SZ']] },
+    '東隧':  { sides: [['HKI'], ['KLN','NTE','NTE_S','NTW','LANTAU','SZ']] },
+    '西隧':  { sides: [['HKI'], ['KLN','NTE','NTE_S','NTW','LANTAU','SZ']] },
+    '獅隧':  { sides: [['KLN','NTE_S'], ['NTE']] },
+    '大老山': { sides: [['KLN','NTE_S'], ['NTE']] },
+    '尖山':  { sides: [['KLN','NTE_S','NTW','HKI','LANTAU','SZ'], ['NTE']] },
+    '城隧':  { sides: [['NTW_S','LANTAU','SZ'], ['NTE','NTE_S']] },
+    '大欖':  { sides: [['HKI','KLN','NTE','NTE_S','NTW_S'], ['NTW_N','SZ']] },
+    '香港仔': { sides: [['HKI_N','KLN','NTE','NTE_S','NTW','LANTAU','SZ'], ['HKI_S']] }
+};
 var INLINE_TUNNEL_DB = [
     { name: "紅隧 (連回程)", shortName: "紅隧", shortNameEn: "Cross-Harbour", fee: 50, discountFee: 25, lat: 22.2896118, lng: 114.1823943, radius: 300, entryA: { lat: 22.286083, lng: 114.182917 }, entryB: { lat: 22.298722, lng: 114.180889 } },
     { name: "東隧 (連回程)", shortName: "東隧", shortNameEn: "Eastern Harbour", fee: 50, discountFee: 25, lat: 22.294889, lng: 114.22223, radius: 300, entryA: { lat: 22.290806, lng: 114.214278 }, entryB: { lat: 22.298417, lng: 114.229306 } },
@@ -3462,9 +3503,13 @@ function initInlineAutocompletes() {
             if (place && place.geometry && place.geometry.location) {
                 el.dataset.lat = place.geometry.location.lat();
                 el.dataset.lng = place.geometry.location.lng();
+                if (pair[0] === 'inline-pickup') _inlineOriginLatLngCache = place.geometry.location;
+                if (pair[0] === 'inline-dropoff') _inlineDestLatLngCache = place.geometry.location;
             } else {
                 delete el.dataset.lat;
                 delete el.dataset.lng;
+                if (pair[0] === 'inline-pickup') _inlineOriginLatLngCache = null;
+                if (pair[0] === 'inline-dropoff') _inlineDestLatLngCache = null;
             }
             toggleInlineClearBtn(pair[0], pair[1]);
             setTimeout(function() { el._suppressClear = false; }, 350);
@@ -3496,6 +3541,8 @@ function onInlineRouteInput(inputId, btnId) {
         delete el.dataset.placeId;
         delete el.dataset.lat;
         delete el.dataset.lng;
+        if (inputId === 'inline-pickup') _inlineOriginLatLngCache = null;
+        if (inputId === 'inline-dropoff') _inlineDestLatLngCache = null;
         _inlinePreviewDirty = true;
     }
     toggleInlineClearBtn(inputId, btnId);
@@ -3508,6 +3555,8 @@ function clearInlineRouteInput(inputId, btnId) {
         delete el.dataset.placeId;
         delete el.dataset.lat;
         delete el.dataset.lng;
+        if (inputId === 'inline-pickup') _inlineOriginLatLngCache = null;
+        if (inputId === 'inline-dropoff') _inlineDestLatLngCache = null;
         _inlinePreviewDirty = true;
         toggleInlineClearBtn(inputId, btnId);
         el.focus();
@@ -3526,6 +3575,9 @@ function swapInlineRouteLocations() {
     if (tid) d.dataset.placeId = tid; else delete d.dataset.placeId;
     if (tlat) d.dataset.lat = tlat; else delete d.dataset.lat;
     if (tlng) d.dataset.lng = tlng; else delete d.dataset.lng;
+    var tmpCache = _inlineOriginLatLngCache;
+    _inlineOriginLatLngCache = _inlineDestLatLngCache;
+    _inlineDestLatLngCache = tmpCache;
     _inlinePreviewDirty = true;
     toggleInlineClearBtn('inline-pickup', 'inline-clear-pickup');
     toggleInlineClearBtn('inline-dropoff', 'inline-clear-dropoff');
@@ -3647,6 +3699,8 @@ function goToEditRoute() {
     _inlineForcedTunnels = [];
     _inlineRoutes = [];
     _inlineSelectedRouteIdx = 0;
+    _inlineOriginLatLngCache = null;
+    _inlineDestLatLngCache = null;
     _inlinePreviewState = null;
     _inlinePreviewDirty = true;
     _inlineUserWantsDiscount = (selectedFareMode === 'discount' && isInlineHybridCarEligible());
@@ -3876,6 +3930,8 @@ function startInlineVoiceRecognition() {
             }
         }
 
+        _inlineOriginLatLngCache = null;
+        _inlineDestLatLngCache = null;
         _inlinePreviewDirty = true;
         _resetInlineVoiceUI();
         previewInlineRoute();
@@ -4070,35 +4126,181 @@ function inlineCheckTunnels(route) {
     return { matched: matched, normalFee: normalFee, discountFee: discountFee };
 }
 
+function inlineGetPlacesService() {
+    if (!_inlinePlacesService && window.google && google.maps.places && google.maps.places.PlacesService) {
+        _inlinePlacesService = new google.maps.places.PlacesService(document.createElement('div'));
+    }
+    return _inlinePlacesService;
+}
+
+function inlineSearchAddressToLatLng(address, el) {
+    var trimmed = String(address || '').trim();
+    if (!trimmed || !window.google) return Promise.resolve(trimmed);
+    var cacheKey = 'addr:' + trimmed;
+    if (_inlineLocationCache[cacheKey]) {
+        return _inlineLocationCache[cacheKey].then(function(res) {
+            if (res && typeof res.lat === 'function' && el) {
+                el.dataset.lat = res.lat();
+                el.dataset.lng = res.lng();
+            }
+            return res;
+        });
+    }
+    var p = new Promise(function(resolve) {
+        var service = inlineGetPlacesService();
+        if (!_inlineGeocoder && google.maps.Geocoder) _inlineGeocoder = new google.maps.Geocoder();
+        var fallbackGeocode = function() {
+            if (!_inlineGeocoder) { resolve(trimmed); return; }
+            _inlineGeocoder.geocode(
+                { address: trimmed, region: 'HK', language: 'zh-HK', componentRestrictions: { country: 'HK' } },
+                function(gResults, gStatus) {
+                    if (gStatus === 'OK' && gResults && gResults[0] && gResults[0].geometry) {
+                        var loc = gResults[0].geometry.location;
+                        if (el) {
+                            el.dataset.lat = loc.lat();
+                            el.dataset.lng = loc.lng();
+                            if (gResults[0].place_id) el.dataset.placeId = gResults[0].place_id;
+                        }
+                        resolve(loc);
+                    } else {
+                        resolve(trimmed);
+                    }
+                }
+            );
+        };
+        if (service) {
+            service.textSearch({
+                query: trimmed,
+                location: new google.maps.LatLng(22.3193, 114.1694),
+                radius: 50000,
+                componentRestrictions: { country: 'HK' }
+            }, function(results, status) {
+                if (status === google.maps.places.PlacesServiceStatus.OK && results && results[0] && results[0].geometry) {
+                    var loc = results[0].geometry.location;
+                    if (el) {
+                        el.dataset.lat = loc.lat();
+                        el.dataset.lng = loc.lng();
+                        if (results[0].place_id) el.dataset.placeId = results[0].place_id;
+                    }
+                    resolve(loc);
+                } else {
+                    fallbackGeocode();
+                }
+            });
+        } else {
+            fallbackGeocode();
+        }
+    });
+    _inlineLocationCache[cacheKey] = p;
+    return p;
+}
+
 function inlineResolvePoint(el, isPickup) {
     var val = el ? el.value.trim() : '';
     var norm = inlineNormalizeLocation(val, isPickup);
     if (typeof norm !== 'string') return Promise.resolve(norm);
     if (el && el.dataset.lat && el.dataset.lng) {
-        return Promise.resolve(new google.maps.LatLng(parseFloat(el.dataset.lat), parseFloat(el.dataset.lng)));
+        var latNum = parseFloat(el.dataset.lat);
+        var lngNum = parseFloat(el.dataset.lng);
+        if (!isNaN(latNum) && !isNaN(lngNum)) {
+            return Promise.resolve(new google.maps.LatLng(latNum, lngNum));
+        }
     }
-    if (el && el.dataset.placeId && !isPickup) {
-        return Promise.resolve({ placeId: el.dataset.placeId });
-    }
-    return new Promise(function(resolve) {
-        if (!_inlineGeocoder) _inlineGeocoder = new google.maps.Geocoder();
-        var req = (el && el.dataset.placeId)
-            ? { placeId: el.dataset.placeId }
-            : { address: val, region: 'HK', language: 'zh-HK', componentRestrictions: { country: 'HK' } };
-        _inlineGeocoder.geocode(req, function(results, status) {
-            if (status === 'OK' && results && results[0] && results[0].geometry) {
-                var loc = results[0].geometry.location;
+    if (el && el.dataset.placeId) {
+        if (!isPickup) {
+            return Promise.resolve({ placeId: el.dataset.placeId });
+        }
+        var pidKey = 'pid:' + el.dataset.placeId;
+        if (!_inlineLocationCache[pidKey]) {
+            _inlineLocationCache[pidKey] = new Promise(function(resolve) {
+                if (!_inlineGeocoder && window.google && google.maps.Geocoder) _inlineGeocoder = new google.maps.Geocoder();
+                if (!_inlineGeocoder) { resolve(null); return; }
+                _inlineGeocoder.geocode({ placeId: el.dataset.placeId }, function(results, status) {
+                    if (status === 'OK' && results && results[0] && results[0].geometry) {
+                        resolve(results[0].geometry.location);
+                    } else {
+                        resolve(null);
+                    }
+                });
+            });
+        }
+        return _inlineLocationCache[pidKey].then(function(loc) {
+            if (loc && typeof loc.lat === 'function') {
                 if (el) {
                     el.dataset.lat = loc.lat();
                     el.dataset.lng = loc.lng();
-                    if (results[0].place_id) el.dataset.placeId = results[0].place_id;
                 }
-                resolve(loc);
-            } else {
-                resolve(val);
+                return loc;
             }
+            return inlineSearchAddressToLatLng(val, el);
         });
-    });
+    }
+    return inlineSearchAddressToLatLng(val, el);
+}
+
+function inlineIsHKIsland(locationText, latLng) {
+    if (locationText) {
+        var text = String(locationText);
+        for (var i = 0; i < INLINE_HKI_KEYWORDS.length; i++) {
+            if (text.indexOf(INLINE_HKI_KEYWORDS[i]) >= 0) return true;
+        }
+    }
+    if (latLng && typeof latLng.lat === 'function' && typeof latLng.lng === 'function') {
+        try {
+            var lat = latLng.lat();
+            var lng = latLng.lng();
+            if (lat >= 22.19 && lat <= 22.30 && lng >= 114.10 && lng <= 114.30) return true;
+        } catch(e) {}
+    }
+    return false;
+}
+
+function inlineGetLocationZone(locationText, latLng) {
+    var zones = [];
+    if (locationText) {
+        var text = String(locationText);
+        for (var zone in INLINE_ZONE_KEYWORDS) {
+            var kws = INLINE_ZONE_KEYWORDS[zone];
+            for (var i = 0; i < kws.length; i++) {
+                if (text.indexOf(kws[i]) >= 0) { zones.push(zone); break; }
+            }
+        }
+    }
+    if (zones.length > 0) {
+        if ((zones.indexOf('HKI_N') >= 0 || zones.indexOf('HKI_S') >= 0) && zones.indexOf('HKI') < 0) {
+            zones.push('HKI');
+        }
+        return zones;
+    }
+    if (latLng && typeof latLng.lat === 'function') {
+        var lat = latLng.lat();
+        var lng = latLng.lng();
+        if (lat > 22.45 && lng < 114.10) return ['SZ'];
+        if (lat >= 22.15 && lat <= 22.38 && lng >= 113.75 && lng <= 114.10) return ['LANTAU'];
+        if (lat >= 22.19 && lat <= 22.30 && lng >= 114.10 && lng <= 114.30) {
+            return lat < 22.265 ? ['HKI', 'HKI_S'] : ['HKI', 'HKI_N'];
+        }
+        if (lat >= 22.25 && lat <= 22.45 && lng >= 114.20 && lng <= 114.45) return ['NTE_S'];
+        if (lat > 22.295 && lat <= 22.36 && lng > 114.14 && lng < 114.25) return ['KLN'];
+        if (lat > 22.33 && lat <= 22.55 && lng > 114.14 && lng < 114.45) return ['NTE'];
+        if (lat > 22.33 && lat <= 22.55 && lng > 113.90 && lng <= 114.15) return ['NTW'];
+    }
+    return zones;
+}
+
+function inlineIsTunnelRelevant(tunnelName, startText, endText, startLatLng, endLatLng) {
+    var rule = INLINE_TUNNEL_ZONE_RULES[tunnelName];
+    if (!rule) return true;
+    var startZones = inlineGetLocationZone(startText, startLatLng);
+    var endZones = inlineGetLocationZone(endText, endLatLng);
+    if (startZones.length === 0 || endZones.length === 0) return true;
+    var sideA = rule.sides[0];
+    var sideB = rule.sides[1];
+    var startInA = sideA.some(function(z) { return startZones.indexOf(z) >= 0; });
+    var startInB = sideB.some(function(z) { return startZones.indexOf(z) >= 0; });
+    var endInA = sideA.some(function(z) { return endZones.indexOf(z) >= 0; });
+    var endInB = sideB.some(function(z) { return endZones.indexOf(z) >= 0; });
+    return (startInA && endInB) || (startInB && endInA);
 }
 
 function inlineGetTunnelEntryPt(tunnel, originLatLng) {
@@ -4117,19 +4319,56 @@ function inlineGetTunnelEntryPt(tunnel, originLatLng) {
     }
 }
 
-function inlineBuildWaypoints(stopLocs, originLatLng) {
-    var wps = stopLocs.map(function(loc) { return { location: loc, stopover: true }; });
-    _inlineForcedTunnels.forEach(function(name) {
-        if (name === '屯門公路') {
-            wps.push({ location: new google.maps.LatLng(INLINE_TUEN_MUN_ROAD_PT.lat, INLINE_TUEN_MUN_ROAD_PT.lng), stopover: false });
-            return;
-        }
-        var t = INLINE_TUNNEL_DB.find(function(item) { return item.shortName === name; });
-        if (t) {
-            var pt = inlineGetTunnelEntryPt(t, originLatLng);
-            if (pt) wps.push({ location: pt, stopover: false });
+function inlineCollectTunnelWaypoints(pickupText, dropoffText, originLatLng, destLatLng) {
+    var harbourPt = null;
+    var nonHarbourPt = null;
+    _inlineForcedTunnels.forEach(function(tunnelName) {
+        if (tunnelName === '屯門公路') return;
+        var tunnel = INLINE_TUNNEL_DB.find(function(item) { return item.shortName === tunnelName; });
+        if (!tunnel) return;
+        if (!inlineIsTunnelRelevant(tunnelName, pickupText, dropoffText, originLatLng, destLatLng)) return;
+        var pt = inlineGetTunnelEntryPt(tunnel, originLatLng);
+        if (!pt) return;
+        if (INLINE_HARBOUR_TUNNELS.indexOf(tunnelName) >= 0) {
+            if (!harbourPt) harbourPt = pt;
+        } else {
+            if (!nonHarbourPt) nonHarbourPt = pt;
         }
     });
+    var result = [];
+    if (inlineIsHKIsland(pickupText, originLatLng)) {
+        if (harbourPt) result.push(harbourPt);
+        if (nonHarbourPt) result.push(nonHarbourPt);
+    } else {
+        if (nonHarbourPt) result.push(nonHarbourPt);
+        if (harbourPt) result.push(harbourPt);
+    }
+    return result;
+}
+
+function inlineBuildWaypoints(stopLocs, pickupText, dropoffText, originLatLng, destLatLng) {
+    var wps = stopLocs.map(function(loc) { return { location: loc, stopover: true }; });
+    var tunnelPts = inlineCollectTunnelWaypoints(pickupText, dropoffText, originLatLng, destLatLng);
+    var tmLatLng = null;
+    if (_inlineForcedTunnels.indexOf('屯門公路') >= 0) {
+        var sZones = inlineGetLocationZone(pickupText, originLatLng);
+        var eZones = inlineGetLocationZone(dropoffText, destLatLng);
+        var isFromSZCheck = String(pickupText || '').indexOf('深圳灣') >= 0 || String(pickupText || '').indexOf('深圳湾') >= 0 || /shenzhen\s*bay/i.test(String(pickupText || ''));
+        var isToSZCheck = String(dropoffText || '').indexOf('深圳灣') >= 0 || String(dropoffText || '').indexOf('深圳湾') >= 0 || /shenzhen\s*bay/i.test(String(dropoffText || ''));
+        var isStartEast = sZones.indexOf('NTE') >= 0 || sZones.indexOf('NTE_S') >= 0 || sZones.indexOf('KLN') >= 0;
+        var isEndEast = eZones.indexOf('NTE') >= 0 || eZones.indexOf('NTE_S') >= 0 || eZones.indexOf('KLN') >= 0;
+        if (!(isStartEast && isEndEast && !isFromSZCheck && !isToSZCheck)) {
+            tmLatLng = new google.maps.LatLng(INLINE_TUEN_MUN_ROAD_PT.lat, INLINE_TUEN_MUN_ROAD_PT.lng);
+        }
+    }
+    var isFromSZ = String(pickupText || '').indexOf('深圳灣') >= 0 || String(pickupText || '').indexOf('深圳湾') >= 0 || /shenzhen\s*bay/i.test(String(pickupText || ''));
+    if (isFromSZ) {
+        if (tmLatLng) wps.push({ location: tmLatLng, stopover: false });
+        tunnelPts.forEach(function(pt) { wps.push({ location: pt, stopover: false }); });
+    } else {
+        tunnelPts.forEach(function(pt) { wps.push({ location: pt, stopover: false }); });
+        if (tmLatLng) wps.push({ location: tmLatLng, stopover: false });
+    }
     return wps;
 }
 
@@ -4324,8 +4563,24 @@ function displayInlineRouteOption(routeIdx) {
         if (route.legs && route.legs.length > 0) {
             var sLoc = route.legs[0].start_location;
             var eLoc = route.legs[route.legs.length - 1].end_location;
-            if (sLoc) _inlineOverlays.push(new google.maps.Marker({ position: sLoc, map: _inlineMap, label: { text: 'A', color: '#000', fontWeight: 'bold' } }));
-            if (eLoc) _inlineOverlays.push(new google.maps.Marker({ position: eLoc, map: _inlineMap, label: { text: 'B', color: '#000', fontWeight: 'bold' } }));
+            if (sLoc) {
+                _inlineOriginLatLngCache = sLoc;
+                var pInputEl = document.getElementById('inline-pickup');
+                if (pInputEl && (!pInputEl.dataset.lat || !pInputEl.dataset.lng)) {
+                    pInputEl.dataset.lat = sLoc.lat();
+                    pInputEl.dataset.lng = sLoc.lng();
+                }
+                _inlineOverlays.push(new google.maps.Marker({ position: sLoc, map: _inlineMap, label: { text: 'A', color: '#000', fontWeight: 'bold' } }));
+            }
+            if (eLoc) {
+                _inlineDestLatLngCache = eLoc;
+                var dInputEl = document.getElementById('inline-dropoff');
+                if (dInputEl && (!dInputEl.dataset.lat || !dInputEl.dataset.lng)) {
+                    dInputEl.dataset.lat = eLoc.lat();
+                    dInputEl.dataset.lng = eLoc.lng();
+                }
+                _inlineOverlays.push(new google.maps.Marker({ position: eLoc, map: _inlineMap, label: { text: 'B', color: '#000', fontWeight: 'bold' } }));
+            }
         }
     }
 
@@ -4416,8 +4671,11 @@ function previewInlineRoute() {
         var originLoc = resolved[0];
         var destLoc = resolved[1];
         var stopLocs = resolved[2];
-        var originLatLng = (originLoc && typeof originLoc.lat === 'function') ? originLoc : null;
-        var waypoints = inlineBuildWaypoints(stopLocs, originLatLng);
+        var originLatLng = (originLoc && typeof originLoc.lat === 'function') ? originLoc : _inlineOriginLatLngCache;
+        var destLatLng = (destLoc && typeof destLoc.lat === 'function') ? destLoc : _inlineDestLatLngCache;
+        if (originLatLng) _inlineOriginLatLngCache = originLatLng;
+        if (destLatLng) _inlineDestLatLngCache = destLatLng;
+        var waypoints = inlineBuildWaypoints(stopLocs, pVal, dVal, originLatLng, destLatLng);
 
         return new Promise(function(resolve, reject) {
             _inlineDirectionsService.route({
