@@ -6108,6 +6108,7 @@ function detectCancelledInProgressOrders(curOrders, curBookings, instantOnly = f
 
   const cancelledIds = [];
   const ordersList = Array.isArray(curOrders) ? curOrders : [];
+  const bookingsList = Array.isArray(curBookings) ? curBookings : [];
 
   knownInProgressMap.forEach((displayId, mapKey) => {
     if (instantOnly && mapKey.startsWith('bk:')) return;
@@ -6116,6 +6117,21 @@ function detectCancelledInProgressOrders(curOrders, curBookings, instantOnly = f
     const rawKey = mapKey.replace(/^(?:ord|bk):/, '');
     if (isSelfCancellingOrRecentlyCancelled(displayId, rawKey)) {
       return;
+    }
+
+    if (mapKey.startsWith('bk:')) {
+      const matchedInBookings = bookingsList.find(bk => {
+        const bKey = getBookingIdentityKey(bk);
+        const bBid = String(bk?.bookingId || '').replace(/^#/, '');
+        return bKey === rawKey || (displayId && bBid === displayId);
+      });
+      if (matchedInBookings) {
+        const bkSt = String(matchedInBookings.dispatchStatus || matchedInBookings.status || '').trim().toLowerCase();
+        if (bkSt === 'cancelled' || bkSt === 'canceled' || bkSt === 'cancelled_by_customer') {
+          cancelledIds.push(displayId);
+        }
+        return;
+      }
     }
 
     const matchedInOrders = ordersList.find(o => {
@@ -6128,7 +6144,7 @@ function detectCancelledInProgressOrders(curOrders, curBookings, instantOnly = f
       if (isOrderCancelled(matchedInOrders)) {
         cancelledIds.push(displayId);
       }
-    } else if (mapKey.startsWith('bk:') && !bookingsError) {
+    } else if (isAdmin && mapKey.startsWith('bk:') && !bookingsError) {
       cancelledIds.push(displayId);
     }
   });
@@ -9160,6 +9176,17 @@ async function adminUpdateBooking(bookingId, eventId, subAction, targetDriverLog
       updateLocalBookingMeta(bookingId, patch);
       clearAdminUnshippedReminderLocal(eventId, bookingId);
     } else if (subAction === 'release') {
+      knownInProgressMap.forEach((dispVal, mapKey) => {
+        if (!mapKey.startsWith('bk:')) return;
+        const cleanRaw = normalizeDeleteKey(mapKey.replace(/^bk:/, ''));
+        const cleanDisp = normalizeDeleteKey(dispVal);
+        if (
+          (targetEid && (cleanRaw === normalizeDeleteKey(targetEid) || cleanDisp === normalizeDeleteKey(targetEid))) ||
+          (targetBid && (cleanRaw === normalizeDeleteKey(targetBid) || cleanDisp === normalizeDeleteKey(targetBid)))
+        ) {
+          knownInProgressMap.delete(mapKey);
+        }
+      });
       removeLocalBookingMeta(eventId, bookingId);
       acknowledgeJustClaimedBooking(eventId, bookingId, true);
       clearSeenBadgeKeyForBucket('bookings', eventId);
@@ -9322,6 +9349,15 @@ async function releaseOrder(bookingId) {
       alert(data.error || '放出訂單失敗');
       return;
     }
+    const cleanRelBid = normalizeDeleteKey(bookingId);
+    knownInProgressMap.forEach((dispVal, mapKey) => {
+      if (!mapKey.startsWith('ord:')) return;
+      const cleanRaw = normalizeDeleteKey(mapKey.replace(/^ord:/, ''));
+      const cleanDisp = normalizeDeleteKey(dispVal);
+      if (cleanRelBid && (cleanRaw === cleanRelBid || cleanDisp === cleanRelBid)) {
+        knownInProgressMap.delete(mapKey);
+      }
+    });
     clearInstantOrderShippedLocal(bookingId);
     clearSeenBadgeKeyForBucket('open', bookingId);
     await refreshOrders();
