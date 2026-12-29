@@ -1080,11 +1080,163 @@ function resolveCalendarCreatorName(ev, priv = {}) {
   return '';
 }
 
-function extractHkPhoneFromText(text) {
-  const str = String(text || '');
-  if (!str) return '';
-  const m = str.match(/(?:^|[^\d])(?:\+?852[\s-]?)?([456789]\d{3})[\s-]?(\d{4})(?![\d])/);
-  return m ? `${m[1]}${m[2]}` : '';
+function normalizePhoneTextForScan(raw) {
+  return String(raw || '')
+    .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
+    .replace(/＋/g, '+')
+    .replace(/（/g, '(')
+    .replace(/）/g, ')')
+    .replace(/[－—–−]/g, '-')
+    .replace(/\u3000/g, ' ');
+}
+
+function canonicalizeExtractedPhone(rawMatch) {
+  const trimmed = String(rawMatch || '').trim();
+  if (!trimmed) return null;
+
+  if (/^\d{4}[-./]\d{1,2}[-./]\d{1,2}$/.test(trimmed) || /^\d{1,2}[-./]\d{1,2}[-./]\d{4}$/.test(trimmed)) {
+    return null;
+  }
+
+  const hasExplicitIntlPrefix = /^(?:\+|00|\(\s*\+)/.test(trimmed);
+  let digits = trimmed.replace(/\D/g, '');
+  if (!digits) return null;
+
+  let had00 = false;
+  if (digits.startsWith('00') && digits.length >= 10) {
+    digits = digits.slice(2);
+    had00 = true;
+  }
+
+  if (/^20[2-3]\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$/.test(digits)) {
+    return null;
+  }
+
+  if (digits.length === 11 && digits.startsWith('852') && /^[23456789]\d{7}$/.test(digits.slice(3))) {
+    const local8 = digits.slice(3);
+    return { display: local8, canonical: '852' + local8, tel: '+852' + local8, wa: '852' + local8 };
+  }
+
+  if (!hasExplicitIntlPrefix && !had00 && digits.length === 8 && /^[23456789]\d{7}$/.test(digits)) {
+    return { display: digits, canonical: '852' + digits, tel: '+852' + digits, wa: '852' + digits };
+  }
+
+  if (digits.length === 13 && digits.startsWith('86') && /^1[3-9]\d{9}$/.test(digits.slice(2))) {
+    return { display: '+' + digits, canonical: digits, tel: '+' + digits, wa: digits };
+  }
+
+  if (!hasExplicitIntlPrefix && !had00 && digits.length === 11 && /^1[3-9]\d{9}$/.test(digits)) {
+    return { display: '+86' + digits, canonical: '86' + digits, tel: '+86' + digits, wa: '86' + digits };
+  }
+
+  if (digits.length === 11 && digits.startsWith('853') && /^[628]\d{7}$/.test(digits.slice(3))) {
+    return { display: '+' + digits, canonical: digits, tel: '+' + digits, wa: digits };
+  }
+
+  if ((hasExplicitIntlPrefix || had00) && digits.length >= 8 && digits.length <= 15 && !digits.startsWith('0')) {
+    return { display: '+' + digits, canonical: digits, tel: '+' + digits, wa: digits };
+  }
+
+  return null;
+}
+
+function extractPhonesFromText(text, options = {}) {
+  const rawStr = String(text || '');
+  if (!rawStr) return [];
+
+  const excludeCanonicals = new Set(['85268815441']);
+  const extraExclude = Array.isArray(options.excludePhones) ? options.excludePhones : [];
+  extraExclude.forEach((p) => {
+    const c = canonicalizeExtractedPhone(normalizePhoneTextForScan(p));
+    if (c && c.canonical) excludeCanonicals.add(c.canonical);
+    const d = String(p || '').replace(/\D/g, '');
+    if (d.length === 8) excludeCanonicals.add('852' + d);
+    else if (d.length >= 8) excludeCanonicals.add(d);
+  });
+
+  let cleaned = stripCalendarDispatchTags(rawStr);
+  cleaned = normalizePhoneTextForScan(cleaned);
+
+  const candidates = [];
+  let seq = 0;
+
+  const pushCandidate = (info, priority) => {
+    if (!info || !info.canonical) return;
+    if (excludeCanonicals.has(info.canonical)) return;
+    const existing = candidates.find((c) => c.canonical === info.canonical);
+    if (existing) {
+      if (priority > existing.priority) existing.priority = priority;
+      return;
+    }
+    candidates.push({ ...info, priority, seq: seq++ });
+  };
+
+  const linkRe = /(?:wa\.me\/|tel:)([+\d][\d \t\-().]{6,20}\d)/gi;
+  let lm;
+  while ((lm = linkRe.exec(cleaned)) !== null) {
+    const rawNum = lm[1].trim();
+    const isWaMe = /^wa\.me\//i.test(lm[0]);
+    const info = canonicalizeExtractedPhone(isWaMe && !rawNum.startsWith('+') ? '+' + rawNum : rawNum);
+    if (info) pushCandidate(info, 3);
+  }
+
+  let textScan = cleaned.replace(/https?:\/\/\S+/gi, ' ');
+  textScan = textScan.replace(/\b\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\b/g, ' | ');
+  textScan = textScan.replace(/\b\d{1,2}[-/.]\d{1,2}[-/.]\d{4}\b/g, ' | ');
+  textScan = textScan.replace(/\b\d{1,2}\/\d{1,2}\b/g, ' | ');
+  textScan = textScan.replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, ' | ');
+  textScan = textScan.replace(/\b[A-Za-z]{1,4}\d{1,4}\b/g, ' | ');
+  textScan = textScan.replace(/(?:HK\$|\$)[ \t]*\d+(?:\.\d+)?/gi, ' | ');
+
+  const phoneRe = /(?:(?:\+|00)[ \t]*\d{1,3}[ \t\-.()]*|\([ \t]*\+?\d{1,3}[ \t]*\)[ \t\-.]*|(?:852|853|86)[ \t\-.]+)?\d(?:[\d \t\-.()]{6,18}\d)/g;
+  const CONTACT_KW_RE = /📞|☎️|📱|電話|電[：:\s]|聯絡|客人|乘客|聯繫|联系|tel|phone|mobile|whatsapp|wa\b|call|contact|手提|手機/i;
+
+  let m;
+  while ((m = phoneRe.exec(textScan)) !== null) {
+    const startIdx = m.index;
+    const endIdx = startIdx + m[0].length;
+    const prevChar = startIdx > 0 ? textScan[startIdx - 1] : '';
+    const nextChar = endIdx < textScan.length ? textScan[endIdx] : '';
+
+    if (/\d/.test(prevChar) || /\d/.test(nextChar)) continue;
+    if (prevChar === '$' || prevChar === '#') continue;
+
+    const beforeCtx = textScan.slice(Math.max(0, startIdx - 18), startIdx);
+    const afterCtx = textScan.slice(endIdx, Math.min(textScan.length, endIdx + 10));
+    if (/(?:單號[：:\s#]*|編號[：:\s#]*)$/i.test(beforeCtx.trim())) continue;
+    if (/^(?:元|蚊|蚊雞|km|公里|分鐘)/i.test(afterCtx.trim())) continue;
+
+    let rawToken = m[0].trim();
+    if (!rawToken.includes('(') && rawToken.endsWith(')')) {
+      rawToken = rawToken.replace(/\)+$/, '').trim();
+    }
+
+    const info = canonicalizeExtractedPhone(rawToken);
+    if (!info) {
+      if (/[ \t\-.()]/.test(m[0])) {
+        phoneRe.lastIndex = startIdx + 1;
+      }
+      continue;
+    }
+
+    const lineStart = textScan.lastIndexOf('\n', startIdx - 1) + 1;
+    const lineEndIdx = textScan.indexOf('\n', endIdx);
+    const lineText = textScan.slice(lineStart, lineEndIdx === -1 ? textScan.length : lineEndIdx);
+
+    let priority = 1;
+    if (CONTACT_KW_RE.test(beforeCtx)) priority = 3;
+    else if (CONTACT_KW_RE.test(lineText)) priority = 2;
+
+    pushCandidate(info, priority);
+  }
+
+  candidates.sort((a, b) => (b.priority - a.priority) || (a.seq - b.seq));
+  return candidates.slice(0, 4).map((c) => c.display);
+}
+
+function extractHkPhoneFromText(text, options = {}) {
+  const list = extractPhonesFromText(text, options);
+  return list.length > 0 ? list[0] : '';
 }
 
 function compareBookingsPriorityServer(a, b) {
@@ -1554,8 +1706,34 @@ function formatCalendarBookingEvent(ev) {
     bookingSource: isManualCalendarBooking ? 'calendar_manual' : 'website',
     manualDescription: isManualCalendarBooking ? stripCalendarDispatchTags(desc) : '',
     customerName: [priv.contactSurname, priv.contactTitle].filter(Boolean).join(' ').trim() || priv.customerName || priv.contactName || (isManualCalendarBooking ? '' : '客人'),
-    phone: priv.phone || priv.customerPhone || (isManualCalendarBooking ? extractHkPhoneFromText(`${summaryTitle}\n${stripCalendarDispatchTags(desc)}`) : ''),
-    customerPhone: priv.phone || priv.customerPhone || (isManualCalendarBooking ? extractHkPhoneFromText(`${summaryTitle}\n${stripCalendarDispatchTags(desc)}`) : ''),
+    ...(() => {
+      const explicitPhone = String(priv.phone || priv.customerPhone || '').trim();
+      const shouldScanText = isManualCalendarBooking || !explicitPhone;
+      const scannedPhones = shouldScanText
+        ? extractPhonesFromText(`${summaryTitle}\n${stripCalendarDispatchTags(desc)}`, {
+            excludePhones: [assignedDriverPhone]
+          })
+        : [];
+      const mergedPhones = [];
+      const seenCanon = new Set();
+      const addP = (rawP) => {
+        const s = String(rawP || '').trim();
+        if (!s) return;
+        const c = canonicalizeExtractedPhone(normalizePhoneTextForScan(s));
+        const key = c ? c.canonical : s.replace(/\D/g, '');
+        if (!key || seenCanon.has(key)) return;
+        seenCanon.add(key);
+        mergedPhones.push(c ? c.display : s);
+      };
+      if (explicitPhone) addP(explicitPhone);
+      scannedPhones.forEach(addP);
+      const primaryPhone = explicitPhone || mergedPhones[0] || '';
+      return {
+        phone: primaryPhone,
+        customerPhone: primaryPhone,
+        extractedPhones: mergedPhones
+      };
+    })(),
     cancelledAt: priv.cancelledAt ? formatTimeHK(priv.cancelledAt) : null,
     cancelledAtIso: priv.cancelledAt || null,
     cancelledBy: priv.cancelledBy || '',
