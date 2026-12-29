@@ -76,16 +76,23 @@ async function checkLookupRateLimit(rateKey) {
           failCount: Number(rec.fail_count) || MAX_LOOKUP_ATTEMPTS
         };
       }
+      // 鎖定期已過，歸零失敗次數避免第 1 次輸錯即刻再鎖
+      await clearLookupRateLimit(rateKey);
+      return { locked: false, remainingMs: 0, failCount: 0 };
     }
     return { locked: false, remainingMs: 0, failCount: rec ? Number(rec.fail_count) || 0 : 0 };
   } catch {
     const mem = memoryLookupRateLimits.get(rateKey);
-    if (mem && mem.lockedUntil && mem.lockedUntil > nowMs) {
-      return {
-        locked: true,
-        remainingMs: mem.lockedUntil - nowMs,
-        failCount: mem.failCount || MAX_LOOKUP_ATTEMPTS
-      };
+    if (mem && mem.lockedUntil) {
+      if (mem.lockedUntil > nowMs) {
+        return {
+          locked: true,
+          remainingMs: mem.lockedUntil - nowMs,
+          failCount: mem.failCount || MAX_LOOKUP_ATTEMPTS
+        };
+      }
+      memoryLookupRateLimits.delete(rateKey);
+      return { locked: false, remainingMs: 0, failCount: 0 };
     }
     return { locked: false, remainingMs: 0, failCount: mem ? mem.failCount || 0 : 0 };
   }
@@ -235,6 +242,22 @@ function extractStopoversFromDescription(description) {
   return '';
 }
 
+function extractTunnelNoteFromDescription(description) {
+  if (!description) return '';
+  const str = String(description);
+  const patterns = [
+    /🏁\s*(?:終點|Dropoff)[：:]\s*[^\n]*?[\(（]([^\)）]*(?:隧|橋|道|線|隧道|大橋|海底隧道|西隧|東隧|紅隧|青馬|大欖|城門|獅子山|將軍澳|中環灣仔|屯門赤鱲角|屯門公路|香港仔)[^\)）]*)[\)）]/i,
+    /🚕[^\n→]+→[^\n]*?[\(（]([^\)）]*(?:隧|橋|道|線|隧道|大橋|海底隧道|西隧|東隧|紅隧|青馬|大欖|城門|獅子山|將軍澳|中環灣仔|屯門赤鱲角|屯門公路|香港仔)[^\)）]*)[\)）]/i
+  ];
+  for (const re of patterns) {
+    const m = str.match(re);
+    if (m && m[1]) {
+      return m[1].replace(/\s*[+＋]\s*/g, ' + ').trim();
+    }
+  }
+  return '';
+}
+
 function calcTotalFareFromExt(ext) {
   const baseFare = parseInt(ext.baseFare || '0', 10) || 0;
   const tunnelFee = parseInt(ext.tunnelFee || '0', 10) || 0;
@@ -270,6 +293,128 @@ function calcTotalFareFromExt(ext) {
   }
 
   return Math.max(baseFare, 80) + surcharge + tunnelFee;
+}
+
+const EDIT_CUTOFF_MINUTES = 45;
+
+function extractHktDateTimeFromCalendarEvent(ev, ext) {
+  const safeExt = ext || {};
+  let dateStr = '';
+  let timeStr = '';
+
+  const dm = String(safeExt.date || '').trim().match(/(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/);
+  if (dm) {
+    dateStr = `${dm[1]}-${String(dm[2]).padStart(2, '0')}-${String(dm[3]).padStart(2, '0')}`;
+  }
+  const tm = String(safeExt.time || '').trim().match(/(\d{1,2}):(\d{2})/);
+  if (tm) {
+    timeStr = `${String(tm[1]).padStart(2, '0')}:${tm[2]}`;
+  }
+
+  let departureMs = NaN;
+  if (dateStr && timeStr) {
+    departureMs = Date.parse(`${dateStr}T${timeStr}:00+08:00`);
+  }
+
+  const startRaw = ev && ev.start ? (ev.start.dateTime || ev.start.date || '') : '';
+  if (startRaw && (!dateStr || !timeStr || !Number.isFinite(departureMs))) {
+    const parsedStart = new Date(startRaw);
+    if (!Number.isNaN(parsedStart.getTime())) {
+      if (!Number.isFinite(departureMs)) departureMs = parsedStart.getTime();
+      try {
+        const parts = new Intl.DateTimeFormat('en-GB', {
+          timeZone: 'Asia/Hong_Kong',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false
+        }).formatToParts(parsedStart);
+        const map = {};
+        parts.forEach((p) => { map[p.type] = p.value; });
+        if (!dateStr && map.year && map.month && map.day) {
+          dateStr = `${map.year}-${map.month}-${map.day}`;
+        }
+        if (!timeStr && map.hour && map.minute) {
+          const hh = map.hour === '24' ? '00' : map.hour;
+          timeStr = `${hh}:${map.minute}`;
+        }
+      } catch {}
+    }
+  }
+
+  return { date: dateStr, time: timeStr, departureMs };
+}
+
+function getBookingGuardState(ev, ext) {
+  const safeExt = ext || {};
+  const st1 = String(safeExt.status || '').trim().toLowerCase();
+  const st2 = String(safeExt.dispatchStatus || '').trim().toLowerCase();
+  const calSt = String((ev && ev.status) || '').trim().toLowerCase();
+
+  const isCancelled = (
+    calSt === 'cancelled' ||
+    st1 === 'cancelled' || st1 === 'canceled' || st1 === 'cancelled_by_customer' ||
+    st2 === 'cancelled' || st2 === 'canceled' || st2 === 'cancelled_by_customer'
+  );
+  const isCompleted = (
+    st1 === 'completed' || st1 === 'done' || st1 === 'finished' ||
+    st2 === 'completed' || st2 === 'done' || st2 === 'finished'
+  );
+  const isShipped = Boolean(
+    safeExt.shippedAt ||
+    safeExt.shippedByName ||
+    st2 === 'shipped'
+  );
+  const isContacted = Boolean(
+    (safeExt.contactedAt || safeExt.contactedByName || st2 === 'contacted') &&
+    String(safeExt.contactedByName || '').trim() !== '系統自動完成'
+  );
+  const descStr = String((ev && ev.description) || '');
+  const isAdminSelfFollow = Boolean(
+    !isShipped &&
+    !isContacted &&
+    (
+      String(safeExt.claimedByAdmin || '').trim().toLowerCase() === 'true' ||
+      (
+        String(safeExt.claimedByAdmin || '').trim().toLowerCase() !== 'false' &&
+        (
+          (safeExt.followedByName && safeExt.assignedDriverName && String(safeExt.followedByName).trim() === String(safeExt.assignedDriverName).trim()) ||
+          (/[\[［]已接手跟進/.test(descStr) && !/[\[［]已指派[：:]/.test(descStr))
+        )
+      )
+    )
+  );
+  const isAssignedOrShipped = Boolean(
+    isShipped ||
+    isContacted ||
+    (
+      !isAdminSelfFollow &&
+      (
+        safeExt.assignedDriverId ||
+        safeExt.assignedDriverName ||
+        ['assigned', 'matched', 'claimed', 'accepted', 'driver_matched', 'paired'].includes(st2)
+      )
+    )
+  );
+
+  const dtInfo = extractHktDateTimeFromCalendarEvent(ev, safeExt);
+  const minutesUntilDeparture = Number.isFinite(dtInfo.departureMs)
+    ? (dtInfo.departureMs - Date.now()) / (1000 * 60)
+    : null;
+  const isTooLate = minutesUntilDeparture !== null && minutesUntilDeparture < EDIT_CUTOFF_MINUTES;
+
+  return {
+    isCancelled,
+    isCompleted,
+    isAssignedOrShipped,
+    date: dtInfo.date,
+    time: dtInfo.time,
+    departureMs: dtInfo.departureMs,
+    minutesUntilDeparture,
+    isTooLate
+  };
 }
 
 exports.handler = async (event) => {
@@ -308,6 +453,7 @@ exports.handler = async (event) => {
 
     const clientIp = getClientIp(event);
     const rateKey = `lookup:${clientIp}:${inputBookingId}`;
+    const pinRateKey = `lookup-pin:${clientIp}`;
 
     let isInternalAccess = isStaticAdminKey;
     let matchedAdmin = null;
@@ -332,6 +478,18 @@ exports.handler = async (event) => {
         : (/^\d{4}$/.test(inputAccessKey) ? inputAccessKey : '');
 
       if (fourDigitCandidate) {
+        const pinLockState = await checkLookupRateLimit(pinRateKey);
+        if (pinLockState.locked) {
+          return err(
+            429,
+            `管理員密碼錯誤次數過多，已鎖定，請於 ${formatRemainingLockText(pinLockState.remainingMs)} 後再試`,
+            {
+              locked: true,
+              retryAfterSec: Math.max(1, Math.ceil(pinLockState.remainingMs / 1000))
+            }
+          );
+        }
+
         matchedAdmin = await findAdminByPersonalPin(fourDigitCandidate);
         if (matchedAdmin) {
           isInternalAccess = true;
@@ -343,7 +501,13 @@ exports.handler = async (event) => {
         const cleanedInputPhone = cleanPhone(inputPhone);
         if (!isValidFullPhone(cleanedInputPhone)) {
           const failState = await recordLookupFailure(rateKey);
-          if (failState.locked) {
+          const pinFailState = fourDigitCandidate ? await recordLookupFailure(pinRateKey) : null;
+          const lockedNow = failState.locked || Boolean(pinFailState && pinFailState.locked);
+          const remainingAttempts = pinFailState
+            ? Math.min(failState.remainingAttempts, pinFailState.remainingAttempts)
+            : failState.remainingAttempts;
+
+          if (lockedNow) {
             return err(429, '連續輸錯 3 次查詢資料，已暫停查詢 15 分鐘', {
               locked: true,
               retryAfterSec: Math.ceil(LOOKUP_LOCK_DURATION_MS / 1000)
@@ -351,8 +515,8 @@ exports.handler = async (event) => {
           }
           return err(
             400,
-            `請輸入完整聯絡電話（香港 8 位或大陸 13 位數字）或正確嘅管理員密碼（還剩 ${failState.remainingAttempts} 次機會）`,
-            { remainingAttempts: failState.remainingAttempts }
+            `請輸入完整聯絡電話（香港 8 位或大陸 13 位數字）或正確嘅管理員密碼（還剩 ${remainingAttempts} 次機會）`,
+            { remainingAttempts }
           );
         }
       }
@@ -363,10 +527,21 @@ exports.handler = async (event) => {
     const res = await calendar.events.list({
       calendarId: process.env.GOOGLE_CALENDAR_ID,
       privateExtendedProperty: ['bookingId=' + inputBookingId],
-      maxResults: 1
+      singleEvents: true,
+      maxResults: 20
     });
 
-    const items = res.data.items || [];
+    const items = (res.data.items || []).filter((e) => e && e.status !== 'cancelled');
+    items.sort((a, b) => {
+      const aPriv = (a.extendedProperties && a.extendedProperties.private) || {};
+      const bPriv = (b.extendedProperties && b.extendedProperties.private) || {};
+      const aCreated = Date.parse(a.created || aPriv.createdAt || (a.start && a.start.dateTime) || '') || 0;
+      const bCreated = Date.parse(b.created || bPriv.createdAt || (b.start && b.start.dateTime) || '') || 0;
+      if (bCreated !== aCreated) return bCreated - aCreated;
+      const aStart = Date.parse((a.start && (a.start.dateTime || a.start.date)) || '') || 0;
+      const bStart = Date.parse((b.start && (b.start.dateTime || b.start.date)) || '') || 0;
+      return bStart - aStart;
+    });
     if (items.length === 0) {
       if (!isInternalAccess) {
         const failState = await recordLookupFailure(rateKey);
@@ -416,18 +591,34 @@ exports.handler = async (event) => {
       await clearLookupRateLimit(rateKey);
     } else if (matchedAdmin) {
       await clearLookupRateLimit(rateKey);
+      await clearLookupRateLimit(pinRateKey);
     }
+
+    const guardState = getBookingGuardState(ev, ext);
 
     // ===== 取消預約單 =====
     if (action === 'cancel') {
-      const currentStatus = String(ext.status || ext.dispatchStatus || '').trim().toLowerCase();
-      if (currentStatus === 'cancelled' || currentStatus === 'canceled') {
+      if (guardState.isCancelled) {
         return ok({
           success: true,
           alreadyCancelled: true,
           bookingId: inputBookingId,
           message: '此預約訂單已經取消'
         });
+      }
+      if (guardState.isCompleted) {
+        return err(409, '此預約訂單已完成，無法取消。', { statusLocked: true, noPenalty: true });
+      }
+      if (!isInternalAccess) {
+        if (guardState.isAssignedOrShipped) {
+          return err(409, '此預約單已指派司機或已出貨，如需取消請致電 6881 5441 或 WhatsApp 聯絡我們。', { statusLocked: true, noPenalty: true });
+        }
+        if (guardState.isTooLate) {
+          return err(403, '距離出發時間不足 45 分鐘，無法自行取消訂單。如需更改或取消請致電 6881 5441 或 WhatsApp 與我們聯絡。', {
+            tooLate: true,
+            noPenalty: true
+          });
+        }
       }
 
       const nextSummary = String(ev.summary || '').startsWith('❌ 【已取消】')
@@ -467,6 +658,21 @@ exports.handler = async (event) => {
       });
     }
 
+    // ===== 查詢修改前檢查訂單狀態 =====
+    if (guardState.isCancelled) {
+      return err(409, '此預約訂單已經取消，無法修改。', { statusLocked: true, noPenalty: true });
+    }
+    if (guardState.isCompleted) {
+      return err(409, '此預約訂單已完成，無法修改。', { statusLocked: true, noPenalty: true });
+    }
+    if (!isInternalAccess && guardState.isTooLate) {
+      return err(
+        403,
+        '距離出發時間不足 45 分鐘，只限管理員密碼修改。如需更改請致電 6881 5441 或 WhatsApp 與我們聯絡。',
+        { tooLate: true, noPenalty: true }
+      );
+    }
+
     // ===== 組裝返回資料 =====
     let orderData = {};
 
@@ -480,8 +686,8 @@ exports.handler = async (event) => {
         pickup: ext.pickup || '',
         dropoff: ext.dropoff || '',
         stopovers: stopovers,
-        date: ext.date || '',
-        time: ext.time || '',
+        date: guardState.date || ext.date || '',
+        time: guardState.time || ext.time || '',
         flightNo: ext.flightNo || '',
         passengers: ext.passengers || '',
         luggages: ext.luggages || '',
@@ -497,6 +703,7 @@ exports.handler = async (event) => {
         feeMode: ext.feeMode || '',
         baseFare: parseInt(ext.baseFare || '0', 10) || 0,
         tunnelFee: parseInt(ext.tunnelFee || '0', 10) || 0,
+        tunnelNote: String(ext.tunnelNote || '').trim() || extractTunnelNoteFromDescription(ev.description),
         surcharge: parseInt(ext.surcharge || '0', 10) || 0,
         selectedFareMode: ext.selectedFareMode || 'normal',
         selectedCarName: ext.selectedCarName || '',
@@ -520,8 +727,8 @@ exports.handler = async (event) => {
         pickup: pickupMatch ? pickupMatch[1].trim() : pickupFromSummary,
         dropoff: dropoffMatch ? dropoffMatch[1].trim() : dropoffFromSummary,
         stopovers: stopoversFromDesc,
-        date: '',
-        time: '',
+        date: guardState.date || '',
+        time: guardState.time || '',
         flightNo: '',
         passengers: passengersMatch ? passengersMatch[1].trim() : '',
         luggages: '',
@@ -537,6 +744,7 @@ exports.handler = async (event) => {
         feeMode: '',
         baseFare: 0,
         tunnelFee: 0,
+        tunnelNote: extractTunnelNoteFromDescription(desc),
         surcharge: 0,
         selectedFareMode: 'normal',
         selectedCarName: '',
@@ -588,6 +796,8 @@ exports.handler = async (event) => {
       bookingId: inputBookingId,
       orderData: orderData,
       isInternalAccess: isInternalAccess,
+      isAdmin: isInternalAccess,
+      staffRole: isInternalAccess ? 'admin' : '',
       isStaffAccess: Boolean(matchedAdmin),
       staffName: adminEditorName || '',
       staffId: matchedAdmin ? matchedAdmin.id : ''

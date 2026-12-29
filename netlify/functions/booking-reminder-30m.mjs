@@ -373,8 +373,23 @@ function parseDiscordWebhook(url) {
   return m ? { id: m[1], token: m[2] } : null;
 }
 
+function isEnvFlagTrue(val) {
+  const s = String(val || '').trim().toLowerCase();
+  return s === 'true' || s === '1' || s === 'yes';
+}
+
+function getExternalNotifySkipFlags() {
+  const skipAll = isEnvFlagTrue(process.env.SKIP_EXTERNAL_NOTIFY);
+  return {
+    skipAll,
+    skipDiscord: skipAll || isEnvFlagTrue(process.env.SKIP_DISCORD_NOTIFY),
+    skipTelegram: skipAll || isEnvFlagTrue(process.env.SKIP_TELEGRAM_NOTIFY)
+  };
+}
+
 async function cleanupBookingExternalMessages(meta = {}, options = {}) {
-  if (process.env.SKIP_EXTERNAL_NOTIFY === 'true' || !meta) return;
+  const { skipDiscord, skipTelegram } = getExternalNotifySkipFlags();
+  if ((skipDiscord && skipTelegram) || !meta) return;
 
   const isTest = options.isTest !== undefined ? Boolean(options.isTest) : isTestSyncRow(meta);
   const isTestSite = options.isTestSite !== undefined ? Boolean(options.isTestSite) : isTestSiteRuntime();
@@ -382,16 +397,16 @@ async function cleanupBookingExternalMessages(meta = {}, options = {}) {
   const forceRoute = String(options.testRoute || meta.testRoute || '').trim().toLowerCase();
   const targets = resolveBookingExternalTargets(isTest, isTestSite, allowTestToProd, forceRoute);
 
-  const tgToken = targets.tgToken;
-  const tgChatId = targets.tgChatId;
-  const tgMsgId = String(meta.telegram_message_id || meta.telegramMessageId || meta.tg_message_id || meta.tgMessageId || '').trim();
+  const tgToken = skipTelegram ? '' : targets.tgToken;
+  const tgChatId = skipTelegram ? '' : targets.tgChatId;
+  const tgMsgId = skipTelegram ? '' : String(meta.telegram_message_id || meta.telegramMessageId || meta.tg_message_id || meta.tgMessageId || '').trim();
 
-  const dcMsgId = String(meta.discord_message_id || meta.discordMessageId || meta.dc_message_id || meta.dcMessageId || '').trim();
-  const dcWebhook = targets.dcWebhook;
+  const dcMsgId = skipDiscord ? '' : String(meta.discord_message_id || meta.discordMessageId || meta.dc_message_id || meta.dcMessageId || '').trim();
+  const dcWebhook = skipDiscord ? '' : targets.dcWebhook;
 
   const tasks = [];
 
-  if (tgMsgId && tgToken && tgChatId) {
+  if (!skipTelegram && tgMsgId && tgToken && tgChatId) {
     const parsedId = parseInt(tgMsgId, 10);
     if (Number.isFinite(parsedId)) {
       tasks.push(
@@ -414,7 +429,7 @@ async function cleanupBookingExternalMessages(meta = {}, options = {}) {
     }
   }
 
-  if (dcMsgId) {
+  if (!skipDiscord && dcMsgId) {
     const wh = parseDiscordWebhook(dcWebhook);
     if (wh) {
       tasks.push(
@@ -530,7 +545,7 @@ function buildPreservedOriginalBookingLines(ev, priv, flightNo, gateTimeDisplay,
       if (latestTime && /^⏰\s*(?:降落時間|時間)[：:]/.test(t)) {
         return `⏰ 降落時間：${latestTime}`;
       }
-      return line;
+      return line.replace(/🔸/g, '🔴');
     });
 
     const bodyJoined = updatedLines.join('\n');
@@ -552,7 +567,7 @@ function buildPreservedOriginalBookingLines(ev, priv, flightNo, gateTimeDisplay,
       insertBeforeDivider(idLine);
     }
     if (!updatedLines.some((l) => /^[🔸🔴]{4,}/.test(l.trim()))) {
-      updatedLines.push('', '🔸🔸🔸🔸🔸🔸🔸🔸🔸🔸🔸🔸');
+      updatedLines.push('', '🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴');
     }
     return updatedLines;
   }
@@ -612,21 +627,22 @@ function buildPreservedOriginalBookingLines(ev, priv, flightNo, gateTimeDisplay,
   if (isWechat) fallbackLines.push('💚 備注：微訊客戶');
   if (staffOrderLine) fallbackLines.push(staffOrderLine);
   if (bookingId) fallbackLines.push(`🆔 \`${bookingId}\`${editUrl ? ` | [📋 查看/修改訂單](${editUrl})` : ''}`);
-  fallbackLines.push('', '🔸🔸🔸🔸🔸🔸🔸🔸🔸🔸🔸🔸');
+  fallbackLines.push('', '🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴');
   return fallbackLines;
 }
 
 async function sendAtGateExternalNotification(ev, priv, flightNo, gateTimeDisplay, options = {}) {
-  if (process.env.SKIP_EXTERNAL_NOTIFY === 'true') return { discordMessageId: '', telegramMessageId: '' };
+  const { skipDiscord, skipTelegram } = getExternalNotifySkipFlags();
+  if (skipDiscord && skipTelegram) return { discordMessageId: '', telegramMessageId: '' };
 
   const isTest = options.isTest !== undefined ? Boolean(options.isTest) : isTestCalendarEvent(ev);
   const isTestSite = options.isTestSite !== undefined ? Boolean(options.isTestSite) : isTestSiteRuntime();
   const allowTestToProd = options.allowTestToProd !== undefined ? Boolean(options.allowTestToProd) : isAllowTestToProdEnabled();
   const forceRoute = String(options.testRoute || priv.testRoute || '').trim().toLowerCase();
   const targets = resolveBookingExternalTargets(isTest, isTestSite, allowTestToProd, forceRoute);
-  const tgToken = targets.tgToken;
-  const tgChatId = targets.tgChatId;
-  const dcWebhook = targets.dcWebhook;
+  const tgToken = skipTelegram ? '' : targets.tgToken;
+  const tgChatId = skipTelegram ? '' : targets.tgChatId;
+  const dcWebhook = skipDiscord ? '' : targets.dcWebhook;
   if ((!tgToken || !tgChatId) && !dcWebhook) return { discordMessageId: '', telegramMessageId: '' };
   const testPrefix = isTest ? '【測試】' : '';
 
@@ -647,22 +663,22 @@ async function sendAtGateExternalNotification(ev, priv, flightNo, gateTimeDispla
     : arrivedShort;
 
   // 1. 先刪除 Telegram 同 Discord 嘅舊預約訊息（同時兼容 priv 與 booking_calendar_sync）
-  let oldTgMsgId = String(priv.telegramMessageId || '').trim();
-  let oldDcMsgId = String(priv.discordMessageId || '').trim();
-  if ((!oldTgMsgId || !oldDcMsgId) && ev?.id) {
+  let oldTgMsgId = skipTelegram ? '' : String(priv.telegramMessageId || '').trim();
+  let oldDcMsgId = skipDiscord ? '' : String(priv.discordMessageId || '').trim();
+  if (((!skipTelegram && !oldTgMsgId) || (!skipDiscord && !oldDcMsgId)) && ev?.id) {
     try {
       const syncRows = await sbRequest(
         `booking_calendar_sync?calendar_event_id=eq.${encodeURIComponent(String(ev.id).trim())}&select=telegram_message_id,discord_message_id&limit=1`
       );
       const sr = Array.isArray(syncRows) ? syncRows[0] : null;
       if (sr) {
-        if (!oldTgMsgId && sr.telegram_message_id) oldTgMsgId = String(sr.telegram_message_id).trim();
-        if (!oldDcMsgId && sr.discord_message_id) oldDcMsgId = String(sr.discord_message_id).trim();
+        if (!skipTelegram && !oldTgMsgId && sr.telegram_message_id) oldTgMsgId = String(sr.telegram_message_id).trim();
+        if (!skipDiscord && !oldDcMsgId && sr.discord_message_id) oldDcMsgId = String(sr.discord_message_id).trim();
       }
     } catch {}
   }
 
-  if (oldTgMsgId || oldDcMsgId) {
+  if ((!skipTelegram && oldTgMsgId) || (!skipDiscord && oldDcMsgId)) {
     await cleanupBookingExternalMessages(
       {
         telegram_message_id: oldTgMsgId,

@@ -751,13 +751,47 @@ function isBookingCompletedOrContacted(bk) {
   return st === 'completed' || Boolean(bk.isCompleted || bk.completedAtIso);
 }
 
-function isBookingAssignedToDriver(bk) {
+function isBookingAdminSelfFollow(bk, priv = {}, rawDesc = '') {
+  if (!bk && !priv) return false;
+  const p = priv || {};
+  const st = String(bk?.dispatchStatus || bk?.status || p.dispatchStatus || '').trim().toLowerCase();
+  const isShipped = Boolean(
+    bk?.shipped ||
+    st === 'shipped' ||
+    p.shippedAt ||
+    p.shippedByName
+  );
+  const contactedBy = String(bk?.contactedByName || p.contactedByName || '').trim();
+  const isContacted = Boolean(
+    (bk?.contacted || st === 'contacted' || p.contactedAt || contactedBy) &&
+    contactedBy !== '系統自動完成'
+  );
+  if (isShipped || isContacted) return false;
+  if (bk?.claimedByAdmin === true || String(p.claimedByAdmin || '').trim().toLowerCase() === 'true') {
+    return true;
+  }
+  if (String(p.claimedByAdmin || '').trim().toLowerCase() === 'false') {
+    return false;
+  }
+  const followedName = String(bk?.followedByName || p.followedByName || '').trim();
+  const assignedName = String(bk?.assignedDriverName || p.assignedDriverName || bk?.claimedBy?.name || '').trim();
+  if (followedName && assignedName && followedName === assignedName) {
+    return true;
+  }
+  const descText = String(rawDesc || bk?.description || '');
+  if (/[\[［]已接手跟進/.test(descText) && !/[\[［]已指派[：:]/.test(descText)) {
+    return true;
+  }
+  return false;
+}
+
+function isBookingAssignedToDriver(bk, priv = {}, rawDesc = '') {
   if (!bk) return false;
   const st = String(bk.dispatchStatus || bk.status || '').trim().toLowerCase();
   if (st === 'pending' || st === 'open' || st === 'released' || st === 'completed' || st === 'cancelled' || st === 'canceled') {
     return false;
   }
-  if (bk.claimedByAdmin === true || bk.claimedByAdmin === 'true') return false;
+  if (isBookingAdminSelfFollow(bk, priv, rawDesc)) return false;
   return Boolean(
     String(bk.assignedDriverId || bk.assignedDriverLoginCode || bk.assignedDriverName || bk.claimedBy?.name || '').trim()
   );
@@ -1046,11 +1080,166 @@ function resolveCalendarCreatorName(ev, priv = {}) {
   return '';
 }
 
-function extractHkPhoneFromText(text) {
-  const str = String(text || '');
-  if (!str) return '';
-  const m = str.match(/(?:^|[^\d])(?:\+?852[\s-]?)?([456789]\d{3})[\s-]?(\d{4})(?![\d])/);
-  return m ? `${m[1]}${m[2]}` : '';
+function normalizePhoneTextForScan(raw) {
+  return String(raw || '')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, '')
+    .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
+    .replace(/＋/g, '+')
+    .replace(/（/g, '(')
+    .replace(/）/g, ')')
+    .replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g, '-')
+    .replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g, ' ');
+}
+
+function canonicalizeExtractedPhone(rawMatch) {
+  const trimmed = String(rawMatch || '').trim();
+  if (!trimmed) return null;
+
+  if (/^\d{4}[-./]\d{1,2}[-./]\d{1,2}$/.test(trimmed) || /^\d{1,2}[-./]\d{1,2}[-./]\d{4}$/.test(trimmed)) {
+    return null;
+  }
+
+  const hasExplicitIntlPrefix = /^(?:\+|00|\(\s*\+)/.test(trimmed);
+  let digits = trimmed.replace(/\D/g, '');
+  if (!digits) return null;
+
+  let had00 = false;
+  if (digits.startsWith('00') && digits.length >= 10) {
+    digits = digits.slice(2);
+    had00 = true;
+  }
+
+  if (/^20[2-3]\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$/.test(digits)) {
+    return null;
+  }
+
+  if (digits.length === 11 && digits.startsWith('852') && /^[23456789]\d{7}$/.test(digits.slice(3))) {
+    const local8 = digits.slice(3);
+    return { display: local8, canonical: '852' + local8, tel: '+852' + local8, wa: '852' + local8 };
+  }
+
+  if (!hasExplicitIntlPrefix && !had00 && digits.length === 8 && /^[23456789]\d{7}$/.test(digits)) {
+    return { display: digits, canonical: '852' + digits, tel: '+852' + digits, wa: '852' + digits };
+  }
+
+  if (digits.length === 13 && digits.startsWith('86') && /^1[3-9]\d{9}$/.test(digits.slice(2))) {
+    return { display: '+' + digits, canonical: digits, tel: '+' + digits, wa: digits };
+  }
+
+  if (!hasExplicitIntlPrefix && !had00 && digits.length === 11 && /^1[3-9]\d{9}$/.test(digits)) {
+    return { display: '+86' + digits, canonical: '86' + digits, tel: '+86' + digits, wa: '86' + digits };
+  }
+
+  if (digits.length === 11 && digits.startsWith('853') && /^[628]\d{7}$/.test(digits.slice(3))) {
+    return { display: '+' + digits, canonical: digits, tel: '+' + digits, wa: digits };
+  }
+
+  if ((hasExplicitIntlPrefix || had00) && digits.length >= 8 && digits.length <= 15 && !digits.startsWith('0')) {
+    return { display: '+' + digits, canonical: digits, tel: '+' + digits, wa: digits };
+  }
+
+  return null;
+}
+
+function extractPhonesFromText(text, options = {}) {
+  const rawStr = String(text || '');
+  if (!rawStr) return [];
+
+  const excludeCanonicals = new Set(['85268815441']);
+  const extraExclude = Array.isArray(options.excludePhones) ? options.excludePhones : [];
+  extraExclude.forEach((p) => {
+    const c = canonicalizeExtractedPhone(normalizePhoneTextForScan(p));
+    if (c && c.canonical) excludeCanonicals.add(c.canonical);
+    const d = String(p || '').replace(/\D/g, '');
+    if (d.length === 8) excludeCanonicals.add('852' + d);
+    else if (d.length >= 8) excludeCanonicals.add(d);
+  });
+
+  let cleaned = stripCalendarDispatchTags(rawStr);
+  cleaned = normalizePhoneTextForScan(cleaned);
+
+  const candidates = [];
+  let seq = 0;
+
+  const pushCandidate = (info, priority) => {
+    if (!info || !info.canonical) return;
+    if (excludeCanonicals.has(info.canonical)) return;
+    const existing = candidates.find((c) => c.canonical === info.canonical);
+    if (existing) {
+      if (priority > existing.priority) existing.priority = priority;
+      return;
+    }
+    candidates.push({ ...info, priority, seq: seq++ });
+  };
+
+  const linkRe = /(?:wa\.me\/|tel:)([+\d][\d \t\-().]{6,20}\d)/gi;
+  let lm;
+  while ((lm = linkRe.exec(cleaned)) !== null) {
+    const rawNum = lm[1].trim();
+    const isWaMe = /^wa\.me\//i.test(lm[0]);
+    const info = canonicalizeExtractedPhone(isWaMe && !rawNum.startsWith('+') ? '+' + rawNum : rawNum);
+    if (info) pushCandidate(info, 3);
+  }
+
+  let textScan = cleaned.replace(/https?:\/\/\S+/gi, ' ');
+  textScan = textScan.replace(/\b\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\b/g, ' | ');
+  textScan = textScan.replace(/\b\d{1,2}[-/.]\d{1,2}[-/.]\d{4}\b/g, ' | ');
+  textScan = textScan.replace(/\b\d{1,2}\/\d{1,2}\b/g, ' | ');
+  textScan = textScan.replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, ' | ');
+  textScan = textScan.replace(/\d{1,2}[ \t]*月(?:[ \t]*\d{1,2}[ \t]*[日號])?/g, ' | ');
+  textScan = textScan.replace(/\b\d{1,2}[ \t]*(?:am|pm)\b/gi, ' | ');
+  textScan = textScan.replace(/\b[A-Za-z]{1,4}\d{1,4}\b/g, ' | ');
+  textScan = textScan.replace(/(?:HK\$|\$)[ \t]*\d+(?:\.\d+)?/gi, ' | ');
+
+  const phoneRe = /(?:(?:\+|00)[ \t]*\d{1,3}[ \t\-.()]*|\([ \t]*\+?\d{1,3}[ \t]*\)[ \t\-.]*|(?:852|853|86)[ \t\-.]+)?\d(?:[\d \t\-.()]{6,18}\d)/g;
+  const CONTACT_KW_RE = /📞|☎️|📱|電話|電[：:\s]|聯絡|客人|乘客|聯繫|联系|tel|phone|mobile|whatsapp|wa\b|call|contact|手提|手機/i;
+
+  let m;
+  while ((m = phoneRe.exec(textScan)) !== null) {
+    const startIdx = m.index;
+    const endIdx = startIdx + m[0].length;
+    const prevChar = startIdx > 0 ? textScan[startIdx - 1] : '';
+    const nextChar = endIdx < textScan.length ? textScan[endIdx] : '';
+
+    if (/\d/.test(prevChar) || /\d/.test(nextChar)) continue;
+    if (prevChar === '$' || prevChar === '#') continue;
+
+    const beforeCtx = textScan.slice(Math.max(0, startIdx - 18), startIdx);
+    const afterCtx = textScan.slice(endIdx, Math.min(textScan.length, endIdx + 10));
+    if (/(?:單號[：:\s#]*|編號[：:\s#]*)$/i.test(beforeCtx.trim())) continue;
+    if (/^(?:元|蚊|蚊雞|km|公里|分鐘)/i.test(afterCtx.trim())) continue;
+
+    let rawToken = m[0].trim();
+    if (!rawToken.includes('(') && rawToken.endsWith(')')) {
+      rawToken = rawToken.replace(/\)+$/, '').trim();
+    }
+
+    const info = canonicalizeExtractedPhone(rawToken);
+    if (!info) {
+      if (/[ \t\-.()]/.test(m[0])) {
+        phoneRe.lastIndex = startIdx + 1;
+      }
+      continue;
+    }
+
+    const lineStart = textScan.lastIndexOf('\n', startIdx - 1) + 1;
+    const lineEndIdx = textScan.indexOf('\n', endIdx);
+    const lineText = textScan.slice(lineStart, lineEndIdx === -1 ? textScan.length : lineEndIdx);
+
+    let priority = 1;
+    if (CONTACT_KW_RE.test(beforeCtx)) priority = 3;
+    else if (CONTACT_KW_RE.test(lineText)) priority = 2;
+
+    pushCandidate(info, priority);
+  }
+
+  candidates.sort((a, b) => (b.priority - a.priority) || (a.seq - b.seq));
+  return candidates.slice(0, 4).map((c) => c.display);
+}
+
+function extractHkPhoneFromText(text, options = {}) {
+  const list = extractPhonesFromText(text, options);
+  return list.length > 0 ? list[0] : '';
 }
 
 function compareBookingsPriorityServer(a, b) {
@@ -1520,8 +1709,34 @@ function formatCalendarBookingEvent(ev) {
     bookingSource: isManualCalendarBooking ? 'calendar_manual' : 'website',
     manualDescription: isManualCalendarBooking ? stripCalendarDispatchTags(desc) : '',
     customerName: [priv.contactSurname, priv.contactTitle].filter(Boolean).join(' ').trim() || priv.customerName || priv.contactName || (isManualCalendarBooking ? '' : '客人'),
-    phone: priv.phone || priv.customerPhone || (isManualCalendarBooking ? extractHkPhoneFromText(`${summaryTitle}\n${stripCalendarDispatchTags(desc)}`) : ''),
-    customerPhone: priv.phone || priv.customerPhone || (isManualCalendarBooking ? extractHkPhoneFromText(`${summaryTitle}\n${stripCalendarDispatchTags(desc)}`) : ''),
+    ...(() => {
+      const explicitPhone = String(priv.phone || priv.customerPhone || '').trim();
+      const shouldScanText = isManualCalendarBooking || !explicitPhone;
+      const scannedPhones = shouldScanText
+        ? extractPhonesFromText(`${summaryTitle}\n${stripCalendarDispatchTags(desc)}`, {
+            excludePhones: [assignedDriverPhone]
+          })
+        : [];
+      const mergedPhones = [];
+      const seenCanon = new Set();
+      const addP = (rawP) => {
+        const s = String(rawP || '').trim();
+        if (!s) return;
+        const c = canonicalizeExtractedPhone(normalizePhoneTextForScan(s));
+        const key = c ? c.canonical : s.replace(/\D/g, '');
+        if (!key || seenCanon.has(key)) return;
+        seenCanon.add(key);
+        mergedPhones.push(c ? c.display : s);
+      };
+      if (explicitPhone) addP(explicitPhone);
+      scannedPhones.forEach(addP);
+      const primaryPhone = explicitPhone || mergedPhones[0] || '';
+      return {
+        phone: primaryPhone,
+        customerPhone: primaryPhone,
+        extractedPhones: mergedPhones
+      };
+    })(),
     cancelledAt: priv.cancelledAt ? formatTimeHK(priv.cancelledAt) : null,
     cancelledAtIso: priv.cancelledAt || null,
     cancelledBy: priv.cancelledBy || '',
@@ -1971,8 +2186,16 @@ function parseDiscordWebhook(url) {
   return m ? { id: m[1], token: m[2] } : null;
 }
 
+function isEnvFlagTrue(val) {
+  const s = String(val || '').trim().toLowerCase();
+  return s === 'true' || s === '1' || s === 'yes';
+}
+
 async function cleanupExternalMessagesOnCancel(meta = {}, channelType = '', options = {}) {
-  if (process.env.SKIP_EXTERNAL_NOTIFY === 'true' || !meta) return;
+  const skipAll = isEnvFlagTrue(process.env.SKIP_EXTERNAL_NOTIFY);
+  const skipDiscord = skipAll || isEnvFlagTrue(process.env.SKIP_DISCORD_NOTIFY);
+  const skipTelegram = skipAll || isEnvFlagTrue(process.env.SKIP_TELEGRAM_NOTIFY);
+  if ((skipDiscord && skipTelegram) || !meta) return;
 
   const resolvedChannel = String(
     channelType || meta.orderType || meta.order_type || (meta.isBookingOrder ? 'booking' : '')
@@ -2021,7 +2244,7 @@ async function cleanupExternalMessagesOnCancel(meta = {}, channelType = '', opti
 
   const tasks = [];
 
-  if (tgMsgId && tgToken && tgChatId) {
+  if (!skipTelegram && tgMsgId && tgToken && tgChatId) {
     const parsedId = parseInt(String(tgMsgId).trim(), 10);
     if (Number.isFinite(parsedId)) {
       tasks.push(
@@ -2042,11 +2265,11 @@ async function cleanupExternalMessagesOnCancel(meta = {}, channelType = '', opti
           .catch((e) => console.warn('[TG CANCEL DELETE ERR]', e?.message || e))
       );
     }
-  } else if (tgMsgId) {
+  } else if (!skipTelegram && tgMsgId) {
     console.warn('[TG CANCEL DELETE SKIP] 缺少 TELEGRAM_BOT_TOKEN 或 chatId', { resolvedChannel, isBooking });
   }
 
-  if (dcMsgId) {
+  if (!skipDiscord && dcMsgId) {
     const cleanDcMsgId = String(dcMsgId).trim();
     if (dcBotToken && dcChannelId) {
       tasks.push(
@@ -4528,14 +4751,46 @@ exports.handler = async function (event) {
         const nowIso = new Date().toISOString();
         const formattedBk = formatCalendarBookingEvent(targetEv);
         const bkStatusLower = String(formattedBk.dispatchStatus || formattedBk.status || '').trim().toLowerCase();
-        const bkHasAssignedDriver = Boolean(
-          String(formattedBk.assignedDriverName || formattedBk.assignedDriverId || formattedBk.assignedDriverLoginCode || formattedBk.claimedBy?.name || '').trim()
+        if (bkStatusLower === 'cancelled' || bkStatusLower === 'canceled' || bkStatusLower === 'cancelled_by_customer') {
+          return {
+            statusCode: 200,
+            headers,
+            body: JSON.stringify({
+              success: true,
+              alreadyCancelled: true,
+              booking: formattedBk
+            })
+          };
+        }
+        if (bkStatusLower === 'completed' || bkStatusLower === 'done' || bkStatusLower === 'finished') {
+          return {
+            statusCode: 409,
+            headers,
+            body: JSON.stringify({
+              success: false,
+              error: '此預約單已完成，未能取消'
+            })
+          };
+        }
+
+        const isShippedBk = Boolean(formattedBk.shipped || bkStatusLower === 'shipped' || priv.shippedAt || priv.shippedByName);
+        const isContactedBk = Boolean(
+          (formattedBk.contacted || bkStatusLower === 'contacted' || priv.contactedAt || priv.contactedByName) &&
+          String(formattedBk.contactedByName || priv.contactedByName || '').trim() !== '系統自動完成'
         );
+        let isAdminFollowBk = isBookingAdminSelfFollow(formattedBk, priv, targetEv.description);
+        if (!isAdminFollowBk && !isShippedBk && !isContactedBk && String(priv.claimedByAdmin || '').trim().toLowerCase() !== 'false' && formattedBk.assignedDriverId && isUuid(formattedBk.assignedDriverId)) {
+          const assignedProf = await getUserProfileCached(formattedBk.assignedDriverId).catch(() => null);
+          if (assignedProf && String(assignedProf.role || '').trim().toLowerCase() === 'admin') {
+            isAdminFollowBk = true;
+          }
+        }
+        const bkHasExternalDriver = !isAdminFollowBk && isBookingAssignedToDriver(formattedBk, priv, targetEv.description);
         const bkIsLockedByDispatch = Boolean(
-          bkHasAssignedDriver ||
-          formattedBk.shipped ||
-          formattedBk.contacted ||
-          ['assigned', 'claimed', 'matched', 'matching', 'shipped', 'contacted', 'completed', 'cancelled', 'canceled'].includes(bkStatusLower)
+          isShippedBk ||
+          isContactedBk ||
+          bkHasExternalDriver ||
+          (!isAdminFollowBk && ['matched', 'driver_matched', 'paired'].includes(bkStatusLower))
         );
         if (bkIsLockedByDispatch) {
           return {
@@ -4543,18 +4798,18 @@ exports.handler = async function (event) {
             headers,
             body: JSON.stringify({
               success: false,
-              error: '此預約單已指派司機或進入跟進／出貨程序，未能自助取消，請直接聯絡客服或跟進同事'
+              error: '此預約單已指派司機或已出貨，未能自助取消，請直接聯絡客服或跟進同事'
             })
           };
         }
         const bkStartMs = parseBookingStartMs(targetEv, priv);
-        if (bkStartMs !== null && (bkStartMs - Date.now()) <= 60 * 60 * 1000) {
+        if (bkStartMs !== null && (bkStartMs - Date.now()) < 45 * 60 * 1000) {
           return {
             statusCode: 409,
             headers,
             body: JSON.stringify({
               success: false,
-              error: '預約單出發前 1 小時內禁止自助取消，請直接聯絡客服或跟進同事'
+              error: '距離出發時間不足 45 分鐘，無法自行取消訂單。如需取消請致電 6881 5441 或 WhatsApp 與我們聯絡'
             })
           };
         }
@@ -4566,10 +4821,20 @@ exports.handler = async function (event) {
         } catch {}
         await markBookingSyncStatus({ eventId: targetEv.id, bookingId: cleanBookingId, status: 'cancelled' });
         await archiveCancelledBookingToSupabase(formattedBk, '客人自行取消', nowIso);
-        await Promise.allSettled([
+        const customerCancelBkTasks = [
           cleanupExternalMessagesOnCancel(priv, 'booking', { isTest: isTestOrderEntity(targetEv), isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD, testRoute: String(priv.testRoute || '').trim().toLowerCase() }),
           deleteCalendarEventSafe({ eventId: targetEv.id, bookingId: cleanBookingId })
-        ]);
+        ];
+        if (isAdminFollowBk) {
+          customerCancelBkTasks.push(
+            broadcastNewOrderPush(formattedBk, {
+              orderType: 'booking',
+              isTest: isTestOrderEntity(targetEv),
+              isCancelled: true
+            }).catch(() => {})
+          );
+        }
+        await Promise.allSettled(customerCancelBkTasks);
         return {
           statusCode: 200,
           headers,
@@ -5671,21 +5936,39 @@ exports.handler = async function (event) {
           `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&limit=1`
         ).catch(() => []);
         const existingRow = Array.isArray(existingRows) ? existingRows[0] : null;
+        let wasInstantAdminFollow = false;
         if (existingRow) {
           const instStatusLower = String(existingRow.status || '').trim().toLowerCase();
-          const instHasDriver = Boolean(
-            String(existingRow.claimed_by_profile_id || existingRow.claimed_by_name || '').trim() ||
-            existingRow.assigned_by_admin ||
-            existingRow.matched_at ||
-            existingRow.shipped_at
+          const instIsShipped = Boolean(existingRow.shipped_at || instStatusLower === 'shipped');
+          const instIsDriverMatched = Boolean(existingRow.matched_at || ['matched', 'driver_matched', 'paired'].includes(instStatusLower));
+          const instIsFinished = ['completed', 'done', 'finished', 'cancelled', 'canceled', 'cancelled_by_customer'].includes(instStatusLower);
+          let claimedRole = '';
+          if (!instIsShipped && !instIsDriverMatched && !instIsFinished && existingRow.claimed_by_profile_id && isUuid(existingRow.claimed_by_profile_id)) {
+            const prof = await getUserProfileCached(existingRow.claimed_by_profile_id).catch(() => null);
+            claimedRole = String(prof?.role || '').trim().toLowerCase();
+          }
+          const instLogs = parseReassignmentLogsFromRow(existingRow);
+          const lastAssignLog = [...instLogs].reverse().find((l) => l && ['assign', 'reassign', 'claim', 'follow', 'release'].includes(String(l.kind || '').toLowerCase()));
+          const isExplicitAdminSelfClaim = Boolean(
+            !instIsShipped &&
+            !instIsDriverMatched &&
+            !instIsFinished &&
+            (
+              instStatusLower === 'matching' ||
+              claimedRole === 'admin' ||
+              (lastAssignLog && (lastAssignLog.kind === 'follow' || (lastAssignLog.kind === 'claim' && /配對中/.test(String(lastAssignLog.text || '')))))
+            ) &&
+            claimedRole !== 'driver'
           );
-          if (instHasDriver || !['open', 'pending'].includes(instStatusLower)) {
+          wasInstantAdminFollow = isExplicitAdminSelfClaim;
+          const canCustomerCancelInst = ['open', 'pending'].includes(instStatusLower) || isExplicitAdminSelfClaim;
+          if (!canCustomerCancelInst) {
             return {
               statusCode: 409,
               headers,
               body: JSON.stringify({
                 success: false,
-                error: '此訂單已指派司機或進入跟進／出貨程序，未能自助取消，請直接聯絡客服或跟進同事'
+                error: '此訂單已指派司機或已出貨，未能自助取消，請直接聯絡客服或跟進同事'
               })
             };
           }
@@ -5744,6 +6027,14 @@ exports.handler = async function (event) {
           cancelled_at: updated[0].cancelled_at || nowIso,
           cancelled_by: updated[0].cancelled_by || '客人自行取消'
         };
+
+        if (wasInstantAdminFollow) {
+          await broadcastNewOrderPush(resultRow, {
+            orderType: 'instant',
+            isTest: isTestOrderEntity(resultRow),
+            isCancelled: true
+          }).catch(() => {});
+        }
 
         return {
           statusCode: 200,
