@@ -249,6 +249,16 @@ let isFirstBookingLoad = true;
 let knownInProgressMap = new Map();
 let hasInitializedInProgressTracker = false;
 let cancelledOrderToastTimer = null;
+const deletingOrderKeys = new Set();
+const deletingOrderEntries = new Map(); // idKey -> { kind, keys, displayId, bookingSnapshot, orderSnapshot }
+const orderBusyEntries = new Map(); // idKey -> { kind, prefix, keys, displayId, action, shortLabel, detail }
+const globalBusyEntries = new Map(); // key -> { label }
+let successToastTimer = null;
+let hasLoadedOrdersOnce = false;
+let isInitialDashboardLoading = false;
+let isRefreshingDispatchDrivers = false;
+const recentlySelfCancelledMap = new Map(); // cleanId -> timestampMs
+const SELF_CANCEL_SUPPRESS_MS = 20000;
 let soundEnabled = true;
 let audioCtx = null;
 let activeRingtoneAudio = null;
@@ -1950,7 +1960,7 @@ function updateAdminStatusBadges() {
   }
 
   setSingleBadge('badge-cancelled', computeNewCountForBucket('cancelled'));
-  setSingleBadge('badge-weekly-data', computeNewCountForBucket('weekly_data'));
+  setSingleBadge('badge-weekly-data', 0);
   if (badgeStateDirty) saveCleanBadgeState(state);
 }
 
@@ -2395,9 +2405,16 @@ async function checkNativeAppUpdate(isManual = false) {
   const checkBtn = document.getElementById('check-native-update-btn');
   const installBtn = document.getElementById('start-native-update-btn');
 
+  let checkBtnOrigHtml = '';
   if (isManual) {
-    if (checkBtn) checkBtn.disabled = true;
+    if (checkBtn) {
+      checkBtnOrigHtml = checkBtn.dataset.origHtml || checkBtn.innerHTML;
+      checkBtn.dataset.origHtml = checkBtnOrigHtml;
+      checkBtn.disabled = true;
+      checkBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 檢查中…';
+    }
     setNativeUpdateStatusText('正在檢查最新版本...', 'muted');
+    setGlobalBusy('app_update', '正在檢查 App 更新…');
   }
 
   try {
@@ -2440,7 +2457,13 @@ async function checkNativeAppUpdate(isManual = false) {
       setNativeUpdateStatusText('檢查更新失敗，請稍後再試', 'err');
     }
   } finally {
-    if (checkBtn) checkBtn.disabled = false;
+    if (isManual) {
+      setGlobalBusy('app_update', '');
+      if (checkBtn) {
+        checkBtn.disabled = false;
+        checkBtn.innerHTML = checkBtn.dataset.origHtml || '<i class="fa-solid fa-cloud-arrow-down"></i> 檢查 App 更新';
+      }
+    }
   }
 }
 
@@ -2719,49 +2742,84 @@ async function syncPushSubscriptionForCurrentUser(isManual = false) {
 
 async function manualEnablePushSubscription() {
   unlockOrderAlertAudio();
-  const ok = await syncPushSubscriptionForCurrentUser(true);
-  if (ok) {
-    playNewOrderChime(true, 'instant');
+  const btn = document.querySelector('button[onclick*="manualEnablePushSubscription"]');
+  if (btn && btn.disabled) return;
+  if (btn) {
+    btn.dataset.origHtml = btn.dataset.origHtml || btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i><span>設定中…</span>';
+  }
+  setGlobalBusy('push_setup', '正在設定背景推播…');
+  try {
+    const ok = await syncPushSubscriptionForCurrentUser(true);
+    if (ok) {
+      playNewOrderChime(true, 'instant');
+      showSuccessToast('背景推播設定完成');
+    }
+  } finally {
+    setGlobalBusy('push_setup', '');
+    if (btn) {
+      btn.disabled = false;
+      if (btn.dataset.origHtml) btn.innerHTML = btn.dataset.origHtml;
+    }
   }
 }
 
 async function testLocalNotification() {
   unlockOrderAlertAudio();
-  if (isNativeAndroidApp() && typeof window.TaxiNative.testNativeAlert === 'function') {
-    syncNativeAndroidSoundSettings();
-    window.TaxiNative.testNativeAlert(
-      'instant',
-      '🔔 測試 Android 原生背景語音',
-      '原生背景粵語語音及通知設定正常（鎖機或背景同樣會播聲）',
-      '有新即時訂單，請盡快接單'
-    );
-    updatePushStatusUI('已觸發 Android 原生通知與粵語語音測試', 'ok');
-    return;
+  const btn = document.querySelector('button[onclick*="testLocalNotification"]');
+  if (btn && btn.disabled) return;
+  if (btn) {
+    btn.dataset.origHtml = btn.dataset.origHtml || btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i><span>發送測試中…</span>';
   }
-  playNewOrderChime(true, 'instant');
-  triggerNewOrderAlert();
-  if (!('Notification' in window) || !('serviceWorker' in navigator)) return;
-  if (Notification.permission !== 'granted') {
-    await syncPushSubscriptionForCurrentUser(true);
-  }
-  if (Notification.permission === 'granted') {
-    try {
-      const reg = await getActiveServiceWorkerRegistration(10000);
-      await reg.showNotification('🔔 測試訂單通知', {
-        body: '背景提示訊息設定正常（鎖機時會使用系統預設提示聲）',
-        icon: '/icon192.jpeg',
-        badge: '/icon.jpeg',
-        tag: 'taxi-test-notification',
-        renotify: true,
-        requireInteraction: true,
-        silent: false,
-        vibrate: [200, 100, 200],
-        data: { url: '/driver.html?tab=open' }
-      });
-      updatePushStatusUI('測試通知已送出（如未彈出橫額，請檢查手機設定 → 通知 → 接單系統）', 'ok');
-    } catch (e) {
-      console.warn('[Test Notification Fail]', e);
-      updatePushStatusUI(`測試通知失敗：${(e && e.message) || '請檢查通知設定'}`, 'err');
+  setGlobalBusy('push_test', '正在發送測試通知…');
+  try {
+    if (isNativeAndroidApp() && typeof window.TaxiNative.testNativeAlert === 'function') {
+      syncNativeAndroidSoundSettings();
+      window.TaxiNative.testNativeAlert(
+        'instant',
+        '🔔 測試 Android 原生背景語音',
+        '原生背景粵語語音及通知設定正常（鎖機或背景同樣會播聲）',
+        '有新即時訂單，請盡快接單'
+      );
+      updatePushStatusUI('已觸發 Android 原生通知與粵語語音測試', 'ok');
+      showSuccessToast('已觸發 Android 原生測試通知');
+      return;
+    }
+    playNewOrderChime(true, 'instant');
+    triggerNewOrderAlert();
+    if (!('Notification' in window) || !('serviceWorker' in navigator)) return;
+    if (Notification.permission !== 'granted') {
+      await syncPushSubscriptionForCurrentUser(true);
+    }
+    if (Notification.permission === 'granted') {
+      try {
+        const reg = await getActiveServiceWorkerRegistration(10000);
+        await reg.showNotification('🔔 測試訂單通知', {
+          body: '背景提示訊息設定正常（鎖機時會使用系統預設提示聲）',
+          icon: '/icon192.jpeg',
+          badge: '/icon.jpeg',
+          tag: 'taxi-test-notification',
+          renotify: true,
+          requireInteraction: true,
+          silent: false,
+          vibrate: [200, 100, 200],
+          data: { url: '/driver.html?tab=open' }
+        });
+        updatePushStatusUI('測試通知已送出（如未彈出橫額，請檢查手機設定 → 通知 → 接單系統）', 'ok');
+        showSuccessToast('測試通知已送出');
+      } catch (e) {
+        console.warn('[Test Notification Fail]', e);
+        updatePushStatusUI(`測試通知失敗：${(e && e.message) || '請檢查通知設定'}`, 'err');
+      }
+    }
+  } finally {
+    setGlobalBusy('push_test', '');
+    if (btn) {
+      btn.disabled = false;
+      if (btn.dataset.origHtml) btn.innerHTML = btn.dataset.origHtml;
     }
   }
 }
@@ -2860,7 +2918,20 @@ function openDriverAdminWithGuard() {
 function closeDriverAdminPinModal() {
   const backdrop = document.getElementById('driver-admin-pin-backdrop');
   const errEl = document.getElementById('driver-admin-pin-error');
-  if (errEl) errEl.textContent = '';
+  const input = document.getElementById('driver-admin-pin-input');
+  const submitBtn = document.getElementById('driver-admin-pin-submit-btn');
+  const cancelBtn = document.querySelector('#driver-admin-pin-backdrop .pin-modal-actions .btn-secondary');
+  const isUiLocked = Boolean(errEl && /已鎖定/.test(errEl.textContent || ''));
+  if (errEl && !isUiLocked) errEl.textContent = '';
+  setInlineLoadingHint('driver-admin-pin-loading-hint', submitBtn, '');
+  if (!isVerifyingDriverAdminPin && !isUiLocked) {
+    if (input) input.disabled = false;
+    if (cancelBtn) cancelBtn.disabled = false;
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.innerHTML = submitBtn.dataset.origHtml || '確認進入';
+    }
+  }
   if (backdrop) backdrop.classList.add('hidden');
 }
 
@@ -2899,6 +2970,7 @@ async function submitDriverAdminPin() {
   const input = document.getElementById('driver-admin-pin-input');
   const errEl = document.getElementById('driver-admin-pin-error');
   const submitBtn = document.getElementById('driver-admin-pin-submit-btn');
+  const cancelBtn = document.querySelector('#driver-admin-pin-backdrop .pin-modal-actions .btn-secondary');
   const pinValue = input ? input.value : '';
 
   if (!String(pinValue || '').trim()) {
@@ -2908,23 +2980,65 @@ async function submitDriverAdminPin() {
   }
 
   isVerifyingDriverAdminPin = true;
-  if (submitBtn) submitBtn.disabled = true;
   if (errEl) errEl.textContent = '';
+  if (submitBtn) {
+    submitBtn.dataset.origHtml = submitBtn.dataset.origHtml || submitBtn.innerHTML;
+    submitBtn.disabled = true;
+    submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 驗證中…';
+  }
+  if (input) input.disabled = true;
+  if (cancelBtn) cancelBtn.disabled = true;
+  // 獨立提示元件，絕不寫入 #driver-admin-pin-error 以免觸發 driver.html 鎖定檢查
+  setInlineLoadingHint('driver-admin-pin-loading-hint', submitBtn, '正在驗證管理密碼，請稍候…');
+  setGlobalBusy('admin_pin', '正在驗證管理密碼…');
 
-  const ok = await verifyDriverAdminPin(pinValue);
-
-  isVerifyingDriverAdminPin = false;
-  if (submitBtn) submitBtn.disabled = false;
+  let ok = false;
+  let verifyThrew = false;
+  try {
+    ok = await verifyDriverAdminPin(pinValue);
+  } catch (e) {
+    verifyThrew = true;
+  } finally {
+    isVerifyingDriverAdminPin = false;
+    setGlobalBusy('admin_pin', '');
+  }
 
   if (ok) {
+    if (submitBtn) {
+      submitBtn.innerHTML = '<i class="fa-solid fa-check"></i> 驗證成功，進入中…';
+    }
+    setInlineLoadingHint('driver-admin-pin-loading-hint', submitBtn, '驗證成功，正在進入司機管理…');
     markDriverAdminUnlockedInSession(pinValue);
-    closeDriverAdminPinModal();
+    setTimeout(() => {
+      if (cancelBtn) cancelBtn.disabled = false;
+      const isUiLocked = Boolean(errEl && /已鎖定/.test(errEl.textContent || ''));
+      if (!isUiLocked) {
+        if (input) input.disabled = false;
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.innerHTML = submitBtn.dataset.origHtml || '確認進入';
+        }
+      }
+      setInlineLoadingHint('driver-admin-pin-loading-hint', submitBtn, '');
+    }, 3000);
     navigateToDriverAdmin();
   } else {
-    if (errEl) errEl.textContent = '密碼錯誤，請重新輸入';
-    if (input) {
-      input.select();
-      input.focus();
+    setInlineLoadingHint('driver-admin-pin-loading-hint', submitBtn, '');
+    if (cancelBtn) cancelBtn.disabled = false;
+    if (errEl) {
+      errEl.textContent = verifyThrew ? '連線失敗，請稍後再試' : '密碼錯誤，請重新輸入';
+    }
+    const isUiLocked = Boolean(errEl && /已鎖定/.test(errEl.textContent || ''));
+    if (!isUiLocked) {
+      if (input) input.disabled = false;
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.innerHTML = submitBtn.dataset.origHtml || '確認進入';
+      }
+      if (input) {
+        input.select();
+        input.focus();
+      }
     }
   }
 }
@@ -2939,7 +3053,10 @@ function cleanHkPhoneDigits(rawPhone) {
 }
 
 function formatPhoneForLinks(rawPhone) {
-  const raw = String(rawPhone || '').trim();
+  const raw = String(rawPhone || '')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, '')
+    .replace(/＋/g, '+')
+    .trim();
   if (!raw) return { tel: '', wa: '' };
 
   const hasPlus = raw.charAt(0) === '+';
@@ -2955,6 +3072,8 @@ function formatPhoneForLinks(rawPhone) {
     intl = '+852' + clean;
   } else if (clean.length === 11 && clean.startsWith('852')) {
     intl = '+' + clean;
+  } else if (clean.length === 11 && clean.startsWith('853')) {
+    intl = '+' + clean;
   } else if ((clean.length === 12 || clean.length === 13) && clean.startsWith('86')) {
     intl = '+' + clean;
   } else if (clean.length === 11 && clean.startsWith('1')) {
@@ -2967,6 +3086,238 @@ function formatPhoneForLinks(rawPhone) {
     tel: intl,
     wa: intl.replace(/^\+/, '')
   };
+}
+
+function normalizePhoneTextForScanClient(raw) {
+  return String(raw || '')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, '')
+    .replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
+    .replace(/＋/g, '+')
+    .replace(/（/g, '(')
+    .replace(/）/g, ')')
+    .replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g, '-')
+    .replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g, ' ');
+}
+
+function canonicalizeExtractedPhoneClient(rawMatch) {
+  const trimmed = String(rawMatch || '').trim();
+  if (!trimmed) return null;
+
+  if (/^\d{4}[-./]\d{1,2}[-./]\d{1,2}$/.test(trimmed) || /^\d{1,2}[-./]\d{1,2}[-./]\d{4}$/.test(trimmed)) {
+    return null;
+  }
+
+  const hasExplicitIntlPrefix = /^(?:\+|00|\(\s*\+)/.test(trimmed);
+  let digits = trimmed.replace(/\D/g, '');
+  if (!digits) return null;
+
+  let had00 = false;
+  if (digits.startsWith('00') && digits.length >= 10) {
+    digits = digits.slice(2);
+    had00 = true;
+  }
+
+  if (/^20[2-3]\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$/.test(digits)) {
+    return null;
+  }
+
+  if (digits.length === 11 && digits.startsWith('852') && /^[23456789]\d{7}$/.test(digits.slice(3))) {
+    const local8 = digits.slice(3);
+    return { display: local8, canonical: '852' + local8, tel: '+852' + local8, wa: '852' + local8 };
+  }
+
+  if (!hasExplicitIntlPrefix && !had00 && digits.length === 8 && /^[23456789]\d{7}$/.test(digits)) {
+    return { display: digits, canonical: '852' + digits, tel: '+852' + digits, wa: '852' + digits };
+  }
+
+  if (digits.length === 13 && digits.startsWith('86') && /^1[3-9]\d{9}$/.test(digits.slice(2))) {
+    return { display: '+' + digits, canonical: digits, tel: '+' + digits, wa: digits };
+  }
+
+  if (!hasExplicitIntlPrefix && !had00 && digits.length === 11 && /^1[3-9]\d{9}$/.test(digits)) {
+    return { display: '+86' + digits, canonical: '86' + digits, tel: '+86' + digits, wa: '86' + digits };
+  }
+
+  if (digits.length === 11 && digits.startsWith('853') && /^[628]\d{7}$/.test(digits.slice(3))) {
+    return { display: '+' + digits, canonical: digits, tel: '+' + digits, wa: digits };
+  }
+
+  if ((hasExplicitIntlPrefix || had00) && digits.length >= 8 && digits.length <= 15 && !digits.startsWith('0')) {
+    return { display: '+' + digits, canonical: digits, tel: '+' + digits, wa: digits };
+  }
+
+  return null;
+}
+
+function extractPhonesFromTextClient(text, excludePhones = []) {
+  const rawStr = String(text || '');
+  if (!rawStr) return [];
+
+  const excludeCanonicals = new Set(['85268815441']);
+  (Array.isArray(excludePhones) ? excludePhones : []).forEach(p => {
+    const c = canonicalizeExtractedPhoneClient(normalizePhoneTextForScanClient(p));
+    if (c && c.canonical) excludeCanonicals.add(c.canonical);
+    const d = String(p || '').replace(/\D/g, '');
+    if (d.length === 8) excludeCanonicals.add('852' + d);
+    else if (d.length >= 8) excludeCanonicals.add(d);
+  });
+
+  let cleaned = rawStr.replace(/\n?[\[［](?:已指派司機|已指派|已接手跟進|已出貨|已成功聯絡|已聯絡|已完成|預約已完成|已改派|改派)[^\]］]*[\]］]/g, '');
+  cleaned = normalizePhoneTextForScanClient(cleaned);
+
+  const candidates = [];
+  let seq = 0;
+  const pushCandidate = (info, priority) => {
+    if (!info || !info.canonical) return;
+    if (excludeCanonicals.has(info.canonical)) return;
+    const existing = candidates.find(c => c.canonical === info.canonical);
+    if (existing) {
+      if (priority > existing.priority) existing.priority = priority;
+      return;
+    }
+    candidates.push(Object.assign({}, info, { priority, seq: seq++ }));
+  };
+
+  const linkRe = /(?:wa\.me\/|tel:)([+\d][\d \t\-().]{6,20}\d)/gi;
+  let lm;
+  while ((lm = linkRe.exec(cleaned)) !== null) {
+    const rawNum = lm[1].trim();
+    const isWaMe = /^wa\.me\//i.test(lm[0]);
+    const info = canonicalizeExtractedPhoneClient(isWaMe && !rawNum.startsWith('+') ? '+' + rawNum : rawNum);
+    if (info) pushCandidate(info, 3);
+  }
+
+  let textScan = cleaned.replace(/https?:\/\/\S+/gi, ' ');
+  textScan = textScan.replace(/\b\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\b/g, ' | ');
+  textScan = textScan.replace(/\b\d{1,2}[-/.]\d{1,2}[-/.]\d{4}\b/g, ' | ');
+  textScan = textScan.replace(/\b\d{1,2}\/\d{1,2}\b/g, ' | ');
+  textScan = textScan.replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, ' | ');
+  textScan = textScan.replace(/\d{1,2}[ \t]*月(?:[ \t]*\d{1,2}[ \t]*[日號])?/g, ' | ');
+  textScan = textScan.replace(/\b\d{1,2}[ \t]*(?:am|pm)\b/gi, ' | ');
+  textScan = textScan.replace(/\b[A-Za-z]{1,4}\d{1,4}\b/g, ' | ');
+  textScan = textScan.replace(/(?:HK\$|\$)[ \t]*\d+(?:\.\d+)?/gi, ' | ');
+
+  const phoneRe = /(?:(?:\+|00)[ \t]*\d{1,3}[ \t\-.()]*|\([ \t]*\+?\d{1,3}[ \t]*\)[ \t\-.]*|(?:852|853|86)[ \t\-.]+)?\d(?:[\d \t\-.()]{6,18}\d)/g;
+  const CONTACT_KW_RE = /📞|☎️|📱|電話|電[：:\s]|聯絡|客人|乘客|聯繫|联系|tel|phone|mobile|whatsapp|wa\b|call|contact|手提|手機/i;
+
+  let m;
+  while ((m = phoneRe.exec(textScan)) !== null) {
+    const startIdx = m.index;
+    const endIdx = startIdx + m[0].length;
+    const prevChar = startIdx > 0 ? textScan[startIdx - 1] : '';
+    const nextChar = endIdx < textScan.length ? textScan[endIdx] : '';
+
+    if (/\d/.test(prevChar) || /\d/.test(nextChar)) continue;
+    if (prevChar === '$' || prevChar === '#') continue;
+
+    const beforeCtx = textScan.slice(Math.max(0, startIdx - 18), startIdx);
+    const afterCtx = textScan.slice(endIdx, Math.min(textScan.length, endIdx + 10));
+    if (/(?:單號[：:\s#]*|編號[：:\s#]*)$/i.test(beforeCtx.trim())) continue;
+    if (/^(?:元|蚊|蚊雞|km|公里|分鐘)/i.test(afterCtx.trim())) continue;
+
+    let rawToken = m[0].trim();
+    if (!rawToken.includes('(') && rawToken.endsWith(')')) {
+      rawToken = rawToken.replace(/\)+$/, '').trim();
+    }
+
+    const info = canonicalizeExtractedPhoneClient(rawToken);
+    if (!info) {
+      if (/[ \t\-.()]/.test(m[0])) {
+        phoneRe.lastIndex = startIdx + 1;
+      }
+      continue;
+    }
+
+    const lineStart = textScan.lastIndexOf('\n', startIdx - 1) + 1;
+    const lineEndIdx = textScan.indexOf('\n', endIdx);
+    const lineText = textScan.slice(lineStart, lineEndIdx === -1 ? textScan.length : lineEndIdx);
+
+    let priority = 1;
+    if (CONTACT_KW_RE.test(beforeCtx)) priority = 3;
+    else if (CONTACT_KW_RE.test(lineText)) priority = 2;
+
+    pushCandidate(info, priority);
+  }
+
+  candidates.sort((a, b) => (b.priority - a.priority) || (a.seq - b.seq));
+  return candidates.slice(0, 4);
+}
+
+function getRecordContactPhones(record) {
+  if (!record || typeof record !== 'object') return [];
+
+  const result = [];
+  const seenWa = new Set();
+  const addPhone = (rawVal) => {
+    const s = String(rawVal || '').trim();
+    if (!s) return;
+    const canonical = canonicalizeExtractedPhoneClient(normalizePhoneTextForScanClient(s));
+    const links = canonical ? { tel: canonical.tel, wa: canonical.wa } : formatPhoneForLinks(s);
+    if (!links.tel || !links.wa) return;
+    if (links.wa === '85268815441' || seenWa.has(links.wa)) return;
+    seenWa.add(links.wa);
+    const display = canonical ? canonical.display : s;
+    result.push({ raw: s, display, tel: links.tel, wa: links.wa });
+  };
+
+  const explicitPrimary = String(record.customerPhone ?? record.phone ?? '').trim();
+  if (explicitPrimary) addPhone(explicitPrimary);
+
+  if (Array.isArray(record.extractedPhones)) {
+    record.extractedPhones.forEach(addPhone);
+  }
+
+  const isManual = Boolean(
+    record.isManualCalendarBooking ||
+    String(record.dropoff || '').trim() === '日曆手動單'
+  );
+  if (isManual || result.length === 0) {
+    const driverPhoneToExclude = String(
+      record.assignedDriverPhone || record.claimedBy?.phone || ''
+    ).trim();
+    const scanPool = [
+      record.summary,
+      record.manualDescription,
+      record.description,
+      record.remarks
+    ].filter(Boolean).join('\n');
+    const extracted = extractPhonesFromTextClient(scanPool, driverPhoneToExclude ? [driverPhoneToExclude] : []);
+    extracted.forEach(item => addPhone(item.display));
+  }
+
+  return result.slice(0, 4);
+}
+
+function buildContactActionRowsHtml(record) {
+  const phones = getRecordContactPhones(record);
+  if (phones.length === 0) return '';
+  if (phones.length === 1) {
+    const p = phones[0];
+    return `
+        <div class="action-row">
+          <a href="tel:${escapeDriverHtml(p.tel)}" class="btn-call">
+            <i class="fa-solid fa-phone"></i> 致電
+          </a>
+          <a href="https://wa.me/${escapeDriverHtml(p.wa)}" target="_blank" class="btn-wa">
+            <i class="fa-brands fa-whatsapp"></i> WhatsApp
+          </a>
+        </div>
+      `;
+  }
+  return `
+      <div style="display:flex; flex-direction:column; gap:8px;">
+        ${phones.map(p => `
+          <div class="action-row">
+            <a href="tel:${escapeDriverHtml(p.tel)}" class="btn-call">
+              <i class="fa-solid fa-phone"></i> 致電 ${escapeDriverHtml(p.display)}
+            </a>
+            <a href="https://wa.me/${escapeDriverHtml(p.wa)}" target="_blank" class="btn-wa">
+              <i class="fa-brands fa-whatsapp"></i> WhatsApp
+            </a>
+          </div>
+        `).join('')}
+      </div>
+    `;
 }
 
 function readLocalDriversFromStorage() {
@@ -3762,6 +4113,7 @@ async function openDispatchModal(bookingId, mode = 'assign', targetKind = 'insta
   if (searchInput) {
     searchInput.value = '';
   }
+  isRefreshingDispatchDrivers = true;
   updateClearSearchBtn();
   renderDispatchDriverOptions();
   backdrop.classList.remove('hidden');
@@ -3770,7 +4122,14 @@ async function openDispatchModal(bookingId, mode = 'assign', targetKind = 'insta
     if (searchInput) searchInput.focus();
   }, 50);
 
-  await refreshOrders({ forceDrivers: true });
+  try {
+    await refreshOrders({ forceDrivers: true });
+  } finally {
+    isRefreshingDispatchDrivers = false;
+    if (activeDispatchBookingId || activeDispatchEventId) {
+      renderDispatchDriverOptions();
+    }
+  }
 }
 
 function closeDispatchModal() {
@@ -3778,6 +4137,7 @@ function closeDispatchModal() {
   activeDispatchEventId = '';
   activeDispatchTargetKind = 'instant';
   activeDispatchMode = 'assign';
+  isRefreshingDispatchDrivers = false;
   const backdrop = document.getElementById('dispatch-modal-backdrop');
   if (backdrop) backdrop.classList.add('hidden');
 }
@@ -3867,17 +4227,28 @@ function renderDispatchDriverOptions() {
     return isTestAccountClient(d) === targetIsTest && matchesDriverQuery(d, query);
   });
 
+  const syncingStripHtml = isRefreshingDispatchDrivers
+    ? `<div class="dispatch-loading-strip"><i class="fa-solid fa-spinner fa-spin"></i><span>正在同步最新師傅名單…</span></div>`
+    : '';
+
   if (filtered.length === 0) {
+    if (isRefreshingDispatchDrivers && !query) {
+      listEl.innerHTML = `<div class="orders-initial-loading" style="padding:26px 12px;">
+        <i class="fa-solid fa-spinner fa-spin"></i>
+        <span>正在載入師傅名單… 請稍候</span>
+      </div>`;
+      return;
+    }
     const emptyText = query
       ? `找不到符合「${escapeDriverHtml(query)}」嘅師傅`
       : '暫時未有可用師傅，請先喺司機管理新增或啟用司機';
-    listEl.innerHTML = `<div class="empty-state" style="padding:24px 12px;">
+    listEl.innerHTML = `${syncingStripHtml}<div class="empty-state" style="padding:24px 12px;">
       ${emptyText}
     </div>`;
     return;
   }
 
-  listEl.innerHTML = filtered.map(driver => {
+  listEl.innerHTML = syncingStripHtml + filtered.map(driver => {
     const cleanPhone = cleanHkPhoneDigits(driver.phone);
     const last4 = cleanPhone ? cleanPhone.slice(-4) : '';
     const targetCode = driver.loginCode || driver.id;
@@ -4315,12 +4686,18 @@ async function submitChangeOwnPin() {
     return;
   }
 
+  const cancelBtn = document.querySelector('#change-pin-modal-backdrop .change-pin-actions .btn-secondary');
   isChangingOwnPin = true;
   if (submitBtn) {
     submitBtn.disabled = true;
-    submitBtn.textContent = '儲存中...';
+    submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 儲存修改中…';
   }
+  if (cancelBtn) cancelBtn.disabled = true;
+  if (curInput) curInput.disabled = true;
+  if (newInput) newInput.disabled = true;
+  if (cfmInput) cfmInput.disabled = true;
   if (errEl) errEl.textContent = '';
+  setGlobalBusy('change_pin', '正在修改登入密碼…');
 
   try {
     const res = await fetch(DISPATCH_API_URL, {
@@ -4373,6 +4750,11 @@ async function submitChangeOwnPin() {
     setErr('連線失敗，未能修改密碼，請稍後再試', null);
   } finally {
     isChangingOwnPin = false;
+    setGlobalBusy('change_pin', '');
+    if (cancelBtn) cancelBtn.disabled = false;
+    if (curInput) curInput.disabled = false;
+    if (newInput) newInput.disabled = false;
+    if (cfmInput) cfmInput.disabled = false;
     if (submitBtn) {
       submitBtn.disabled = false;
       submitBtn.textContent = '確認修改';
@@ -5599,10 +5981,133 @@ function renameCompletedTabToRecords() {
   });
 }
 
-function showCancelledOrderAlertToast(bookingIds) {
-  const ids = Array.isArray(bookingIds) ? bookingIds.filter(Boolean) : [];
-  if (ids.length === 0 || !document.body) return;
-  const msg = ids.map(id => `訂單#${id}已取消`).join('、');
+function normalizeDeleteKey(raw) {
+  return String(raw || '').trim().replace(/^#/, '').toLowerCase();
+}
+
+function isOrderDeleting(order) {
+  if (!order || deletingOrderKeys.size === 0) return false;
+  const candidates = [order.bookingId, order.booking_id, order.id]
+    .map(normalizeDeleteKey)
+    .filter(Boolean);
+  return candidates.some(k => deletingOrderKeys.has(`ord:${k}`));
+}
+
+function isBookingDeleting(bk) {
+  if (!bk || deletingOrderKeys.size === 0) return false;
+  const candidates = [bk.id, bk.bookingId, getBookingIdentityKey(bk)]
+    .map(normalizeDeleteKey)
+    .filter(Boolean);
+  return candidates.some(k => deletingOrderKeys.has(`bk:${k}`));
+}
+
+function isSelfCancellingOrRecentlyCancelled(displayId, rawKey = '') {
+  const nowMs = Date.now();
+  recentlySelfCancelledMap.forEach((ts, k) => {
+    if (nowMs - ts > SELF_CANCEL_SUPPRESS_MS) {
+      recentlySelfCancelledMap.delete(k);
+    }
+  });
+  const candidates = [displayId, rawKey].map(normalizeDeleteKey).filter(Boolean);
+  for (const c of candidates) {
+    if (deletingOrderKeys.has(`ord:${c}`) || deletingOrderKeys.has(`bk:${c}`)) return true;
+    const ts = recentlySelfCancelledMap.get(c);
+    if (ts && nowMs - ts <= SELF_CANCEL_SUPPRESS_MS) return true;
+  }
+  return false;
+}
+
+function beginOrderDeleting(kind, rawKeys, displayId, snapshots = {}) {
+  const prefix = kind === 'booking' ? 'bk:' : 'ord:';
+  const cleanKeys = Array.from(new Set((Array.isArray(rawKeys) ? rawKeys : [rawKeys]).map(normalizeDeleteKey).filter(Boolean)));
+  const cleanDisplay = String(displayId || cleanKeys[0] || '').trim().replace(/^#/, '');
+  if (!cleanKeys.length && !cleanDisplay) return '';
+  const entryKey = `${prefix}${cleanKeys[0] || normalizeDeleteKey(cleanDisplay)}`;
+  cleanKeys.forEach(k => deletingOrderKeys.add(`${prefix}${k}`));
+  if (cleanDisplay) deletingOrderKeys.add(`${prefix}${normalizeDeleteKey(cleanDisplay)}`);
+  deletingOrderEntries.set(entryKey, {
+    kind,
+    prefix,
+    keys: cleanKeys,
+    displayId: cleanDisplay,
+    bookingSnapshot: snapshots.bookingSnapshot || null,
+    orderSnapshot: snapshots.orderSnapshot || null
+  });
+  updateDeletingOrderToast();
+  return entryKey;
+}
+
+function endOrderDeleting(entryKey, markRecentlyCancelled = false) {
+  const entry = deletingOrderEntries.get(entryKey);
+  if (entry) {
+    entry.keys.forEach(k => deletingOrderKeys.delete(`${entry.prefix}${k}`));
+    if (entry.displayId) deletingOrderKeys.delete(`${entry.prefix}${normalizeDeleteKey(entry.displayId)}`);
+    if (markRecentlyCancelled) {
+      const nowMs = Date.now();
+      entry.keys.forEach(k => recentlySelfCancelledMap.set(k, nowMs));
+      if (entry.displayId) recentlySelfCancelledMap.set(normalizeDeleteKey(entry.displayId), nowMs);
+      knownInProgressMap.forEach((dispVal, mapKey) => {
+        const cleanRaw = normalizeDeleteKey(mapKey.replace(/^(?:ord|bk):/, ''));
+        const cleanDisp = normalizeDeleteKey(dispVal);
+        if (
+          entry.keys.includes(cleanRaw) ||
+          entry.keys.includes(cleanDisp) ||
+          (entry.displayId && (cleanDisp === normalizeDeleteKey(entry.displayId) || cleanRaw === normalizeDeleteKey(entry.displayId)))
+        ) {
+          knownInProgressMap.delete(mapKey);
+        }
+      });
+    }
+    deletingOrderEntries.delete(entryKey);
+  }
+  if (!markRecentlyCancelled) {
+    updateDeletingOrderToast();
+  }
+}
+
+function preserveDeletingItemsAfterFetch(fetchedOrders, fetchedBookings) {
+  let nextOrders = Array.isArray(fetchedOrders) ? fetchedOrders.slice() : [];
+  let nextBookings = Array.isArray(fetchedBookings) ? fetchedBookings.slice() : null;
+
+  if (deletingOrderEntries.size === 0) {
+    return { orders: nextOrders, bookings: nextBookings };
+  }
+
+  deletingOrderEntries.forEach(entry => {
+    const keySet = new Set([...entry.keys, normalizeDeleteKey(entry.displayId)].filter(Boolean));
+    if (entry.kind === 'instant' && entry.orderSnapshot) {
+      const matchIdx = nextOrders.findIndex(o => {
+        const cands = [o?.bookingId, o?.booking_id, o?.id].map(normalizeDeleteKey).filter(Boolean);
+        return cands.some(c => keySet.has(c));
+      });
+      if (matchIdx !== -1 && isOrderCancelled(nextOrders[matchIdx])) {
+        nextOrders[matchIdx] = entry.orderSnapshot;
+      } else if (matchIdx === -1) {
+        nextOrders = [entry.orderSnapshot, ...nextOrders];
+      }
+    } else if (entry.kind === 'booking' && entry.bookingSnapshot) {
+      if (Array.isArray(nextBookings)) {
+        const hasBk = nextBookings.some(bk => {
+          const cands = [bk?.id, bk?.bookingId, getBookingIdentityKey(bk)].map(normalizeDeleteKey).filter(Boolean);
+          return cands.some(c => keySet.has(c));
+        });
+        if (!hasBk) {
+          nextBookings = [entry.bookingSnapshot, ...nextBookings];
+        }
+      }
+      nextOrders = nextOrders.filter(o => {
+        if (!isOrderCancelled(o)) return true;
+        const cands = [o?.bookingId, o?.booking_id, o?.id].map(normalizeDeleteKey).filter(Boolean);
+        return !cands.some(c => keySet.has(c));
+      });
+    }
+  });
+
+  return { orders: nextOrders, bookings: nextBookings };
+}
+
+function ensureCancelledAlertToastEl() {
+  if (!document.body) return null;
   let toast = document.getElementById('cancelled-order-alert-toast');
   if (!toast) {
     toast = document.createElement('div');
@@ -5615,25 +6120,327 @@ function showCancelledOrderAlertToast(bookingIds) {
       'font-size:0.98rem', 'box-shadow:0 12px 32px rgba(0,0,0,0.5)',
       'display:flex', 'align-items:center', 'gap:10px', 'cursor:pointer'
     ].join(';');
-    toast.onclick = function() {
-      toast.style.display = 'none';
-      if (cancelledOrderToastTimer) {
-        clearTimeout(cancelledOrderToastTimer);
-        cancelledOrderToastTimer = null;
-      }
-      if (currentUser && currentTab !== 'completed') {
-        switchTab('completed');
-      }
-    };
     document.body.appendChild(toast);
   }
+  return toast;
+}
+
+function ensureLoadingUiStyles() {
+  if (document.getElementById('dispatch-loading-ui-styles')) return;
+  const style = document.createElement('style');
+  style.id = 'dispatch-loading-ui-styles';
+  style.textContent = `
+    .order-card.is-busy-processing { opacity: 0.78; transition: opacity 0.15s ease; }
+    .status-pill.status-processing {
+      background: rgba(59, 130, 246, 0.2);
+      color: #93C5FD;
+      border: 1px solid rgba(96, 165, 250, 0.55);
+    }
+    html.light-theme .status-pill.status-processing,
+    html[data-theme="light"] .status-pill.status-processing {
+      background: #DBEAFE;
+      color: #1D4ED8;
+      border-color: #93C5FD;
+    }
+    .order-busy-banner {
+      background: rgba(30, 64, 175, 0.22);
+      border-color: rgba(96, 165, 250, 0.72);
+    }
+    .order-busy-banner .booking-modified-title {
+      color: #93C5FD;
+    }
+    html.light-theme .order-busy-banner,
+    html[data-theme="light"] .order-busy-banner {
+      background: #EFF6FF;
+      border-color: #60A5FA;
+    }
+    html.light-theme .order-busy-banner .booking-modified-title,
+    html[data-theme="light"] .order-busy-banner .booking-modified-title {
+      color: #1D4ED8;
+    }
+    .orders-initial-loading {
+      padding: 40px 16px;
+      text-align: center;
+      color: var(--text-muted);
+      font-weight: 800;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+    }
+    .orders-initial-loading i {
+      font-size: 1.8rem;
+      color: var(--fare-color);
+    }
+    .inline-loading-hint {
+      margin-top: 8px;
+      min-height: 1.2em;
+      font-size: 0.88rem;
+      font-weight: 800;
+      color: #60A5FA;
+      text-align: center;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+    }
+    html.light-theme .inline-loading-hint,
+    html[data-theme="light"] .inline-loading-hint {
+      color: #1D4ED8;
+    }
+    .inline-loading-hint.hidden { display: none !important; }
+    .dispatch-loading-strip {
+      padding: 8px 12px;
+      margin-bottom: 8px;
+      border-radius: 10px;
+      background: rgba(59, 130, 246, 0.14);
+      border: 1px solid rgba(96, 165, 250, 0.45);
+      color: #93C5FD;
+      font-size: 0.84rem;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+    }
+    html.light-theme .dispatch-loading-strip,
+    html[data-theme="light"] .dispatch-loading-strip {
+      background: #EFF6FF;
+      color: #1D4ED8;
+      border-color: #93C5FD;
+    }
+  `;
+  document.head.appendChild(style);
+}
+
+function setInlineLoadingHint(targetId, anchorEl, message) {
+  ensureLoadingUiStyles();
+  let el = document.getElementById(targetId);
+  if (!message) {
+    if (el) el.classList.add('hidden');
+    return;
+  }
+  if (!el && anchorEl && anchorEl.parentNode) {
+    el = document.createElement('div');
+    el.id = targetId;
+    el.className = 'inline-loading-hint';
+    anchorEl.insertAdjacentElement('afterend', el);
+  }
+  if (el) {
+    el.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i><span>${escapeDriverHtml(message)}</span>`;
+    el.classList.remove('hidden');
+  }
+}
+
+function getOrderBusyInfo(kind, ...rawCandidates) {
+  if (orderBusyEntries.size === 0) return null;
+  const prefix = kind === 'booking' ? 'bk:' : 'ord:';
+  const normList = rawCandidates.map(normalizeDeleteKey).filter(Boolean);
+  if (normList.length === 0) return null;
+  for (const entry of orderBusyEntries.values()) {
+    if (entry.prefix !== prefix) continue;
+    const hit = normList.some(c =>
+      entry.keys.includes(c) || (entry.displayId && normalizeDeleteKey(entry.displayId) === c)
+    );
+    if (hit) return entry;
+  }
+  return null;
+}
+
+function beginOrderBusy(kind, rawKeys, displayId, action, shortLabel, detailText) {
+  const prefix = kind === 'booking' ? 'bk:' : 'ord:';
+  const cleanKeys = Array.from(new Set((Array.isArray(rawKeys) ? rawKeys : [rawKeys]).map(normalizeDeleteKey).filter(Boolean)));
+  const cleanDisplay = String(displayId || cleanKeys[0] || '').trim().replace(/^#/, '');
+  if (!cleanKeys.length && !cleanDisplay) return '';
+  if (cleanKeys.some(k => deletingOrderKeys.has(`${prefix}${k}`))) return '';
+  if (cleanDisplay && deletingOrderKeys.has(`${prefix}${normalizeDeleteKey(cleanDisplay)}`)) return '';
+  if (getOrderBusyInfo(kind, ...cleanKeys, cleanDisplay)) return '';
+  const entryKey = `${prefix}${cleanKeys[0] || normalizeDeleteKey(cleanDisplay)}`;
+  orderBusyEntries.set(entryKey, {
+    kind,
+    prefix,
+    keys: cleanKeys,
+    displayId: cleanDisplay,
+    action: String(action || 'processing'),
+    shortLabel: String(shortLabel || '處理中…'),
+    detail: String(detailText || `訂單 #${cleanDisplay} 處理中…`)
+  });
+  renderTopStatusToast();
+  return entryKey;
+}
+
+function endOrderBusy(entryKey) {
+  if (!entryKey) return;
+  if (orderBusyEntries.delete(entryKey)) {
+    renderTopStatusToast();
+  }
+}
+
+function setGlobalBusy(key, label) {
+  if (!key) return;
+  if (label) {
+    globalBusyEntries.set(key, { label: String(label) });
+  } else {
+    globalBusyEntries.delete(key);
+  }
+  renderTopStatusToast();
+}
+
+function showSuccessToast(message, durationMs = 2400) {
+  if (!message || !document.body) return;
+  if (deletingOrderEntries.size > 0 || orderBusyEntries.size > 0 || globalBusyEntries.size > 0) return;
+  ensureLoadingUiStyles();
+  const toast = ensureCancelledAlertToastEl();
+  if (!toast) return;
+  if (cancelledOrderToastTimer) {
+    clearTimeout(cancelledOrderToastTimer);
+    cancelledOrderToastTimer = null;
+  }
+  if (successToastTimer) clearTimeout(successToastTimer);
+  toast.dataset.mode = 'success';
+  toast.style.background = '#065F46';
+  toast.style.borderColor = '#34D399';
+  toast.style.cursor = 'pointer';
+  toast.onclick = function() {
+    if (successToastTimer) { clearTimeout(successToastTimer); successToastTimer = null; }
+    toast.dataset.mode = '';
+    renderTopStatusToast();
+  };
+  toast.innerHTML = `<i class="fa-solid fa-circle-check" style="color:#6EE7B7; font-size:1.1rem;"></i><span>${escapeDriverHtml(message)}</span>`;
+  toast.style.display = 'flex';
+  successToastTimer = setTimeout(() => {
+    successToastTimer = null;
+    if (toast && toast.dataset.mode === 'success') {
+      toast.dataset.mode = '';
+      renderTopStatusToast();
+    }
+  }, durationMs);
+}
+
+function renderTopStatusToast() {
+  ensureLoadingUiStyles();
+  const hasAnyBusy = deletingOrderEntries.size > 0 || orderBusyEntries.size > 0 || globalBusyEntries.size > 0;
+  const toast = document.getElementById('cancelled-order-alert-toast') || (hasAnyBusy ? ensureCancelledAlertToastEl() : null);
+  if (!toast) return;
+
+  if (hasAnyBusy && successToastTimer) {
+    clearTimeout(successToastTimer);
+    successToastTimer = null;
+  }
+
+  if (deletingOrderEntries.size > 0) {
+    const deletingIds = Array.from(deletingOrderEntries.values())
+      .map(e => e.displayId)
+      .filter(Boolean);
+    const label = deletingIds.length > 0
+      ? `訂單 ${deletingIds.map(id => `#${id}`).join('、')} 刪除中…`
+      : '訂單刪除中…';
+    if (cancelledOrderToastTimer) {
+      clearTimeout(cancelledOrderToastTimer);
+      cancelledOrderToastTimer = null;
+    }
+    toast.dataset.mode = 'deleting';
+    toast.style.background = '#92400E';
+    toast.style.borderColor = '#FDE047';
+    toast.style.cursor = 'default';
+    toast.onclick = null;
+    toast.innerHTML = `<i class="fa-solid fa-spinner fa-spin" style="color:#FDE047; font-size:1.1rem;"></i><span>${escapeDriverHtml(label)}</span>`;
+    toast.style.display = 'flex';
+    return;
+  }
+
+  if (orderBusyEntries.size > 0) {
+    const list = Array.from(orderBusyEntries.values());
+    const label = list.length === 1
+      ? list[0].detail
+      : `${list.length} 筆訂單處理中（${list.slice(0, 2).map(e => `#${e.displayId} ${e.shortLabel}`).join('、')}）`;
+    if (cancelledOrderToastTimer) {
+      clearTimeout(cancelledOrderToastTimer);
+      cancelledOrderToastTimer = null;
+    }
+    toast.dataset.mode = 'busy';
+    toast.style.background = '#1E3A8A';
+    toast.style.borderColor = '#60A5FA';
+    toast.style.cursor = 'default';
+    toast.onclick = null;
+    toast.innerHTML = `<i class="fa-solid fa-spinner fa-spin" style="color:#FDE047; font-size:1.1rem;"></i><span>${escapeDriverHtml(label)}</span>`;
+    toast.style.display = 'flex';
+    return;
+  }
+
+  if (globalBusyEntries.size > 0) {
+    const list = Array.from(globalBusyEntries.values());
+    const latest = list[list.length - 1];
+    if (cancelledOrderToastTimer) {
+      clearTimeout(cancelledOrderToastTimer);
+      cancelledOrderToastTimer = null;
+    }
+    toast.dataset.mode = 'busy';
+    toast.style.background = '#1E3A8A';
+    toast.style.borderColor = '#60A5FA';
+    toast.style.cursor = 'default';
+    toast.onclick = null;
+    toast.innerHTML = `<i class="fa-solid fa-spinner fa-spin" style="color:#FDE047; font-size:1.1rem;"></i><span>${escapeDriverHtml(latest.label)}</span>`;
+    toast.style.display = 'flex';
+    return;
+  }
+
+  if (toast.dataset.mode === 'cancelled' || toast.dataset.mode === 'success') return;
+  toast.style.display = 'none';
+  toast.dataset.mode = '';
+}
+
+function updateDeletingOrderToast() {
+  renderTopStatusToast();
+}
+
+function showCancelledOrderAlertToast(bookingIds) {
+  const ids = Array.isArray(bookingIds) ? bookingIds.filter(Boolean) : [];
+  if (ids.length === 0 || !document.body) return;
+  const msg = ids.map(id => `訂單#${id}已取消`).join('、');
+  const toast = ensureCancelledAlertToastEl();
+  if (!toast) return;
+
+  toast.dataset.mode = 'cancelled';
+  toast.style.background = '#B91C1C';
+  toast.style.borderColor = '#FCA5A5';
+  toast.style.cursor = 'pointer';
+  toast.onclick = function() {
+    toast.style.display = 'none';
+    toast.dataset.mode = '';
+    if (cancelledOrderToastTimer) {
+      clearTimeout(cancelledOrderToastTimer);
+      cancelledOrderToastTimer = null;
+    }
+    if (currentUser && currentTab !== 'completed') {
+      switchTab('completed');
+    }
+  };
   toast.innerHTML = `<i class="fa-solid fa-circle-xmark" style="color:#FDE047; font-size:1.15rem;"></i><span>${escapeDriverHtml(msg)}</span>`;
   toast.style.display = 'flex';
   if (cancelledOrderToastTimer) clearTimeout(cancelledOrderToastTimer);
   cancelledOrderToastTimer = setTimeout(() => {
-    if (toast) toast.style.display = 'none';
+    if (toast && toast.dataset.mode === 'cancelled') {
+      if (deletingOrderEntries.size > 0 || orderBusyEntries.size > 0 || globalBusyEntries.size > 0) {
+        renderTopStatusToast();
+      } else {
+        toast.style.display = 'none';
+        toast.dataset.mode = '';
+      }
+    }
     cancelledOrderToastTimer = null;
   }, 8500);
+}
+
+function notifySelfOrderCancelled(displayId) {
+  const cleanId = String(displayId || '').trim().replace(/^#/, '');
+  if (!cleanId) return;
+  showCancelledOrderAlertToast([cleanId]);
+  const suppressBackgroundWebAudioInNativeApk = isNativeAndroidApp() && document.visibilityState !== 'visible';
+  if (!suppressBackgroundWebAudioInNativeApk) {
+    playAlertEventsQueue([{ category: 'cancelled', voiceType: 'order_cancelled', targetTab: 'completed' }], false);
+    triggerNewOrderAlert();
+  }
 }
 
 function detectCancelledInProgressOrders(curOrders, curBookings, instantOnly = false) {
@@ -5679,12 +6486,32 @@ function detectCancelledInProgressOrders(curOrders, curBookings, instantOnly = f
 
   const cancelledIds = [];
   const ordersList = Array.isArray(curOrders) ? curOrders : [];
+  const bookingsList = Array.isArray(curBookings) ? curBookings : [];
 
   knownInProgressMap.forEach((displayId, mapKey) => {
     if (instantOnly && mapKey.startsWith('bk:')) return;
     if (nextMap.has(mapKey)) return;
 
     const rawKey = mapKey.replace(/^(?:ord|bk):/, '');
+    if (isSelfCancellingOrRecentlyCancelled(displayId, rawKey)) {
+      return;
+    }
+
+    if (mapKey.startsWith('bk:')) {
+      const matchedInBookings = bookingsList.find(bk => {
+        const bKey = getBookingIdentityKey(bk);
+        const bBid = String(bk?.bookingId || '').replace(/^#/, '');
+        return bKey === rawKey || (displayId && bBid === displayId);
+      });
+      if (matchedInBookings) {
+        const bkSt = String(matchedInBookings.dispatchStatus || matchedInBookings.status || '').trim().toLowerCase();
+        if (bkSt === 'cancelled' || bkSt === 'canceled' || bkSt === 'cancelled_by_customer') {
+          cancelledIds.push(displayId);
+        }
+        return;
+      }
+    }
+
     const matchedInOrders = ordersList.find(o => {
       const oKey = getOrderUniqueKey(o);
       const oBid = String(o?.bookingId || o?.booking_id || '').replace(/^#/, '');
@@ -5695,7 +6522,7 @@ function detectCancelledInProgressOrders(curOrders, curBookings, instantOnly = f
       if (isOrderCancelled(matchedInOrders)) {
         cancelledIds.push(displayId);
       }
-    } else if (mapKey.startsWith('bk:') && !bookingsError) {
+    } else if (isAdmin && mapKey.startsWith('bk:') && !bookingsError) {
       cancelledIds.push(displayId);
     }
   });
@@ -6061,10 +6888,22 @@ function findMatchingLocalDriverPin(code) {
 
 async function loginByCode(code, pin4) {
   if (isLoggingIn) return;
+  const phoneInput = document.getElementById('login-phone');
+  const pwInput = document.getElementById('login-password');
   const submitBtn = document.getElementById('login-submit-btn');
+  const errEl = document.getElementById('login-error-msg');
   isLoggingIn = true;
-  if (submitBtn) submitBtn.disabled = true;
   setLoginError('');
+  if (phoneInput) phoneInput.disabled = true;
+  if (pwInput) pwInput.disabled = true;
+  if (submitBtn) {
+    submitBtn.dataset.origHtml = submitBtn.dataset.origHtml || submitBtn.innerHTML;
+    submitBtn.disabled = true;
+    submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 登入驗證中…';
+  }
+  // 獨立提示元件，絕不寫入 #login-error-msg 以免觸發 driver.html 鎖定檢查
+  setInlineLoadingHint('login-loading-hint', submitBtn, '正在連線核對帳號，請稍候…');
+  setGlobalBusy('login', '登入驗證中…');
 
   try {
     const res = await fetch(DISPATCH_API_URL, {
@@ -6107,7 +6946,6 @@ async function loginByCode(code, pin4) {
       localStorage.setItem('taxi_pwa_user', JSON.stringify(currentUser));
       sessionStorage.setItem('taxi_pwa_user', JSON.stringify(currentUser));
     } catch (e) {}
-    const pwInput = document.getElementById('login-password');
     if (pwInput) pwInput.value = '';
     isFirstOrderLoad = true;
     knownOrderIds = new Set();
@@ -6115,12 +6953,24 @@ async function loginByCode(code, pin4) {
     knownBookingIds = new Set();
     knownInProgressMap = new Map();
     hasInitializedInProgressTracker = false;
+    setGlobalBusy('login', '');
+    hasLoadedOrdersOnce = false;
+    isInitialDashboardLoading = true;
+    setGlobalBusy('initial_load', '已登入，正在載入訂單…');
     enterDashboard();
   } catch (e) {
     setLoginError('連線後端失敗，請檢查 Netlify Function 部署狀態');
   } finally {
     isLoggingIn = false;
-    if (submitBtn) submitBtn.disabled = false;
+    setGlobalBusy('login', '');
+    setInlineLoadingHint('login-loading-hint', submitBtn, '');
+    const isUiLocked = Boolean(errEl && /已鎖定/.test(errEl.textContent || ''));
+    if (phoneInput && !isUiLocked) phoneInput.disabled = false;
+    if (pwInput && !isUiLocked) pwInput.disabled = false;
+    if (submitBtn && !isUiLocked) {
+      submitBtn.disabled = false;
+      submitBtn.innerHTML = submitBtn.dataset.origHtml || '登入系統';
+    }
   }
 }
 
@@ -6167,6 +7017,33 @@ function logout() {
   knownBookingIds = new Set();
   knownInProgressMap = new Map();
   hasInitializedInProgressTracker = false;
+  deletingOrderKeys.clear();
+  deletingOrderEntries.clear();
+  orderBusyEntries.clear();
+  globalBusyEntries.clear();
+  hasLoadedOrdersOnce = false;
+  isInitialDashboardLoading = false;
+  isRefreshingDispatchDrivers = false;
+  if (successToastTimer) {
+    clearTimeout(successToastTimer);
+    successToastTimer = null;
+  }
+  recentlySelfCancelledMap.clear();
+  renderTopStatusToast();
+  const loginErrReset = document.getElementById('login-error-msg');
+  const isLoginLocked = Boolean(loginErrReset && /已鎖定/.test(loginErrReset.textContent || ''));
+  if (!isLoginLocked) {
+    const lp = document.getElementById('login-phone');
+    const lw = document.getElementById('login-password');
+    const lb = document.getElementById('login-submit-btn');
+    if (lp) lp.disabled = false;
+    if (lw) lw.disabled = false;
+    if (lb) {
+      lb.disabled = false;
+      lb.innerHTML = lb.dataset.origHtml || '登入系統';
+    }
+  }
+  setInlineLoadingHint('login-loading-hint', document.getElementById('login-submit-btn'), '');
   clearAllBadgeElements();
   try {
     localStorage.removeItem('taxi_pwa_user');
@@ -6240,6 +7117,10 @@ function enterDashboard() {
       currentTab = urlTab;
     }
   }
+  if (!hasLoadedOrdersOnce) {
+    isInitialDashboardLoading = true;
+    setGlobalBusy('initial_load', '正在載入訂單資料…');
+  }
   switchTab(currentTab);
   updateAdminStatusBadges();
   syncPushSubscriptionForCurrentUser(false);
@@ -6280,7 +7161,6 @@ function switchTab(tab) {
     markAdminBadgeSeen('completed');
   } else if (tab === 'weekly' && adminOk) {
     ensureWeeklyBookingsFilterBtn();
-    markAdminBadgeSeen('weekly_data');
   }
 
   renderOrders();
@@ -6316,7 +7196,8 @@ async function refreshInstantOrdersOnly() {
         const bMs = Date.parse(b.eventAtIso || b.createdAtIso || '') || 0;
         return bMs - aMs;
       });
-      orders = processInstantOrdersModifications(mergedList);
+      const preservedInstant = preserveDeletingItemsAfterFetch(mergedList, null);
+      orders = processInstantOrdersModifications(preservedInstant.orders);
       const newInstantCount = handleNewOrderAlerts(orders);
       const liveModifiedCount = !wasFirstOrders ? lastNewlyModifiedOrdersCount : 0;
       const cancelledInProgIds = !wasFirstOrders ? detectCancelledInProgressOrders(orders, bookings, true) : [];
@@ -6374,13 +7255,20 @@ async function refreshOrders(options = {}) {
       let newBookingCount = 0;
       lastNewlyModifiedOrdersCount = 0;
       lastNewlyModifiedBookingsCount = 0;
-      if (Array.isArray(data.orders)) {
-        orders = processInstantOrdersModifications(data.orders);
+      const rawIncomingOrders = Array.isArray(data.orders) ? data.orders : null;
+      const rawIncomingBookings = Array.isArray(data.bookings)
+        ? data.bookings.map(mergeBookingWithLocalMeta)
+        : null;
+      const preservedBoth = preserveDeletingItemsAfterFetch(
+        rawIncomingOrders || orders,
+        rawIncomingBookings
+      );
+      if (rawIncomingOrders) {
+        orders = processInstantOrdersModifications(preservedBoth.orders);
         newInstantCount = handleNewOrderAlerts(orders);
       }
-      if (Array.isArray(data.bookings)) {
-        const mergedBookings = data.bookings.map(mergeBookingWithLocalMeta);
-        bookings = processBookingsCustomerModifications(mergedBookings);
+      if (rawIncomingBookings) {
+        bookings = processBookingsCustomerModifications(preservedBoth.bookings || []);
         bookingsError = String(data.bookingsError || '');
         newBookingCount = handleNewBookingAlerts(bookings);
       } else {
@@ -6473,7 +7361,16 @@ async function refreshOrders(options = {}) {
   } catch (e) {
     console.error('讀取訂單失敗', e);
   } finally {
+    const wasInitialLoad = isInitialDashboardLoading;
     isRefreshingOrders = false;
+    if (wasInitialLoad || !hasLoadedOrdersOnce) {
+      isInitialDashboardLoading = false;
+      hasLoadedOrdersOnce = true;
+      setGlobalBusy('initial_load', '');
+      if (wasInitialLoad && currentUser) {
+        renderOrders();
+      }
+    }
     if (pendingRealtimeRefresh && currentUser) {
       pendingRealtimeRefresh = false;
       setTimeout(refreshOrders, 80);
@@ -6884,15 +7781,19 @@ function extractCustomerDisplayName(order) {
 
 function buildCustomerInfoBoxHtml(order, canViewCustomerInfo) {
   if (!canViewCustomerInfo || !order) return '';
-  const cleanPhone = cleanHkPhoneDigits(order.customerPhone ?? order.phone);
   const displayName = extractCustomerDisplayName(order);
-  const rawPhoneText = String(order.customerPhone ?? order.phone ?? '').trim();
+  const contactPhones = getRecordContactPhones(order);
+  const fallbackClean = cleanHkPhoneDigits(order.customerPhone ?? order.phone);
+  const fallbackRaw = String(order.customerPhone ?? order.phone ?? '').trim();
+  const phoneDisplays = contactPhones.length > 0
+    ? contactPhones.map(p => p.display)
+    : (fallbackClean ? [fallbackRaw || fallbackClean] : []);
 
-  if (!displayName && !cleanPhone) return '';
+  if (!displayName && phoneDisplays.length === 0) return '';
 
   const namePart = displayName ? escapeDriverHtml(displayName) : '';
-  const phonePart = cleanPhone
-    ? `<span class="customer-phone">${escapeDriverHtml(rawPhoneText || cleanPhone)}</span>`
+  const phonePart = phoneDisplays.length > 0
+    ? `<span class="customer-phone">${escapeDriverHtml(phoneDisplays.join(' / '))}</span>`
     : '';
   const joiner = namePart && phonePart ? ' · ' : '';
 
@@ -7596,6 +8497,10 @@ function buildBookingCardHtml(bk) {
   const hasNewBookingUnread = Boolean(bk.newBookingUnread && !hasModifiedUnread);
   const modSummaryList = Array.isArray(bk.modifiedSummary) ? bk.modifiedSummary : [];
 
+  const isDeleting = isBookingDeleting(bk);
+  const bkBusyInfo = isDeleting ? null : getOrderBusyInfo('booking', bk.id, bk.bookingId, bookingKey);
+  const isBkBusy = Boolean(bkBusyInfo);
+  const isCardLocked = isDeleting || isBkBusy;
   const isCompleted = status === 'completed' || bk.isCompleted === true || Boolean(bk.completedAtIso);
   const isShipped = status === 'shipped' || Boolean(shippedByName || shippedAt);
   const isContacted = isBookingDriverContacted(bk);
@@ -7604,7 +8509,11 @@ function buildBookingCardHtml(bk) {
   const canViewCustomerInfo = Boolean(isClaimed && (isAssignedToMe || isAdmin));
 
   let statusHtml = `<span class="status-pill status-open">待接單</span>`;
-  if (isCompleted) {
+  if (isDeleting) {
+    statusHtml = `<span class="status-pill status-cancelled"><i class="fa-solid fa-spinner fa-spin"></i> 訂單刪除中…</span>`;
+  } else if (bkBusyInfo) {
+    statusHtml = `<span class="status-pill status-processing"><i class="fa-solid fa-spinner fa-spin"></i> ${escapeDriverHtml(bkBusyInfo.shortLabel)}</span>`;
+  } else if (isCompleted) {
     statusHtml = `<span class="status-pill status-completed">已完成</span>`;
   } else if (!isAdmin && isClaimed && isAssignedToMe && !isContacted) {
     statusHtml = `<span class="status-pill status-cancelled">未聯絡</span>`;
@@ -7622,20 +8531,20 @@ function buildBookingCardHtml(bk) {
   if (isAdmin) {
     if (!isCompleted) {
       headerActionsHtml.push(
-        `<button type="button" class="btn-header-mini btn-header-manage" onclick="openManageModal('${escapeDriverHtml(bookingKey || bookingCode)}', 'booking', '${escapeDriverHtml(bookingCode)}', '${escapeDriverHtml(eventId)}')" title="管理">
+        `<button type="button" class="btn-header-mini btn-header-manage" ${isCardLocked ? 'disabled style="opacity:0.5; cursor:not-allowed;"' : `onclick="openManageModal('${escapeDriverHtml(bookingKey || bookingCode)}', 'booking', '${escapeDriverHtml(bookingCode)}', '${escapeDriverHtml(eventId)}')"`} title="管理">
            <i class="fa-solid fa-wrench"></i> 管理
          </button>`
       );
     }
     headerActionsHtml.push(
-      `<button type="button" class="btn-secondary btn-header-mini" onclick="copyOrderDetails('booking', '${escapeDriverHtml(eventId || bookingCode)}', '${escapeDriverHtml(bookingCode)}', this)" title="複製訂單資料">
+      `<button type="button" class="btn-secondary btn-header-mini" ${isCardLocked ? 'disabled style="opacity:0.5; cursor:not-allowed;"' : `onclick="copyOrderDetails('booking', '${escapeDriverHtml(eventId || bookingCode)}', '${escapeDriverHtml(bookingCode)}', this)"`} title="複製訂單資料">
          <i class="fa-regular fa-copy"></i> 複製
        </button>`
     );
-  } else if (!isCompleted && isClaimed && isAssignedToMe && !isContacted) {
+  } else if (!isCompleted && !isDeleting && isClaimed && isAssignedToMe && !isContacted) {
     headerActionsHtml.push(
-      `<button type="button" class="btn-header-mini btn-header-manage" onclick="adminUpdateBooking('${escapeDriverHtml(bookingCode)}', '${escapeDriverHtml(eventId)}', 'contacted')" title="已成功聯絡">
-         <i class="fa-solid fa-phone-volume"></i> 已成功聯絡
+      `<button type="button" class="btn-header-mini btn-header-manage" ${isBkBusy ? 'disabled style="opacity:0.5; cursor:not-allowed;"' : `onclick="adminUpdateBooking('${escapeDriverHtml(bookingCode)}', '${escapeDriverHtml(eventId)}', 'contacted')"`} title="已成功聯絡">
+         <i class="fa-solid ${isBkBusy ? 'fa-spinner fa-spin' : 'fa-phone-volume'}"></i> ${isBkBusy ? escapeDriverHtml(bkBusyInfo.shortLabel) : '已成功聯絡'}
        </button>`
     );
   }
@@ -7810,13 +8719,23 @@ function buildBookingCardHtml(bk) {
   const customerSection = buildCustomerInfoBoxHtml(bk, canViewCustomerInfo);
 
   let actionsHtml = '';
-  if (!isCompleted && !isClaimed) {
+  if (isDeleting) {
+    actionsHtml = '';
+  } else if (bkBusyInfo && bkBusyInfo.action === 'claim') {
+    actionsHtml = `
+      <div class="action-row">
+        <button type="button" class="btn-accept" disabled style="opacity:0.75; cursor:not-allowed;">
+          <i class="fa-solid fa-spinner fa-spin"></i> 接單中…
+        </button>
+      </div>
+    `;
+  } else if (!isCompleted && !isClaimed) {
     const carEligibility = evaluateDriverCarEligibility(currentUser, bk);
     if (carEligibility.allowed) {
       actionsHtml = `
         <div class="action-row">
-          <button type="button" class="btn-accept" onclick="claimBookingOrder('${escapeDriverHtml(bookingCode)}', '${escapeDriverHtml(eventId)}')">
-            <i class="fa-solid fa-bolt"></i> 立即接單
+          <button type="button" class="btn-accept" ${isBkBusy ? 'disabled style="opacity:0.65; cursor:not-allowed;"' : `onclick="claimBookingOrder('${escapeDriverHtml(bookingCode)}', '${escapeDriverHtml(eventId)}')"`}>
+            <i class="fa-solid ${isBkBusy ? 'fa-spinner fa-spin' : 'fa-bolt'}"></i> ${isBkBusy ? escapeDriverHtml(bkBusyInfo.shortLabel) : '立即接單'}
           </button>
         </div>
       `;
@@ -7830,18 +8749,8 @@ function buildBookingCardHtml(bk) {
       `;
     }
   } else if (!isCompleted && isClaimed) {
-    const bkPhoneLinks = formatPhoneForLinks(bk.customerPhone || bk.phone);
-    if (canViewCustomerInfo && bkPhoneLinks.tel) {
-      actionsHtml = `
-        <div class="action-row">
-          <a href="tel:${escapeDriverHtml(bkPhoneLinks.tel)}" class="btn-call">
-            <i class="fa-solid fa-phone"></i> 致電
-          </a>
-          <a href="https://wa.me/${escapeDriverHtml(bkPhoneLinks.wa)}" target="_blank" class="btn-wa">
-            <i class="fa-brands fa-whatsapp"></i> WhatsApp
-          </a>
-        </div>
-      `;
+    if (canViewCustomerInfo) {
+      actionsHtml = buildContactActionRowsHtml(bk);
     }
   }
 
@@ -7852,8 +8761,26 @@ function buildBookingCardHtml(bk) {
        </div>`
     : '';
 
+  const deletingBannerHtml = isDeleting
+    ? `<div class="booking-modified-box" style="background:rgba(239,68,68,0.14); border-color:rgba(239,68,68,0.7);">
+         <div class="booking-modified-header" style="margin-bottom:0;">
+           <span class="booking-modified-title">
+             <i class="fa-solid fa-spinner fa-spin"></i> 訂單刪除中… 請稍候
+           </span>
+         </div>
+       </div>`
+    : (bkBusyInfo
+        ? `<div class="booking-modified-box order-busy-banner">
+             <div class="booking-modified-header" style="margin-bottom:0;">
+               <span class="booking-modified-title">
+                 <i class="fa-solid fa-spinner fa-spin"></i> ${escapeDriverHtml(bkBusyInfo.detail)} 請稍候
+               </span>
+             </div>
+           </div>`
+        : '');
+
   return `
-    <div class="order-card ${escapeDriverHtml(visualStatus)} ${(hasModifiedUnread || hasNewBookingUnread || isJustClaimedPin) ? 'has-modified-unread' : ''} ${dueAlertInfo ? 'has-due-alert' : ''}">
+    <div class="order-card ${escapeDriverHtml(visualStatus)} ${(hasModifiedUnread || hasNewBookingUnread || isJustClaimedPin) ? 'has-modified-unread' : ''} ${dueAlertInfo ? 'has-due-alert' : ''} ${isCardLocked ? 'is-busy-processing' : ''}" ${isDeleting ? 'style="opacity:0.78;"' : ''}>
       <div class="order-header">
         <div class="order-header-top">
           <div class="order-header-left">
@@ -7869,6 +8796,7 @@ function buildBookingCardHtml(bk) {
         ${bkSubHtml}
       </div>
 
+      ${deletingBannerHtml}
       ${dueAlertBannerHtml}
       ${modifiedBoxHtml}
       ${bookingAuditHtml}
@@ -7998,6 +8926,15 @@ function renderOrders() {
   updateAdminStatusBadges();
 
   const container = document.getElementById('orders-list');
+
+  if (isInitialDashboardLoading && orders.length === 0 && (!Array.isArray(bookings) || bookings.length === 0)) {
+    ensureLoadingUiStyles();
+    container.innerHTML = `<div class="orders-initial-loading">
+      <i class="fa-solid fa-spinner fa-spin"></i>
+      <span>正在載入即時單及預約單… 請稍候</span>
+    </div>`;
+    return;
+  }
 
   if (currentTab === 'bookings') {
     if (bookingsError) {
@@ -8156,6 +9093,10 @@ function renderOrders() {
 }
 
 function buildOrderCardHtml(order, isAdmin) {
+  const isDeleting = isOrderDeleting(order);
+  const ordBusyInfo = isDeleting ? null : getOrderBusyInfo('instant', order.bookingId, order.booking_id, order.id);
+  const isOrdBusy = Boolean(ordBusyInfo);
+  const isCardLocked = isDeleting || isOrdBusy;
   const isCancelled = isOrderCancelled(order);
   const isShipped = isInstantOrderShipped(order);
   const isActiveInProg = isInstantOrderActiveInProgress(order);
@@ -8174,7 +9115,11 @@ function buildOrderCardHtml(order, isAdmin) {
   const remarks = extractRemarks(order);
 
   let statusHtml = '';
-  if (isCancelled) {
+  if (isDeleting) {
+    statusHtml = `<span class="status-pill status-cancelled"><i class="fa-solid fa-spinner fa-spin"></i> 訂單刪除中…</span>`;
+  } else if (ordBusyInfo) {
+    statusHtml = `<span class="status-pill status-processing"><i class="fa-solid fa-spinner fa-spin"></i> ${escapeDriverHtml(ordBusyInfo.shortLabel)}</span>`;
+  } else if (isCancelled) {
     statusHtml = `<span class="status-pill status-cancelled">已取消</span>`;
   } else if (order.status === 'completed') {
     statusHtml = `<span class="status-pill status-completed">已完成</span>`;
@@ -8192,27 +9137,27 @@ function buildOrderCardHtml(order, isAdmin) {
   if (isAdmin) {
     if (!isCancelled && (order.status === 'open' || isActiveInProg)) {
       headerActionsHtml.push(
-        `<button type="button" class="btn-header-mini btn-header-manage" onclick="openManageModal('${escapeDriverHtml(order.bookingId)}', 'instant', '${escapeDriverHtml(order.bookingId)}', '')" title="管理">
+        `<button type="button" class="btn-header-mini btn-header-manage" ${isCardLocked ? 'disabled style="opacity:0.5; cursor:not-allowed;"' : `onclick="openManageModal('${escapeDriverHtml(order.bookingId)}', 'instant', '${escapeDriverHtml(order.bookingId)}', '')"`} title="管理">
            <i class="fa-solid fa-wrench"></i> 管理
          </button>`
       );
     }
     headerActionsHtml.push(
-      `<button type="button" class="btn-secondary btn-header-mini" onclick="copyOrderDetails('order', '${escapeDriverHtml(order.bookingId || order.id)}', '${escapeDriverHtml(order.id || '')}', this)" title="複製訂單資料">
+      `<button type="button" class="btn-secondary btn-header-mini" ${isCardLocked ? 'disabled style="opacity:0.5; cursor:not-allowed;"' : `onclick="copyOrderDetails('order', '${escapeDriverHtml(order.bookingId || order.id)}', '${escapeDriverHtml(order.id || '')}', this)"`} title="複製訂單資料">
          <i class="fa-regular fa-copy"></i> 複製
        </button>`
     );
-  } else if (!isCancelled && isActiveInProg && isMine) {
+  } else if (!isCancelled && !isDeleting && isActiveInProg && isMine) {
     const isInstContacted = Boolean(order.contacted || order.contactedAt || order.contactedByName);
     if (!isInstContacted) {
       headerActionsHtml.push(
-        `<button type="button" class="btn-header-mini btn-header-manage" onclick="markInstantOrderContacted('${escapeDriverHtml(order.bookingId)}')" title="已成功聯絡">
+        `<button type="button" class="btn-header-mini btn-header-manage" ${isOrdBusy ? 'disabled style="opacity:0.5; cursor:not-allowed;"' : `onclick="markInstantOrderContacted('${escapeDriverHtml(order.bookingId)}')"`} title="已成功聯絡">
            <i class="fa-solid fa-phone-volume"></i> 已成功聯絡
          </button>`
       );
     }
     headerActionsHtml.push(
-      `<button type="button" class="btn-secondary btn-header-mini" onclick="completeOrder('${escapeDriverHtml(order.bookingId)}')" title="完成">完成</button>`
+      `<button type="button" class="btn-secondary btn-header-mini" ${isOrdBusy ? 'disabled style="opacity:0.5; cursor:not-allowed;"' : `onclick="completeOrder('${escapeDriverHtml(order.bookingId)}')"`} title="完成">${isOrdBusy && ordBusyInfo.action === 'complete' ? '<i class="fa-solid fa-spinner fa-spin"></i> 完成中…' : '完成'}</button>`
     );
   }
 
@@ -8295,13 +9240,23 @@ function buildOrderCardHtml(order, isAdmin) {
   const extraDetailsSection = buildExtraDetailsSection(order);
 
   let actionsHtml = '';
-  if (!isCancelled && order.status === 'open') {
+  if (isDeleting) {
+    actionsHtml = '';
+  } else if (ordBusyInfo && ordBusyInfo.action === 'claim') {
+    actionsHtml = `
+      <div class="action-row">
+        <button type="button" class="btn-accept" disabled style="opacity:0.75; cursor:not-allowed;">
+          <i class="fa-solid fa-spinner fa-spin"></i> 接單中…
+        </button>
+      </div>
+    `;
+  } else if (!isCancelled && order.status === 'open') {
     const carEligibility = evaluateDriverCarEligibility(currentUser, order);
     if (carEligibility.allowed) {
       actionsHtml = `
         <div class="action-row">
-          <button type="button" class="btn-accept" onclick="claimOrder('${escapeDriverHtml(order.bookingId)}')">
-            <i class="fa-solid fa-bolt"></i> 立即接單
+          <button type="button" class="btn-accept" ${isOrdBusy ? 'disabled style="opacity:0.65; cursor:not-allowed;"' : `onclick="claimOrder('${escapeDriverHtml(order.bookingId)}')"`}>
+            <i class="fa-solid ${isOrdBusy ? 'fa-spinner fa-spin' : 'fa-bolt'}"></i> ${isOrdBusy ? escapeDriverHtml(ordBusyInfo.shortLabel) : '立即接單'}
           </button>
         </div>
       `;
@@ -8315,18 +9270,8 @@ function buildOrderCardHtml(order, isAdmin) {
       `;
     }
   } else if (!isCancelled && isActiveInProg) {
-    const ordPhoneLinks = formatPhoneForLinks(order.customerPhone || order.phone);
-    if (canViewCustomerInfo && ordPhoneLinks.tel) {
-      actionsHtml = `
-        <div class="action-row">
-          <a href="tel:${escapeDriverHtml(ordPhoneLinks.tel)}" class="btn-call">
-            <i class="fa-solid fa-phone"></i> 致電
-          </a>
-          <a href="https://wa.me/${escapeDriverHtml(ordPhoneLinks.wa)}" target="_blank" class="btn-wa">
-            <i class="fa-brands fa-whatsapp"></i> WhatsApp
-          </a>
-        </div>
-      `;
+    if (canViewCustomerInfo) {
+      actionsHtml = buildContactActionRowsHtml(order);
     }
   }
 
@@ -8390,8 +9335,26 @@ function buildOrderCardHtml(order, isAdmin) {
        </div>`
     : '';
 
+  const orderDeletingBannerHtml = isDeleting
+    ? `<div class="booking-modified-box" style="background:rgba(239,68,68,0.14); border-color:rgba(239,68,68,0.7);">
+         <div class="booking-modified-header" style="margin-bottom:0;">
+           <span class="booking-modified-title">
+             <i class="fa-solid fa-spinner fa-spin"></i> 訂單刪除中… 請稍候
+           </span>
+         </div>
+       </div>`
+    : (ordBusyInfo
+        ? `<div class="booking-modified-box order-busy-banner">
+             <div class="booking-modified-header" style="margin-bottom:0;">
+               <span class="booking-modified-title">
+                 <i class="fa-solid fa-spinner fa-spin"></i> ${escapeDriverHtml(ordBusyInfo.detail)} 請稍候
+               </span>
+             </div>
+           </div>`
+        : '');
+
   return `
-    <div class="order-card ${escapeDriverHtml(visualStatus)} ${hasOrderModifiedUnread ? 'has-modified-unread' : ''}">
+    <div class="order-card ${escapeDriverHtml(visualStatus)} ${hasOrderModifiedUnread ? 'has-modified-unread' : ''} ${isCardLocked ? 'is-busy-processing' : ''}" ${isDeleting ? 'style="opacity:0.78;"' : ''}>
       <div class="order-header">
         <div class="order-header-top">
           <div class="order-header-left">
@@ -8407,6 +9370,7 @@ function buildOrderCardHtml(order, isAdmin) {
         ${ordSubHtml}
       </div>
 
+      ${orderDeletingBannerHtml}
       ${orderModifiedBoxHtml}
       ${auditSectionHtml}
       ${driverTrackSection}
@@ -8467,6 +9431,10 @@ async function claimOrder(bookingId) {
     }
   }
 
+  const cleanClaimId = String(bookingId || '').trim().replace(/^#/, '');
+  const busyKey = beginOrderBusy('instant', [cleanClaimId, targetOrder?.id], cleanClaimId, 'claim', '接單中…', `訂單 #${cleanClaimId} 接單處理中…`);
+  if (!busyKey) return;
+
   const prevOrdersSnapshot = orders.slice();
   const prevTab = currentTab;
   const nowIso = new Date().toISOString();
@@ -8498,8 +9466,9 @@ async function claimOrder(bookingId) {
         driverId: currentUser.id
       })
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.success) {
+      endOrderBusy(busyKey);
       orders = prevOrdersSnapshot;
       switchTab(prevTab);
       alert(data.error || '接單失敗，訂單可能已被接走');
@@ -8508,14 +9477,19 @@ async function claimOrder(bookingId) {
     }
     if (data.order) {
       orders = orders.map(o => String(o.bookingId || o.booking_id) === String(bookingId) ? data.order : o);
-      renderOrders();
     }
+    endOrderBusy(busyKey);
+    renderOrders();
+    showSuccessToast(`訂單 #${cleanClaimId} 已接單`);
     refreshInstantOrdersOnly();
   } catch (e) {
+    endOrderBusy(busyKey);
     orders = prevOrdersSnapshot;
     switchTab(prevTab);
     renderOrders();
     alert('接單請求失敗，請稍後再試');
+  } finally {
+    endOrderBusy(busyKey);
   }
 }
 
@@ -8535,6 +9509,10 @@ async function claimBookingOrder(bookingId, eventId) {
     assignedDriverPhone: currentUser.phone || '',
     assignedAtIso: new Date().toISOString()
   };
+  const displayBkId = String(bookingId || eventId || '').trim().replace(/^#/, '');
+  const busyKey = beginOrderBusy('booking', [eventId, bookingId], displayBkId, 'claim', '接單中…', `預約單 #${displayBkId} 接單處理中…`);
+  if (!busyKey) return;
+
   const prevBookingsSnapshot = bookings.slice();
   const prevTab = currentTab;
   updateLocalBookingMeta(eventId, patch);
@@ -8568,6 +9546,7 @@ async function claimBookingOrder(bookingId, eventId) {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.success === false) {
+      endOrderBusy(busyKey);
       removeLocalBookingMeta(eventId, bookingId);
       acknowledgeJustClaimedBooking(eventId, bookingId, true);
       bookings = prevBookingsSnapshot;
@@ -8576,22 +9555,41 @@ async function claimBookingOrder(bookingId, eventId) {
       await refreshOrders();
       return;
     }
+    endOrderBusy(busyKey);
+    renderOrders();
+    showSuccessToast(`預約單 #${displayBkId} 已接手跟進`);
     refreshOrders();
   } catch (e) {
+    endOrderBusy(busyKey);
     removeLocalBookingMeta(eventId, bookingId);
     acknowledgeJustClaimedBooking(eventId, bookingId, true);
     bookings = prevBookingsSnapshot;
     switchTab(prevTab);
     renderOrders();
     alert('預約單接單請求失敗，請稍後再試');
+  } finally {
+    endOrderBusy(busyKey);
   }
 }
 
 async function adminAssignOrder(bookingId, targetDriverLoginCode, mode = 'assign') {
   if (!isCurrentUserAdmin()) return;
   const driver = findDriverByCode(targetDriverLoginCode);
+  const driverLabel = driver?.name || targetDriverLoginCode;
   const apiAction = mode === 'reassign' ? 'reassign' : 'assign';
+  const actionLabel = mode === 'reassign' ? '改派' : '派單';
   const adminPhone = getCurrentActorPhone();
+  const cleanBid = String(bookingId || '').trim().replace(/^#/, '');
+  const busyKey = beginOrderBusy(
+    'instant',
+    [cleanBid],
+    cleanBid,
+    apiAction,
+    `${actionLabel}中…`,
+    `訂單 #${cleanBid} 正在${actionLabel}給 ${driverLabel}…`
+  );
+  if (!busyKey) return;
+  renderOrders();
 
   try {
     const res = await fetch(DISPATCH_API_URL, {
@@ -8607,15 +9605,24 @@ async function adminAssignOrder(bookingId, targetDriverLoginCode, mode = 'assign
         targetDriverLoginCode
       })
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.success) {
+      endOrderBusy(busyKey);
+      renderOrders();
       alert(data.error || '指派失敗');
       return;
     }
-    recordLocalOrderAudit(bookingId, 'claimed', driver?.name || targetDriverLoginCode);
+    recordLocalOrderAudit(bookingId, 'claimed', driverLabel);
     await refreshOrders();
+    endOrderBusy(busyKey);
+    renderOrders();
+    showSuccessToast(`訂單 #${cleanBid} 已${actionLabel}給 ${driverLabel}`);
   } catch (e) {
+    endOrderBusy(busyKey);
+    renderOrders();
     alert('指派請求失敗');
+  } finally {
+    endOrderBusy(busyKey);
   }
 }
 
@@ -8630,45 +9637,48 @@ async function adminUpdateBooking(bookingId, eventId, subAction, targetDriverLog
   const actorPhone = getCurrentActorPhone();
   const actorName = String(currentUser.name || '').trim();
 
-  // 取消預約單即時更新畫面（Optimistic UI），免除 4-5 秒等待感
-  const isOptimisticCancel = subAction === 'cancel';
-  const prevBookingsSnapshot = isOptimisticCancel ? bookings.slice() : null;
-  const prevOrdersSnapshot = isOptimisticCancel ? orders.slice() : null;
-  if (isOptimisticCancel) {
-    const targetBid = String(bookingId || '').trim().replace(/^#/, '');
-    const targetEid = String(eventId || '').trim();
-    const matchedBk = bookings.find(bk => {
-      const bId = String(bk?.bookingId || '').trim().replace(/^#/, '');
-      const eId = String(bk?.id || '').trim();
-      return (targetEid && eId === targetEid) || (targetBid && (bId === targetBid || eId === targetBid));
-    });
-    bookings = bookings.filter(bk => {
-      const bId = String(bk?.bookingId || '').trim().replace(/^#/, '');
-      const eId = String(bk?.id || '').trim();
-      return !((targetEid && eId === targetEid) || (targetBid && (bId === targetBid || eId === targetBid)));
-    });
-    if (matchedBk) {
-      const nowIso = new Date().toISOString();
-      const cancelledEntry = Object.assign({}, matchedBk, {
-        isBookingOrder: true,
-        orderType: 'booking',
-        status: 'cancelled',
-        dispatchStatus: 'cancelled',
-        statusBucket: 'cancelled',
-        cancelledAt: formatNowHkShort(),
-        cancelledAtIso: nowIso,
-        cancelledBy: actorName || '同事',
-        eventAtIso: nowIso
-      });
-      const existingIdx = orders.findIndex(o => String(o?.bookingId || o?.booking_id || '').replace(/^#/, '') === String(matchedBk.bookingId || targetBid).replace(/^#/, ''));
-      if (existingIdx !== -1) {
-        orders[existingIdx] = cancelledEntry;
-      } else {
-        orders = [cancelledEntry, ...orders];
-      }
+  const isCancelAction = subAction === 'cancel';
+  const targetBid = String(bookingId || '').trim().replace(/^#/, '');
+  const targetEid = String(eventId || '').trim();
+  const matchedBkBefore = isCancelAction
+    ? bookings.find(bk => {
+        const bId = String(bk?.bookingId || '').trim().replace(/^#/, '');
+        const eId = String(bk?.id || '').trim();
+        return (targetEid && eId === targetEid) || (targetBid && (bId === targetBid || eId === targetBid));
+      })
+    : null;
+  const displayBkCode = String(matchedBkBefore?.bookingId || targetBid || targetEid).trim().replace(/^#/, '');
+  const cancelDisplayId = displayBkCode;
+  let deletingEntryKey = '';
+  let busyEntryKey = '';
+  let successToastMsg = '';
+
+  if (isCancelAction) {
+    if (
+      (targetEid && deletingOrderKeys.has(`bk:${normalizeDeleteKey(targetEid)}`)) ||
+      (targetBid && deletingOrderKeys.has(`bk:${normalizeDeleteKey(targetBid)}`))
+    ) {
+      return;
     }
-    removeLocalBookingMeta(eventId, bookingId);
-    acknowledgeJustClaimedBooking(eventId, bookingId, true);
+    deletingEntryKey = beginOrderDeleting('booking', [targetEid, targetBid], cancelDisplayId, {
+      bookingSnapshot: matchedBkBefore || null
+    });
+    renderOrders();
+  } else {
+    const targetDriverLabel = targetDriver?.name || targetDriverLoginCode || '';
+    const subActionCopyMap = {
+      assign: { short: '派單中…', detail: `預約單 #${displayBkCode} 正在派單給 ${targetDriverLabel}…`, ok: `預約單 #${displayBkCode} 已派單給 ${targetDriverLabel}` },
+      reassign: { short: '改派中…', detail: `預約單 #${displayBkCode} 正在改派給 ${targetDriverLabel}…`, ok: `預約單 #${displayBkCode} 已改派給 ${targetDriverLabel}` },
+      release: { short: '放出中…', detail: `預約單 #${displayBkCode} 放出處理中…`, ok: `預約單 #${displayBkCode} 已放出` },
+      contacted: { short: '更新中…', detail: `預約單 #${displayBkCode} 標記已聯絡中…`, ok: `預約單 #${displayBkCode} 已標記成功聯絡` },
+      shipped: { short: '出貨中…', detail: `預約單 #${displayBkCode} 標記已出貨中…`, ok: `預約單 #${displayBkCode} 已標記出貨` },
+      complete: { short: '完成中…', detail: `預約單 #${displayBkCode} 標記已完成中…`, ok: `預約單 #${displayBkCode} 已完成` },
+      claim: { short: '接單中…', detail: `預約單 #${displayBkCode} 接單處理中…`, ok: `預約單 #${displayBkCode} 已接手跟進` }
+    };
+    const copy = subActionCopyMap[subAction] || { short: '處理中…', detail: `預約單 #${displayBkCode} 處理中…`, ok: `預約單 #${displayBkCode} 已更新` };
+    successToastMsg = copy.ok;
+    busyEntryKey = beginOrderBusy('booking', [targetEid, targetBid], displayBkCode, subAction, copy.short, copy.detail);
+    if (!busyEntryKey) return;
     renderOrders();
   }
 
@@ -8692,11 +9702,13 @@ async function adminUpdateBooking(bookingId, eventId, subAction, targetDriverLog
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.success === false) {
-      if (isOptimisticCancel) {
-        bookings = prevBookingsSnapshot;
-        orders = prevOrdersSnapshot;
-        renderOrders();
+      if (isCancelAction && deletingEntryKey) {
+        endOrderDeleting(deletingEntryKey, false);
       }
+      if (busyEntryKey) {
+        endOrderBusy(busyEntryKey);
+      }
+      renderOrders();
       alert(data.error || '更新預約單失敗');
       await refreshOrders();
       return;
@@ -8716,13 +9728,57 @@ async function adminUpdateBooking(bookingId, eventId, subAction, targetDriverLog
       updateLocalBookingMeta(eventId, patch);
       updateLocalBookingMeta(bookingId, patch);
       clearAdminUnshippedReminderLocal(eventId, bookingId);
-    } else if (subAction === 'release' || subAction === 'cancel') {
+    } else if (subAction === 'release') {
+      knownInProgressMap.forEach((dispVal, mapKey) => {
+        if (!mapKey.startsWith('bk:')) return;
+        const cleanRaw = normalizeDeleteKey(mapKey.replace(/^bk:/, ''));
+        const cleanDisp = normalizeDeleteKey(dispVal);
+        if (
+          (targetEid && (cleanRaw === normalizeDeleteKey(targetEid) || cleanDisp === normalizeDeleteKey(targetEid))) ||
+          (targetBid && (cleanRaw === normalizeDeleteKey(targetBid) || cleanDisp === normalizeDeleteKey(targetBid)))
+        ) {
+          knownInProgressMap.delete(mapKey);
+        }
+      });
       removeLocalBookingMeta(eventId, bookingId);
       acknowledgeJustClaimedBooking(eventId, bookingId, true);
-      if (subAction === 'release') {
-        clearSeenBadgeKeyForBucket('bookings', eventId);
-        clearSeenBadgeKeyForBucket('bookings', bookingId);
+      clearSeenBadgeKeyForBucket('bookings', eventId);
+      clearSeenBadgeKeyForBucket('bookings', bookingId);
+    } else if (subAction === 'cancel') {
+      if (deletingEntryKey) {
+        endOrderDeleting(deletingEntryKey, true);
       }
+      bookings = bookings.filter(bk => {
+        const bId = String(bk?.bookingId || '').trim().replace(/^#/, '');
+        const eId = String(bk?.id || '').trim();
+        return !((targetEid && eId === targetEid) || (targetBid && (bId === targetBid || eId === targetBid)));
+      });
+      if (matchedBkBefore) {
+        const nowIso = new Date().toISOString();
+        const cancelledEntry = Object.assign({}, matchedBkBefore, {
+          isBookingOrder: true,
+          orderType: 'booking',
+          status: 'cancelled',
+          dispatchStatus: 'cancelled',
+          statusBucket: 'cancelled',
+          cancelledAt: formatNowHkShort(),
+          cancelledAtIso: nowIso,
+          cancelledBy: actorName || '同事',
+          eventAtIso: nowIso
+        });
+        const existingIdx = orders.findIndex(o => String(o?.bookingId || o?.booking_id || '').replace(/^#/, '') === cancelDisplayId);
+        if (existingIdx !== -1) {
+          orders[existingIdx] = cancelledEntry;
+        } else {
+          orders = [cancelledEntry, ...orders];
+        }
+      }
+      removeLocalBookingMeta(eventId, bookingId);
+      acknowledgeJustClaimedBooking(eventId, bookingId, true);
+      clearAdminUnshippedReminderLocal(eventId, bookingId);
+      clearDriverBookingContactReminderLocal(eventId, bookingId);
+      renderOrders();
+      notifySelfOrderCancelled(cancelDisplayId);
     } else if (subAction === 'contacted') {
       const nowContactIso = data.booking?.contactedAtIso || new Date().toISOString();
       const patch = {
@@ -8755,18 +9811,31 @@ async function adminUpdateBooking(bookingId, eventId, subAction, targetDriverLog
       acknowledgeJustClaimedBooking(eventId, bookingId, true);
     }
 
-    if (isOptimisticCancel) {
+    if (isCancelAction) {
       refreshOrders();
     } else {
       await refreshOrders();
+      if (busyEntryKey) {
+        endOrderBusy(busyEntryKey);
+        busyEntryKey = '';
+      }
+      renderOrders();
+      if (successToastMsg) showSuccessToast(successToastMsg);
     }
   } catch (e) {
-    if (isOptimisticCancel && prevBookingsSnapshot) {
-      bookings = prevBookingsSnapshot;
-      orders = prevOrdersSnapshot;
-      renderOrders();
+    if (isCancelAction && deletingEntryKey) {
+      endOrderDeleting(deletingEntryKey, false);
     }
+    if (busyEntryKey) {
+      endOrderBusy(busyEntryKey);
+      busyEntryKey = '';
+    }
+    renderOrders();
     alert('更新預約單請求失敗');
+  } finally {
+    if (busyEntryKey) {
+      endOrderBusy(busyEntryKey);
+    }
   }
 }
 
@@ -8778,6 +9847,9 @@ async function shippedOrder(bookingId) {
 
   const actorName = String(currentUser.name || currentUser.loginCode || currentUser.id || '管理員').trim();
   const actorPhone = getCurrentActorPhone();
+
+  const busyKey = beginOrderBusy('instant', [targetId], targetId, 'shipped', '出貨中…', `訂單 #${targetId} 標記已出貨中…`);
+  if (!busyKey) return;
 
   const prevOrdersSnapshot = orders.slice();
   setInstantOrderShippedLocal(targetId, actorName, actorPhone);
@@ -8810,6 +9882,7 @@ async function shippedOrder(bookingId) {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.success === false) {
+      endOrderBusy(busyKey);
       clearInstantOrderShippedLocal(targetId);
       orders = prevOrdersSnapshot;
       renderOrders();
@@ -8818,20 +9891,30 @@ async function shippedOrder(bookingId) {
     }
     if (data.order) {
       orders = orders.map(o => String(o.bookingId || o.booking_id) === targetId ? data.order : o);
-      renderOrders();
     }
+    endOrderBusy(busyKey);
+    renderOrders();
+    showSuccessToast(`訂單 #${targetId} 已標記出貨`);
     refreshInstantOrdersOnly();
   } catch (e) {
+    endOrderBusy(busyKey);
     clearInstantOrderShippedLocal(targetId);
     orders = prevOrdersSnapshot;
     renderOrders();
     alert('網絡錯誤，未能標記已出貨，請稍後再試');
+  } finally {
+    endOrderBusy(busyKey);
   }
 }
 
 async function releaseOrder(bookingId) {
   if (!isCurrentUserAdmin()) return;
   if (!confirm('確定要放出訂單並重新放回待接即時單嗎？')) return;
+  const displayRelId = String(bookingId || '').trim().replace(/^#/, '');
+  const busyKey = beginOrderBusy('instant', [displayRelId], displayRelId, 'release', '放出中…', `訂單 #${displayRelId} 放出處理中…`);
+  if (!busyKey) return;
+  renderOrders();
+
   try {
     const res = await fetch(DISPATCH_API_URL, {
       method: 'POST',
@@ -8842,16 +9925,34 @@ async function releaseOrder(bookingId) {
         bookingId
       })
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.success) {
+      endOrderBusy(busyKey);
+      renderOrders();
       alert(data.error || '放出訂單失敗');
       return;
     }
+    const cleanRelBid = normalizeDeleteKey(bookingId);
+    knownInProgressMap.forEach((dispVal, mapKey) => {
+      if (!mapKey.startsWith('ord:')) return;
+      const cleanRaw = normalizeDeleteKey(mapKey.replace(/^ord:/, ''));
+      const cleanDisp = normalizeDeleteKey(dispVal);
+      if (cleanRelBid && (cleanRaw === cleanRelBid || cleanDisp === cleanRelBid)) {
+        knownInProgressMap.delete(mapKey);
+      }
+    });
     clearInstantOrderShippedLocal(bookingId);
     clearSeenBadgeKeyForBucket('open', bookingId);
     await refreshOrders();
+    endOrderBusy(busyKey);
+    renderOrders();
+    showSuccessToast(`訂單 #${displayRelId} 已放出`);
   } catch (e) {
+    endOrderBusy(busyKey);
+    renderOrders();
     alert('放出訂單請求失敗');
+  } finally {
+    endOrderBusy(busyKey);
   }
 }
 
@@ -8895,8 +9996,12 @@ async function completeOrder(bookingId, options = {}) {
     payload.driverId = currentUser.id;
   }
 
-  const prevOrdersSnapshot = orders.slice();
   const targetStr = String(bookingId || '').trim();
+  const displayCompId = targetStr.replace(/^#/, '');
+  const busyKey = beginOrderBusy('instant', [displayCompId], displayCompId, 'complete', '完成中…', `訂單 #${displayCompId} 標記已完成中…`);
+  if (!busyKey) return;
+
+  const prevOrdersSnapshot = orders.slice();
   orders = orders.map(o => {
     if (![o?.bookingId, o?.booking_id, o?.id].some(v => String(v || '').trim() === targetStr)) return o;
     return Object.assign({}, o, {
@@ -8913,8 +10018,9 @@ async function completeOrder(bookingId, options = {}) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.success) {
+      endOrderBusy(busyKey);
       orders = prevOrdersSnapshot;
       renderOrders();
       alert(data.error || '更新失敗');
@@ -8935,26 +10041,37 @@ async function completeOrder(bookingId, options = {}) {
         byAdmin: Boolean(adminActor || options?.fromAdminManage)
       });
     });
+    endOrderBusy(busyKey);
+    renderOrders();
+    showSuccessToast(`訂單 #${displayCompId} 已完成`);
     refreshInstantOrdersOnly();
   } catch (e) {
+    endOrderBusy(busyKey);
     orders = prevOrdersSnapshot;
     renderOrders();
     alert('更新請求失敗');
+  } finally {
+    endOrderBusy(busyKey);
   }
 }
 
 async function cancelOrder(bookingId) {
   if (!isCurrentUserAdmin()) return;
+  const targetBid = String(bookingId || '').trim().replace(/^#/, '');
+  if (!targetBid) return;
+  if (deletingOrderKeys.has(`ord:${normalizeDeleteKey(targetBid)}`)) return;
   if (!confirm('確定要取消嗎？')) return;
-  const prevOrdersSnapshot = orders.slice();
-  orders = orders.map(o => {
-    if (String(o.bookingId || o.booking_id) !== String(bookingId)) return o;
-    return Object.assign({}, o, {
-      status: 'cancelled',
-      cancelledAt: formatNowHkShort(),
-      cancelledBy: currentUser.name
-    });
+
+  const matchedOrderBefore = orders.find(o => {
+    const cands = [o?.bookingId, o?.booking_id, o?.id].map(normalizeDeleteKey).filter(Boolean);
+    return cands.includes(normalizeDeleteKey(targetBid));
   });
+  const deletingEntryKey = beginOrderDeleting(
+    'instant',
+    [targetBid, matchedOrderBefore?.id],
+    targetBid,
+    { orderSnapshot: matchedOrderBefore || null }
+  );
   renderOrders();
 
   try {
@@ -8969,18 +10086,33 @@ async function cancelOrder(bookingId) {
         bookingId
       })
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.success) {
-      orders = prevOrdersSnapshot;
+      endOrderDeleting(deletingEntryKey, false);
       renderOrders();
       alert(data.error || '取消訂單失敗');
       return;
     }
+
+    endOrderDeleting(deletingEntryKey, true);
+    const nowIso = new Date().toISOString();
+    orders = orders.map(o => {
+      const cands = [o?.bookingId, o?.booking_id, o?.id].map(normalizeDeleteKey).filter(Boolean);
+      if (!cands.includes(normalizeDeleteKey(targetBid))) return o;
+      return Object.assign({}, o, {
+        status: 'cancelled',
+        cancelledAt: formatNowHkShort(),
+        cancelledAtIso: nowIso,
+        cancelledBy: currentUser.name
+      });
+    });
     clearInstantOrderShippedLocal(bookingId);
     recordLocalOrderAudit(bookingId, 'cancelled', currentUser.name);
+    renderOrders();
+    notifySelfOrderCancelled(targetBid);
     refreshInstantOrdersOnly();
   } catch (e) {
-    orders = prevOrdersSnapshot;
+    endOrderDeleting(deletingEntryKey, false);
     renderOrders();
     alert('取消訂單請求失敗');
   }
@@ -9016,6 +10148,21 @@ document.addEventListener('visibilitychange', function() {
 });
 
 window.addEventListener('pageshow', function() {
+  isVerifyingDriverAdminPin = false;
+  const pinErrEl = document.getElementById('driver-admin-pin-error');
+  const pinLocked = Boolean(pinErrEl && /已鎖定/.test(pinErrEl.textContent || ''));
+  if (!pinLocked) {
+    const pinInp = document.getElementById('driver-admin-pin-input');
+    const pinBtn = document.getElementById('driver-admin-pin-submit-btn');
+    const pinCancelBtn = document.querySelector('#driver-admin-pin-backdrop .pin-modal-actions .btn-secondary');
+    if (pinInp) pinInp.disabled = false;
+    if (pinCancelBtn) pinCancelBtn.disabled = false;
+    if (pinBtn) {
+      pinBtn.disabled = false;
+      pinBtn.innerHTML = pinBtn.dataset.origHtml || '確認進入';
+    }
+    setInlineLoadingHint('driver-admin-pin-loading-hint', pinBtn, '');
+  }
   if (currentUser) {
     refreshOrders();
   }
@@ -9028,6 +10175,7 @@ window.addEventListener('storage', function(event) {
 });
 
 document.addEventListener('DOMContentLoaded', function() {
+  ensureLoadingUiStyles();
   renameCompletedTabToRecords();
   syncDriverAdminButtonVisibility();
   syncAdminSoundSettingsVisibility();
