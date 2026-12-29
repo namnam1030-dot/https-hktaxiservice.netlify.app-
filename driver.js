@@ -2943,7 +2943,10 @@ function cleanHkPhoneDigits(rawPhone) {
 }
 
 function formatPhoneForLinks(rawPhone) {
-  const raw = String(rawPhone || '').trim();
+  const raw = String(rawPhone || '')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, '')
+    .replace(/＋/g, '+')
+    .trim();
   if (!raw) return { tel: '', wa: '' };
 
   const hasPlus = raw.charAt(0) === '+';
@@ -2977,12 +2980,13 @@ function formatPhoneForLinks(rawPhone) {
 
 function normalizePhoneTextForScanClient(raw) {
   return String(raw || '')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, '')
     .replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
     .replace(/＋/g, '+')
     .replace(/（/g, '(')
     .replace(/）/g, ')')
-    .replace(/[－—–−]/g, '-')
-    .replace(/\u3000/g, ' ');
+    .replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g, '-')
+    .replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g, ' ');
 }
 
 function canonicalizeExtractedPhoneClient(rawMatch) {
@@ -3078,6 +3082,8 @@ function extractPhonesFromTextClient(text, excludePhones = []) {
   textScan = textScan.replace(/\b\d{1,2}[-/.]\d{1,2}[-/.]\d{4}\b/g, ' | ');
   textScan = textScan.replace(/\b\d{1,2}\/\d{1,2}\b/g, ' | ');
   textScan = textScan.replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, ' | ');
+  textScan = textScan.replace(/\d{1,2}[ \t]*月(?:[ \t]*\d{1,2}[ \t]*[日號])?/g, ' | ');
+  textScan = textScan.replace(/\b\d{1,2}[ \t]*(?:am|pm)\b/gi, ' | ');
   textScan = textScan.replace(/\b[A-Za-z]{1,4}\d{1,4}\b/g, ' | ');
   textScan = textScan.replace(/(?:HK\$|\$)[ \t]*\d+(?:\.\d+)?/gi, ' | ');
 
