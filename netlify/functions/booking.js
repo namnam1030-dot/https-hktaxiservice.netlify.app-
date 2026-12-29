@@ -250,36 +250,30 @@ async function generateUniqueBookingId(maxAttempts = 8) {
 
 function stripTunnelSuffix(text) {
   return String(text || '')
-    .replace(/\s*[\(（]\s*(?:[^\)）]*(?:隧|橋|道|線|隧道|大橋|海底隧道|西隧|東隧|紅隧|青馬|大欖|城門|獅子山|將軍澳|中環灣仔|屯門赤鱲角|港珠澳|香園圍|落馬洲|皇崗|深圳灣)[^\)）]*)\s*[\)）]/gi, '')
+    .replace(/\s*[\(（]\s*(?:[^\)）]*(?:隧|橋|道|線|隧道|大橋|海底隧道|西隧|東隧|紅隧|青馬|大欖|城門|尖山|中九龍|中九龍幹線|中九龍繞道|啟德|啟隧|龍升|九龍繞道|青沙|大老山|獅隧|屯赤|屯門公路|吐露港|粉嶺公路|北大嶼山|汲水門|汀九|昂船洲|愉景灣|香港仔|南港島|將軍澳|中環灣仔|屯門赤鱲角|港珠澳|香園圍|落馬洲|皇崗|深圳灣|Cross-Harbour Tunnel|Eastern Harbour Crossing|Western Harbour Crossing|Central Kowloon Route|Tate's Cairn Tunnel|Lion Rock Tunnel|Eagle's Nest Tunnel|Shing Mun Tunnels|Tuen Mun-Chek Lap Kok Link|Tuen Mun Road|Aberdeen Tunnel|Tai Lam Tunnel|XRL|WHT|EHT|CHT|CKR|TCT|LRT|SMT|TMCLK|TLT|HZMB|HKIA)[^\)）]*)\s*[\)）]/gi, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
 }
 
 function dedupeRouteTunnelSuffixes(text) {
   let str = String(text || '');
-  str = str.replace(
-    /(🚕[^\n→]+→[^\n]+?)((?:\s*[\(（][^\)）]*(?:隧|橋|道|線|隧道|大橋|海底隧道|西隧|東隧|紅隧|青馬|大欖|城門|獅子山|將軍澳|中環灣仔|屯門赤鱲角|港珠澳|香園圍|落馬洲|皇崗|深圳灣)[^\)）]*[\)）]){2,})/gi,
-    function(_, prefix, repeated) {
-      const matches = repeated.match(/[\(（][^\)）]+[\)）]/g) || [];
-      const seen = [];
-      for (const m of matches) {
-        const inner = m.slice(1, -1).trim();
-        if (inner && !seen.includes(inner)) seen.push(inner);
-      }
-      return prefix + (seen.length > 0 ? ' （' + seen.join('+') + '）' : '');
+  const collapseParens = function(_, prefix, repeated) {
+    const matches = repeated.match(/[\(（][^\)）]+[\)）]/g) || [];
+    const seen = [];
+    for (const m of matches) {
+      const inner = m.slice(1, -1).trim();
+      if (inner && !seen.includes(inner)) seen.push(inner);
     }
+    return prefix + (seen.length > 0 ? ' （' + seen.join('+') + '）' : '');
+  };
+  const tunnelRe = '(?:隧|橋|道|線|隧道|大橋|海底隧道|西隧|東隧|紅隧|青馬|大欖|城門|尖山|中九龍|中九龍幹線|中九龍繞道|啟德|啟隧|龍升|九龍繞道|青沙|大老山|獅隧|屯赤|屯門公路|吐露港|粉嶺公路|北大嶼山|汲水門|汀九|昂船洲|愉景灣|香港仔|南港島|將軍澳|中環灣仔|屯門赤鱲角|港珠澳|香園圍|落馬洲|皇崗|深圳灣|Cross-Harbour Tunnel|Eastern Harbour Crossing|Western Harbour Crossing|Central Kowloon Route|Tate's Cairn Tunnel|Lion Rock Tunnel|Eagle's Nest Tunnel|Shing Mun Tunnels|Tuen Mun-Chek Lap Kok Link|Tuen Mun Road|Aberdeen Tunnel|Tai Lam Tunnel|XRL|WHT|EHT|CHT|CKR|TCT|LRT|SMT|TMCLK|TLT|HZMB|HKIA)';
+  str = str.replace(
+    new RegExp('(🚕[^\\n→]+→[^\\n]+?)((?:\\s*[\\(（][^\\)）]*' + tunnelRe + '[^\\)）]*[\\)）]){2,})', 'gi'),
+    collapseParens
   );
   str = str.replace(
-    /((?:🏁\s*(?:終點|Dropoff)[:：]\s*)[^\n]+?)((?:\s*[\(（][^\)）]*(?:隧|橋|道|線|隧道|大橋|海底隧道|西隧|東隧|紅隧|青馬|大欖|城門|獅子山|將軍澳|中環灣仔|屯門赤鱲角|港珠澳|香園圍|落馬洲|皇崗|深圳灣)[^\)）]*[\)）]){2,})/gi,
-    function(_, prefix, repeated) {
-      const matches = repeated.match(/[\(（][^\)）]+[\)）]/g) || [];
-      const seen = [];
-      for (const m of matches) {
-        const inner = m.slice(1, -1).trim();
-        if (inner && !seen.includes(inner)) seen.push(inner);
-      }
-      return prefix + (seen.length > 0 ? ' （' + seen.join('+') + '）' : '');
-    }
+    new RegExp('((?:🏁\\s*(?:終點|Dropoff)[:：]\\s*)[^\\n]+?)((?:\\s*[\\(（][^\\)）]*' + tunnelRe + '[^\\)）]*[\\)）]){2,})', 'gi'),
+    collapseParens
   );
   return str;
 }
