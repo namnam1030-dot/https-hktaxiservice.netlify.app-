@@ -111,8 +111,16 @@ exports.handler = async function (event) {
     return match ? { id: match[1], token: match[2] } : null;
   }
 
+  function isEnvFlagTrue(val) {
+    const s = String(val || '').trim().toLowerCase();
+    return s === 'true' || s === '1' || s === 'yes';
+  }
+
   async function cleanupExternalMessagesOnCancel(row = {}) {
-    if (process.env.SKIP_EXTERNAL_NOTIFY === 'true' || !row) return;
+    const skipAll = isEnvFlagTrue(process.env.SKIP_EXTERNAL_NOTIFY);
+    const skipDiscord = skipAll || isEnvFlagTrue(process.env.SKIP_DISCORD_NOTIFY);
+    const skipTelegram = skipAll || isEnvFlagTrue(process.env.SKIP_TELEGRAM_NOTIFY);
+    if ((skipDiscord && skipTelegram) || !row) return;
 
     const rowIsTest = isTestOrderRow(row);
     const isBookingRow = /^\[預約單\b/.test(String(row.remarks || '').trim());
@@ -158,7 +166,7 @@ exports.handler = async function (event) {
     const tgMsgIdRaw = row.telegram_message_id || row.tg_message_id || '';
     const parsedTgMsgId = parseInt(String(tgMsgIdRaw).trim(), 10);
 
-    if (tgToken && tgChatId && Number.isFinite(parsedTgMsgId)) {
+    if (!skipTelegram && tgToken && tgChatId && Number.isFinite(parsedTgMsgId)) {
       tasks.push(
         fetch(`https://api.telegram.org/bot${tgToken}/deleteMessage`, {
           method: 'POST',
@@ -183,7 +191,7 @@ exports.handler = async function (event) {
     const dcMsgId = String(row.discord_message_id || row.dc_message_id || '').trim();
     const dcChannelId = String(row.discord_channel_id || row.dc_channel_id || '').trim();
 
-    if (dcMsgId) {
+    if (!skipDiscord && dcMsgId) {
       if (dcBotToken && dcChannelId) {
         tasks.push(
           fetch(

@@ -15,7 +15,13 @@ const DISCORD_WEBHOOK_BOOKING = process.env.DISCORD_WEBHOOK_BOOKING;
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
-const SKIP_EXTERNAL_NOTIFY = process.env.SKIP_EXTERNAL_NOTIFY === 'true';
+function isEnvFlagTrue(val) {
+  const s = String(val || '').trim().toLowerCase();
+  return s === 'true' || s === '1' || s === 'yes';
+}
+const SKIP_EXTERNAL_NOTIFY = isEnvFlagTrue(process.env.SKIP_EXTERNAL_NOTIFY);
+const SKIP_DISCORD_NOTIFY = SKIP_EXTERNAL_NOTIFY || isEnvFlagTrue(process.env.SKIP_DISCORD_NOTIFY);
+const SKIP_TELEGRAM_NOTIFY = SKIP_EXTERNAL_NOTIFY || isEnvFlagTrue(process.env.SKIP_TELEGRAM_NOTIFY);
 
 // ===== 測試模式自動分流 + ALLOW_TEST_TO_PROD 隨時發測試單俾正式版同事 =====
 const TEST_REMARK_MARKER_RE = /(?:^|[^a-zA-Z])test(?=$|[^a-zA-Z])|【測試】|\[測試\]|測試/i;
@@ -715,7 +721,7 @@ async function cancelConvertedInstantOrder(instantBookingId, newBookingId, fallb
       }
     }
 
-    if (!SKIP_EXTERNAL_NOTIFY) {
+    if (!SKIP_DISCORD_NOTIFY || !SKIP_TELEGRAM_NOTIFY) {
       const dcMsgId = existingRow?.discord_message_id || fallbackMsgIds.discordMessageId || null;
       const tgMsgId = existingRow?.telegram_message_id || fallbackMsgIds.telegramMessageId || null;
       const oldIsTest = Boolean(routingOpts.isTestOrder) || isTestBookingPayload(existingRow);
@@ -728,15 +734,19 @@ async function cancelConvertedInstantOrder(instantBookingId, newBookingId, fallb
       );
       const tasks = [];
 
-      if (dcMsgId && delTargets.dcWebhook) {
-        tasks.push(deleteDiscordMessage(dcMsgId, 'instant', delTargets));
-      } else if (!dcMsgId) {
-        console.warn(`[ConvertInstant] 即時單 #${cleanId} 冇 discord_message_id，無法刪 Discord 訊息`);
+      if (!SKIP_DISCORD_NOTIFY) {
+        if (dcMsgId && delTargets.dcWebhook) {
+          tasks.push(deleteDiscordMessage(dcMsgId, 'instant', delTargets));
+        } else if (!dcMsgId) {
+          console.warn(`[ConvertInstant] 即時單 #${cleanId} 冇 discord_message_id，無法刪 Discord 訊息`);
+        }
       }
-      if (tgMsgId && delTargets.tgToken && delTargets.tgChatId) {
-        tasks.push(deleteTelegramMessage(tgMsgId, 'instant', delTargets));
-      } else if (!tgMsgId) {
-        console.warn(`[ConvertInstant] 即時單 #${cleanId} 冇 telegram_message_id，無法刪 Telegram 訊息`);
+      if (!SKIP_TELEGRAM_NOTIFY) {
+        if (tgMsgId && delTargets.tgToken && delTargets.tgChatId) {
+          tasks.push(deleteTelegramMessage(tgMsgId, 'instant', delTargets));
+        } else if (!tgMsgId) {
+          console.warn(`[ConvertInstant] 即時單 #${cleanId} 冇 telegram_message_id，無法刪 Telegram 訊息`);
+        }
       }
 
       if (tasks.length > 0) {
@@ -1233,41 +1243,52 @@ exports.handler = async (event) => {
         });
         let latestDiscordId = oldDiscordId;
         let latestTelegramId = oldTelegramId;
-        if (!SKIP_EXTERNAL_NOTIFY) {
-          latestDiscordId = (await updateDiscordNotification(
-            { ...existing, discordMessageId: oldDiscordId },
-            bookingData,
-            changedFields,
-            channelType,
-            {
-              sendTargets: editSendTargets,
-              delTargets: editDelTargets,
-              editBaseUrl: editLinkBase,
-              isTestOrder: effectiveIsTestEdit,
-              testRoute: effectiveIsTestEdit ? editSendTargets.routeLabel : '',
-              adminEditorName: resolvedAdminEditorName,
-              origIsStaffOrder: origIsStaffCreator,
-              origStaffName: origStaffCreatorName
-            }
-          )) || oldDiscordId;
-          latestTelegramId = (await updateTelegramNotification(
-            { ...existing, telegramMessageId: oldTelegramId },
-            bookingData,
-            changedFields,
-            channelType,
-            {
-              sendTargets: editSendTargets,
-              delTargets: editDelTargets,
-              editBaseUrl: editLinkBase,
-              isTestOrder: effectiveIsTestEdit,
-              testRoute: effectiveIsTestEdit ? editSendTargets.routeLabel : '',
-              adminEditorName: resolvedAdminEditorName,
-              origIsStaffOrder: origIsStaffCreator,
-              origStaffName: origStaffCreatorName
-            }
-          )) || oldTelegramId;
+        if (!SKIP_DISCORD_NOTIFY || !SKIP_TELEGRAM_NOTIFY) {
+          const editNotifyOpts = {
+            sendTargets: editSendTargets,
+            delTargets: editDelTargets,
+            editBaseUrl: editLinkBase,
+            isTestOrder: effectiveIsTestEdit,
+            testRoute: effectiveIsTestEdit ? editSendTargets.routeLabel : '',
+            adminEditorName: resolvedAdminEditorName,
+            origIsStaffOrder: origIsStaffCreator,
+            origStaffName: origStaffCreatorName,
+            skipCalendarPatch: true
+          };
+          const [nextDiscordRes, nextTelegramRes] = await Promise.all([
+            !SKIP_DISCORD_NOTIFY
+              ? updateDiscordNotification(
+                  { ...existing, discordMessageId: oldDiscordId },
+                  bookingData,
+                  changedFields,
+                  channelType,
+                  editNotifyOpts
+                )
+              : Promise.resolve(oldDiscordId),
+            !SKIP_TELEGRAM_NOTIFY
+              ? updateTelegramNotification(
+                  { ...existing, telegramMessageId: oldTelegramId },
+                  bookingData,
+                  changedFields,
+                  channelType,
+                  editNotifyOpts
+                )
+              : Promise.resolve(oldTelegramId)
+          ]);
+          latestDiscordId = nextDiscordRes || oldDiscordId;
+          latestTelegramId = nextTelegramRes || oldTelegramId;
+          const dcChanged = Boolean(!SKIP_DISCORD_NOTIFY && latestDiscordId && String(latestDiscordId) !== String(oldDiscordId || ''));
+          const tgChanged = Boolean(!SKIP_TELEGRAM_NOTIFY && latestTelegramId && String(latestTelegramId) !== String(oldTelegramId || ''));
+          if (dcChanged || tgChanged) {
+            await patchCalendarMessageIds(
+              existing.eventId,
+              dcChanged ? latestDiscordId : null,
+              tgChanged ? latestTelegramId : null,
+              editNotifyOpts.testRoute
+            );
+          }
         } else {
-          console.log('[Test Mode] 已跳過更新 Discord 及 Telegram 通知');
+          console.log('[Notify Skip] 已跳過更新 Discord 及 Telegram 通知');
         }
         const origPriv = existing.existingPrivateProps || {};
         const syncBookingData = Object.assign({}, bookingData, origPriv.isStaffOrder !== undefined ? {
@@ -1332,24 +1353,38 @@ exports.handler = async (event) => {
       let discordMsgId = null;
       let tgResult = null;
 
-      if (!SKIP_EXTERNAL_NOTIFY) {
+      if (!SKIP_DISCORD_NOTIFY || !SKIP_TELEGRAM_NOTIFY) {
         const oldDiscordMsgId = dbIds.discordMessageId || (bookingData.oldDiscordMessageId ? String(bookingData.oldDiscordMessageId) : null);
         const oldTelegramMsgId = dbIds.telegramMessageId || (bookingData.oldTelegramMessageId ? String(bookingData.oldTelegramMessageId) : null);
 
-        discordMsgId = await sendDiscordNotification(bookingData, instantBookingId, true, isEdit, changedFields, channelType, { targets: instantSendTargets, editBaseUrl: instantEditBaseUrl, isTestOrder: effectiveInstantIsTest });
-        const tgMsg = buildDiscordMessage(bookingData, instantBookingId, isEdit === true, changedFields || null, 'telegram', { editBaseUrl: instantEditBaseUrl, isTestOrder: effectiveInstantIsTest });
-        tgResult = await sendTelegramNotification(tgMsg, channelType, instantSendTargets);
+        const [dcRes, tgRes] = await Promise.all([
+          !SKIP_DISCORD_NOTIFY
+            ? sendDiscordNotification(bookingData, instantBookingId, true, isEdit, changedFields, channelType, { targets: instantSendTargets, editBaseUrl: instantEditBaseUrl, isTestOrder: effectiveInstantIsTest })
+            : Promise.resolve(null),
+          !SKIP_TELEGRAM_NOTIFY
+            ? (() => {
+                const tgMsg = buildDiscordMessage(bookingData, instantBookingId, isEdit === true, changedFields || null, 'telegram', { editBaseUrl: instantEditBaseUrl, isTestOrder: effectiveInstantIsTest });
+                return sendTelegramNotification(tgMsg, channelType, instantSendTargets);
+              })()
+            : Promise.resolve(null)
+        ]);
+        discordMsgId = dcRes;
+        tgResult = tgRes;
 
         if (isEdit) {
-          if (discordMsgId && oldDiscordMsgId && String(discordMsgId) !== String(oldDiscordMsgId)) {
-            await deleteDiscordMessage(oldDiscordMsgId, channelType, instantSendTargets);
+          const delTasks = [];
+          if (!SKIP_DISCORD_NOTIFY && discordMsgId && oldDiscordMsgId && String(discordMsgId) !== String(oldDiscordMsgId)) {
+            delTasks.push(deleteDiscordMessage(oldDiscordMsgId, channelType, instantSendTargets));
           }
-          if (tgResult && tgResult.success && oldTelegramMsgId && String(tgResult.messageId) !== String(oldTelegramMsgId)) {
-            await deleteTelegramMessage(oldTelegramMsgId, channelType, instantSendTargets);
+          if (!SKIP_TELEGRAM_NOTIFY && tgResult && tgResult.success && oldTelegramMsgId && String(tgResult.messageId) !== String(oldTelegramMsgId)) {
+            delTasks.push(deleteTelegramMessage(oldTelegramMsgId, channelType, instantSendTargets));
+          }
+          if (delTasks.length > 0) {
+            await Promise.allSettled(delTasks);
           }
         }
       } else {
-        console.log('[Test Mode] 已跳過發送即時單 Discord 及 Telegram 通知');
+        console.log('[Notify Skip] 已跳過發送即時單 Discord 及 Telegram 通知');
       }
 
       let insertedInstantRow = null;
@@ -1390,28 +1425,46 @@ exports.handler = async (event) => {
     let discordMessageId = null;
     let tgResult = null;
 
-    if (!SKIP_EXTERNAL_NOTIFY) {
-      discordMessageId = await sendDiscordNotification(bookingData, newBookingId, true, isEdit, changedFields, channelType, { targets: sendTargets, editBaseUrl, isTestOrder });
-      const tgMsg = buildDiscordMessage(bookingData, newBookingId, isEdit === true, changedFields || null, 'telegram', { editBaseUrl, isTestOrder });
-      tgResult = await sendTelegramNotification(tgMsg, channelType, sendTargets);
+    if (!SKIP_DISCORD_NOTIFY || !SKIP_TELEGRAM_NOTIFY) {
+      const [dcRes, tgRes] = await Promise.all([
+        !SKIP_DISCORD_NOTIFY
+          ? sendDiscordNotification(bookingData, newBookingId, true, isEdit, changedFields, channelType, { targets: sendTargets, editBaseUrl, isTestOrder })
+          : Promise.resolve(null),
+        !SKIP_TELEGRAM_NOTIFY
+          ? (() => {
+              const tgMsg = buildDiscordMessage(bookingData, newBookingId, isEdit === true, changedFields || null, 'telegram', { editBaseUrl, isTestOrder });
+              return sendTelegramNotification(tgMsg, channelType, sendTargets);
+            })()
+          : Promise.resolve(null)
+      ]);
+      discordMessageId = dcRes;
+      tgResult = tgRes;
     } else {
-      console.log('[Test Mode] 已跳過發送預約單 Discord 及 Telegram 通知');
+      console.log('[Notify Skip] 已跳過發送預約單 Discord 及 Telegram 通知');
     }
 
     if (calendarEvent && calendarEvent.id) {
-      await patchCalendarMessageIds(
-        calendarEvent.id,
-        discordMessageId || null,
-        (tgResult && tgResult.messageId) || null
-      );
-      await upsertBookingCalendarSync(
-        bookingData,
-        newBookingId,
-        calendarEvent.id,
-        discordMessageId || null,
-        (tgResult && tgResult.messageId) || null,
-        calendarEvent.start ? calendarEvent.start.dateTime : null
-      );
+      const tgMsgIdToSave = (tgResult && tgResult.messageId) || null;
+      const syncTasks = [
+        upsertBookingCalendarSync(
+          bookingData,
+          newBookingId,
+          calendarEvent.id,
+          discordMessageId || null,
+          tgMsgIdToSave,
+          calendarEvent.start ? calendarEvent.start.dateTime : null
+        )
+      ];
+      if (discordMessageId || tgMsgIdToSave) {
+        syncTasks.push(
+          patchCalendarMessageIds(
+            calendarEvent.id,
+            discordMessageId || null,
+            tgMsgIdToSave
+          )
+        );
+      }
+      await Promise.all(syncTasks);
     }
 
     const isOrderTypeConvert = Boolean(
@@ -1533,6 +1586,10 @@ function convertToTelegramHtml(text) {
 }
 
 async function sendTelegramNotification(message, channelType = 'booking', targetsOverride = null) {
+  if (SKIP_TELEGRAM_NOTIFY) {
+    console.log('[Telegram] SKIP_TELEGRAM_NOTIFY 已啟用，跳過發送 (' + channelType + ')');
+    return { success: false, messageId: null, skipped: true };
+  }
   const botToken = targetsOverride ? targetsOverride.tgToken : TELEGRAM_BOT_TOKEN;
   const chatId = targetsOverride ? targetsOverride.tgChatId : (channelType === 'instant' ? TELEGRAM_CHAT_ID_INSTANT : TELEGRAM_CHAT_ID_BOOKING);
 
@@ -1591,6 +1648,7 @@ async function sendTelegramNotification(message, channelType = 'booking', target
 }
 
 async function deleteTelegramMessage(messageId, channelType = 'booking', targetsOverride = null) {
+  if (SKIP_TELEGRAM_NOTIFY) return false;
   const botToken = targetsOverride ? targetsOverride.tgToken : TELEGRAM_BOT_TOKEN;
   const chatId = targetsOverride ? targetsOverride.tgChatId : (channelType === 'instant' ? TELEGRAM_CHAT_ID_INSTANT : TELEGRAM_CHAT_ID_BOOKING);
   const msgIdNum = parseInt(String(messageId || '').trim(), 10);
@@ -1639,7 +1697,9 @@ async function updateTelegramNotification(existing, data, changedFields, channel
     await deleteTelegramMessage(oldMessageId, channelType, opts.delTargets || opts.sendTargets || null);
   }
 
-  await patchCalendarMessageIds(existing.eventId, null, result.messageId, opts.testRoute);
+  if (!opts.skipCalendarPatch && result.messageId) {
+    await patchCalendarMessageIds(existing.eventId, null, result.messageId, opts.testRoute);
+  }
   return result.messageId ? String(result.messageId) : (oldMessageId || null);
 }
 
@@ -1968,6 +2028,10 @@ async function updateGoogleCalendar(existing, data, routingOpts = {}) {
 }
 
 async function patchCalendarMessageIds(eventId, discordMessageId, telegramMessageId, testRoute = undefined) {
+  const hasDc = discordMessageId !== null && discordMessageId !== undefined && String(discordMessageId).trim() !== '';
+  const hasTg = telegramMessageId !== null && telegramMessageId !== undefined && String(telegramMessageId).trim() !== '';
+  const hasRoute = testRoute !== undefined && testRoute !== null && String(testRoute).trim() !== '';
+  if (!eventId || (!hasDc && !hasTg && !hasRoute)) return;
   try {
     const calendar = getCalendarClient();
     const ev = await calendar.events.get({
@@ -2122,6 +2186,10 @@ async function fetchWithRetry(url, options, maxRetries) {
 }
 
 async function sendDiscordNotification(data, bookingId, waitForId, isUpdate, changedFields, channelType = 'booking', opts = {}) {
+  if (SKIP_DISCORD_NOTIFY) {
+    console.log('[Discord] SKIP_DISCORD_NOTIFY 已啟用，跳過發送 (' + channelType + ')');
+    return null;
+  }
   const webhookUrl = opts.targets ? opts.targets.dcWebhook : (channelType === 'instant' ? DISCORD_WEBHOOK_INSTANT : DISCORD_WEBHOOK_BOOKING);
 
   if (!webhookUrl) {
@@ -2175,6 +2243,7 @@ async function sendDiscordNotification(data, bookingId, waitForId, isUpdate, cha
 }
 
 async function deleteDiscordMessage(messageId, channelType = 'booking', targetsOverride = null) {
+  if (SKIP_DISCORD_NOTIFY) return false;
   const cleanMsgId = String(messageId || '').trim();
   if (!cleanMsgId) return false;
   const webhookUrl = targetsOverride ? targetsOverride.dcWebhook : (channelType === 'instant' ? DISCORD_WEBHOOK_INSTANT : DISCORD_WEBHOOK_BOOKING);
@@ -2225,6 +2294,8 @@ async function updateDiscordNotification(existing, data, changedFields, channelT
   if (oldMessageId && String(oldMessageId) !== String(newMessageId)) {
     await deleteDiscordMessage(oldMessageId, channelType, opts.delTargets || opts.sendTargets || null);
   }
-  await patchCalendarMessageIds(existing.eventId, newMessageId, null, opts.testRoute);
+  if (!opts.skipCalendarPatch && newMessageId) {
+    await patchCalendarMessageIds(existing.eventId, newMessageId, null, opts.testRoute);
+  }
   return String(newMessageId);
 }

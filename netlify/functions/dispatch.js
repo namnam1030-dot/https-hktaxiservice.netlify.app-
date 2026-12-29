@@ -2186,8 +2186,16 @@ function parseDiscordWebhook(url) {
   return m ? { id: m[1], token: m[2] } : null;
 }
 
+function isEnvFlagTrue(val) {
+  const s = String(val || '').trim().toLowerCase();
+  return s === 'true' || s === '1' || s === 'yes';
+}
+
 async function cleanupExternalMessagesOnCancel(meta = {}, channelType = '', options = {}) {
-  if (process.env.SKIP_EXTERNAL_NOTIFY === 'true' || !meta) return;
+  const skipAll = isEnvFlagTrue(process.env.SKIP_EXTERNAL_NOTIFY);
+  const skipDiscord = skipAll || isEnvFlagTrue(process.env.SKIP_DISCORD_NOTIFY);
+  const skipTelegram = skipAll || isEnvFlagTrue(process.env.SKIP_TELEGRAM_NOTIFY);
+  if ((skipDiscord && skipTelegram) || !meta) return;
 
   const resolvedChannel = String(
     channelType || meta.orderType || meta.order_type || (meta.isBookingOrder ? 'booking' : '')
@@ -2236,7 +2244,7 @@ async function cleanupExternalMessagesOnCancel(meta = {}, channelType = '', opti
 
   const tasks = [];
 
-  if (tgMsgId && tgToken && tgChatId) {
+  if (!skipTelegram && tgMsgId && tgToken && tgChatId) {
     const parsedId = parseInt(String(tgMsgId).trim(), 10);
     if (Number.isFinite(parsedId)) {
       tasks.push(
@@ -2257,11 +2265,11 @@ async function cleanupExternalMessagesOnCancel(meta = {}, channelType = '', opti
           .catch((e) => console.warn('[TG CANCEL DELETE ERR]', e?.message || e))
       );
     }
-  } else if (tgMsgId) {
+  } else if (!skipTelegram && tgMsgId) {
     console.warn('[TG CANCEL DELETE SKIP] 缺少 TELEGRAM_BOT_TOKEN 或 chatId', { resolvedChannel, isBooking });
   }
 
-  if (dcMsgId) {
+  if (!skipDiscord && dcMsgId) {
     const cleanDcMsgId = String(dcMsgId).trim();
     if (dcBotToken && dcChannelId) {
       tasks.push(
