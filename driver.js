@@ -2959,6 +2959,8 @@ function formatPhoneForLinks(rawPhone) {
     intl = '+852' + clean;
   } else if (clean.length === 11 && clean.startsWith('852')) {
     intl = '+' + clean;
+  } else if (clean.length === 11 && clean.startsWith('853')) {
+    intl = '+' + clean;
   } else if ((clean.length === 12 || clean.length === 13) && clean.startsWith('86')) {
     intl = '+' + clean;
   } else if (clean.length === 11 && clean.startsWith('1')) {
@@ -2971,6 +2973,235 @@ function formatPhoneForLinks(rawPhone) {
     tel: intl,
     wa: intl.replace(/^\+/, '')
   };
+}
+
+function normalizePhoneTextForScanClient(raw) {
+  return String(raw || '')
+    .replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
+    .replace(/＋/g, '+')
+    .replace(/（/g, '(')
+    .replace(/）/g, ')')
+    .replace(/[－—–−]/g, '-')
+    .replace(/\u3000/g, ' ');
+}
+
+function canonicalizeExtractedPhoneClient(rawMatch) {
+  const trimmed = String(rawMatch || '').trim();
+  if (!trimmed) return null;
+
+  if (/^\d{4}[-./]\d{1,2}[-./]\d{1,2}$/.test(trimmed) || /^\d{1,2}[-./]\d{1,2}[-./]\d{4}$/.test(trimmed)) {
+    return null;
+  }
+
+  const hasExplicitIntlPrefix = /^(?:\+|00|\(\s*\+)/.test(trimmed);
+  let digits = trimmed.replace(/\D/g, '');
+  if (!digits) return null;
+
+  let had00 = false;
+  if (digits.startsWith('00') && digits.length >= 10) {
+    digits = digits.slice(2);
+    had00 = true;
+  }
+
+  if (/^20[2-3]\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$/.test(digits)) {
+    return null;
+  }
+
+  if (digits.length === 11 && digits.startsWith('852') && /^[23456789]\d{7}$/.test(digits.slice(3))) {
+    const local8 = digits.slice(3);
+    return { display: local8, canonical: '852' + local8, tel: '+852' + local8, wa: '852' + local8 };
+  }
+
+  if (!hasExplicitIntlPrefix && !had00 && digits.length === 8 && /^[23456789]\d{7}$/.test(digits)) {
+    return { display: digits, canonical: '852' + digits, tel: '+852' + digits, wa: '852' + digits };
+  }
+
+  if (digits.length === 13 && digits.startsWith('86') && /^1[3-9]\d{9}$/.test(digits.slice(2))) {
+    return { display: '+' + digits, canonical: digits, tel: '+' + digits, wa: digits };
+  }
+
+  if (!hasExplicitIntlPrefix && !had00 && digits.length === 11 && /^1[3-9]\d{9}$/.test(digits)) {
+    return { display: '+86' + digits, canonical: '86' + digits, tel: '+86' + digits, wa: '86' + digits };
+  }
+
+  if (digits.length === 11 && digits.startsWith('853') && /^[628]\d{7}$/.test(digits.slice(3))) {
+    return { display: '+' + digits, canonical: digits, tel: '+' + digits, wa: digits };
+  }
+
+  if ((hasExplicitIntlPrefix || had00) && digits.length >= 8 && digits.length <= 15 && !digits.startsWith('0')) {
+    return { display: '+' + digits, canonical: digits, tel: '+' + digits, wa: digits };
+  }
+
+  return null;
+}
+
+function extractPhonesFromTextClient(text, excludePhones = []) {
+  const rawStr = String(text || '');
+  if (!rawStr) return [];
+
+  const excludeCanonicals = new Set(['85268815441']);
+  (Array.isArray(excludePhones) ? excludePhones : []).forEach(p => {
+    const c = canonicalizeExtractedPhoneClient(normalizePhoneTextForScanClient(p));
+    if (c && c.canonical) excludeCanonicals.add(c.canonical);
+    const d = String(p || '').replace(/\D/g, '');
+    if (d.length === 8) excludeCanonicals.add('852' + d);
+    else if (d.length >= 8) excludeCanonicals.add(d);
+  });
+
+  let cleaned = rawStr.replace(/\n?[\[［](?:已指派司機|已指派|已接手跟進|已出貨|已成功聯絡|已聯絡|已完成|預約已完成|已改派|改派)[^\]］]*[\]］]/g, '');
+  cleaned = normalizePhoneTextForScanClient(cleaned);
+
+  const candidates = [];
+  let seq = 0;
+  const pushCandidate = (info, priority) => {
+    if (!info || !info.canonical) return;
+    if (excludeCanonicals.has(info.canonical)) return;
+    const existing = candidates.find(c => c.canonical === info.canonical);
+    if (existing) {
+      if (priority > existing.priority) existing.priority = priority;
+      return;
+    }
+    candidates.push(Object.assign({}, info, { priority, seq: seq++ }));
+  };
+
+  const linkRe = /(?:wa\.me\/|tel:)([+\d][\d \t\-().]{6,20}\d)/gi;
+  let lm;
+  while ((lm = linkRe.exec(cleaned)) !== null) {
+    const rawNum = lm[1].trim();
+    const isWaMe = /^wa\.me\//i.test(lm[0]);
+    const info = canonicalizeExtractedPhoneClient(isWaMe && !rawNum.startsWith('+') ? '+' + rawNum : rawNum);
+    if (info) pushCandidate(info, 3);
+  }
+
+  let textScan = cleaned.replace(/https?:\/\/\S+/gi, ' ');
+  textScan = textScan.replace(/\b\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\b/g, ' | ');
+  textScan = textScan.replace(/\b\d{1,2}[-/.]\d{1,2}[-/.]\d{4}\b/g, ' | ');
+  textScan = textScan.replace(/\b\d{1,2}\/\d{1,2}\b/g, ' | ');
+  textScan = textScan.replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, ' | ');
+  textScan = textScan.replace(/\b[A-Za-z]{1,4}\d{1,4}\b/g, ' | ');
+  textScan = textScan.replace(/(?:HK\$|\$)[ \t]*\d+(?:\.\d+)?/gi, ' | ');
+
+  const phoneRe = /(?:(?:\+|00)[ \t]*\d{1,3}[ \t\-.()]*|\([ \t]*\+?\d{1,3}[ \t]*\)[ \t\-.]*|(?:852|853|86)[ \t\-.]+)?\d(?:[\d \t\-.()]{6,18}\d)/g;
+  const CONTACT_KW_RE = /📞|☎️|📱|電話|電[：:\s]|聯絡|客人|乘客|聯繫|联系|tel|phone|mobile|whatsapp|wa\b|call|contact|手提|手機/i;
+
+  let m;
+  while ((m = phoneRe.exec(textScan)) !== null) {
+    const startIdx = m.index;
+    const endIdx = startIdx + m[0].length;
+    const prevChar = startIdx > 0 ? textScan[startIdx - 1] : '';
+    const nextChar = endIdx < textScan.length ? textScan[endIdx] : '';
+
+    if (/\d/.test(prevChar) || /\d/.test(nextChar)) continue;
+    if (prevChar === '$' || prevChar === '#') continue;
+
+    const beforeCtx = textScan.slice(Math.max(0, startIdx - 18), startIdx);
+    const afterCtx = textScan.slice(endIdx, Math.min(textScan.length, endIdx + 10));
+    if (/(?:單號[：:\s#]*|編號[：:\s#]*)$/i.test(beforeCtx.trim())) continue;
+    if (/^(?:元|蚊|蚊雞|km|公里|分鐘)/i.test(afterCtx.trim())) continue;
+
+    let rawToken = m[0].trim();
+    if (!rawToken.includes('(') && rawToken.endsWith(')')) {
+      rawToken = rawToken.replace(/\)+$/, '').trim();
+    }
+
+    const info = canonicalizeExtractedPhoneClient(rawToken);
+    if (!info) {
+      if (/[ \t\-.()]/.test(m[0])) {
+        phoneRe.lastIndex = startIdx + 1;
+      }
+      continue;
+    }
+
+    const lineStart = textScan.lastIndexOf('\n', startIdx - 1) + 1;
+    const lineEndIdx = textScan.indexOf('\n', endIdx);
+    const lineText = textScan.slice(lineStart, lineEndIdx === -1 ? textScan.length : lineEndIdx);
+
+    let priority = 1;
+    if (CONTACT_KW_RE.test(beforeCtx)) priority = 3;
+    else if (CONTACT_KW_RE.test(lineText)) priority = 2;
+
+    pushCandidate(info, priority);
+  }
+
+  candidates.sort((a, b) => (b.priority - a.priority) || (a.seq - b.seq));
+  return candidates.slice(0, 4);
+}
+
+function getRecordContactPhones(record) {
+  if (!record || typeof record !== 'object') return [];
+
+  const result = [];
+  const seenWa = new Set();
+  const addPhone = (rawVal) => {
+    const s = String(rawVal || '').trim();
+    if (!s) return;
+    const canonical = canonicalizeExtractedPhoneClient(normalizePhoneTextForScanClient(s));
+    const links = canonical ? { tel: canonical.tel, wa: canonical.wa } : formatPhoneForLinks(s);
+    if (!links.tel || !links.wa) return;
+    if (links.wa === '85268815441' || seenWa.has(links.wa)) return;
+    seenWa.add(links.wa);
+    const display = canonical ? canonical.display : s;
+    result.push({ raw: s, display, tel: links.tel, wa: links.wa });
+  };
+
+  const explicitPrimary = String(record.customerPhone ?? record.phone ?? '').trim();
+  if (explicitPrimary) addPhone(explicitPrimary);
+
+  if (Array.isArray(record.extractedPhones)) {
+    record.extractedPhones.forEach(addPhone);
+  }
+
+  const isManual = Boolean(
+    record.isManualCalendarBooking ||
+    String(record.dropoff || '').trim() === '日曆手動單'
+  );
+  if (isManual || result.length === 0) {
+    const driverPhoneToExclude = String(
+      record.assignedDriverPhone || record.claimedBy?.phone || ''
+    ).trim();
+    const scanPool = [
+      record.summary,
+      record.manualDescription,
+      record.description,
+      record.remarks
+    ].filter(Boolean).join('\n');
+    const extracted = extractPhonesFromTextClient(scanPool, driverPhoneToExclude ? [driverPhoneToExclude] : []);
+    extracted.forEach(item => addPhone(item.display));
+  }
+
+  return result.slice(0, 4);
+}
+
+function buildContactActionRowsHtml(record) {
+  const phones = getRecordContactPhones(record);
+  if (phones.length === 0) return '';
+  if (phones.length === 1) {
+    const p = phones[0];
+    return `
+        <div class="action-row">
+          <a href="tel:${escapeDriverHtml(p.tel)}" class="btn-call">
+            <i class="fa-solid fa-phone"></i> 致電
+          </a>
+          <a href="https://wa.me/${escapeDriverHtml(p.wa)}" target="_blank" class="btn-wa">
+            <i class="fa-brands fa-whatsapp"></i> WhatsApp
+          </a>
+        </div>
+      `;
+  }
+  return `
+      <div style="display:flex; flex-direction:column; gap:8px;">
+        ${phones.map(p => `
+          <div class="action-row">
+            <a href="tel:${escapeDriverHtml(p.tel)}" class="btn-call">
+              <i class="fa-solid fa-phone"></i> 致電 ${escapeDriverHtml(p.display)}
+            </a>
+            <a href="https://wa.me/${escapeDriverHtml(p.wa)}" target="_blank" class="btn-wa">
+              <i class="fa-brands fa-whatsapp"></i> WhatsApp
+            </a>
+          </div>
+        `).join('')}
+      </div>
+    `;
 }
 
 function readLocalDriversFromStorage() {
@@ -7091,15 +7322,19 @@ function extractCustomerDisplayName(order) {
 
 function buildCustomerInfoBoxHtml(order, canViewCustomerInfo) {
   if (!canViewCustomerInfo || !order) return '';
-  const cleanPhone = cleanHkPhoneDigits(order.customerPhone ?? order.phone);
   const displayName = extractCustomerDisplayName(order);
-  const rawPhoneText = String(order.customerPhone ?? order.phone ?? '').trim();
+  const contactPhones = getRecordContactPhones(order);
+  const fallbackClean = cleanHkPhoneDigits(order.customerPhone ?? order.phone);
+  const fallbackRaw = String(order.customerPhone ?? order.phone ?? '').trim();
+  const phoneDisplays = contactPhones.length > 0
+    ? contactPhones.map(p => p.display)
+    : (fallbackClean ? [fallbackRaw || fallbackClean] : []);
 
-  if (!displayName && !cleanPhone) return '';
+  if (!displayName && phoneDisplays.length === 0) return '';
 
   const namePart = displayName ? escapeDriverHtml(displayName) : '';
-  const phonePart = cleanPhone
-    ? `<span class="customer-phone">${escapeDriverHtml(rawPhoneText || cleanPhone)}</span>`
+  const phonePart = phoneDisplays.length > 0
+    ? `<span class="customer-phone">${escapeDriverHtml(phoneDisplays.join(' / '))}</span>`
     : '';
   const joiner = namePart && phonePart ? ' · ' : '';
 
@@ -8042,18 +8277,8 @@ function buildBookingCardHtml(bk) {
       `;
     }
   } else if (!isCompleted && isClaimed) {
-    const bkPhoneLinks = formatPhoneForLinks(bk.customerPhone || bk.phone);
-    if (canViewCustomerInfo && bkPhoneLinks.tel) {
-      actionsHtml = `
-        <div class="action-row">
-          <a href="tel:${escapeDriverHtml(bkPhoneLinks.tel)}" class="btn-call">
-            <i class="fa-solid fa-phone"></i> 致電
-          </a>
-          <a href="https://wa.me/${escapeDriverHtml(bkPhoneLinks.wa)}" target="_blank" class="btn-wa">
-            <i class="fa-brands fa-whatsapp"></i> WhatsApp
-          </a>
-        </div>
-      `;
+    if (canViewCustomerInfo) {
+      actionsHtml = buildContactActionRowsHtml(bk);
     }
   }
 
@@ -8543,18 +8768,8 @@ function buildOrderCardHtml(order, isAdmin) {
       `;
     }
   } else if (!isCancelled && isActiveInProg) {
-    const ordPhoneLinks = formatPhoneForLinks(order.customerPhone || order.phone);
-    if (canViewCustomerInfo && ordPhoneLinks.tel) {
-      actionsHtml = `
-        <div class="action-row">
-          <a href="tel:${escapeDriverHtml(ordPhoneLinks.tel)}" class="btn-call">
-            <i class="fa-solid fa-phone"></i> 致電
-          </a>
-          <a href="https://wa.me/${escapeDriverHtml(ordPhoneLinks.wa)}" target="_blank" class="btn-wa">
-            <i class="fa-brands fa-whatsapp"></i> WhatsApp
-          </a>
-        </div>
-      `;
+    if (canViewCustomerInfo) {
+      actionsHtml = buildContactActionRowsHtml(order);
     }
   }
 
