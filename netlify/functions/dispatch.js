@@ -6483,13 +6483,28 @@ exports.handler = async function (event) {
           const nextEstimatedFare = isFixed ? String(Math.round(parsedFareNum)) : '';
           const fareLine = isFixed
             ? `💰 一口價：HK$${nextEstimatedFare}`
-            : `💎 收費模式：${cleanFareMode}`;
+            : `💎 ${cleanFareMode}`;
           const prevDesc = String(fareEvCheck.description || '');
-          const descLines = prevDesc.split(/\r?\n/).filter(l => {
-            const t = l.trim();
-            return !/^(?:💰\s*(?:一口價|Fixed Fare|預計車費總額|Estimated Total|收費模式：最低消費)|💎\s*(?:收費模式|Pricing|八五折優惠|九折優惠))/i.test(t);
-          });
-          descLines.push(fareLine);
+          const isFareDescLine = (t) => /^(?:💰\s*(?:一口價|Fixed Fare|預計車費總額|Estimated Total|預計車費|收費模式[：:]?\s*最低消費|Pricing[：:]?\s*Minimum charge)|💎\s*.+)$/i.test(t);
+          const rawDescLines = prevDesc.split(/\r?\n/);
+          const descLines = [];
+          let fareInserted = false;
+          for (const line of rawDescLines) {
+            const t = line.trim();
+            if (isFareDescLine(t)) {
+              if (!fareInserted) {
+                descLines.push(fareLine);
+                fareInserted = true;
+              }
+              continue;
+            }
+            descLines.push(line);
+          }
+          if (!fareInserted) {
+            const insertIdx = descLines.findIndex(l => /^(?:🆔|\[網站預約\]|\[已接手跟進|\[已指派)/.test(l.trim()));
+            if (insertIdx !== -1) descLines.splice(insertIdx, 0, fareLine);
+            else descLines.push(fareLine);
+          }
           const nextDesc = descLines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
           patch = {
             fareMode: cleanFareMode,
@@ -6886,11 +6901,24 @@ exports.handler = async function (event) {
           ? `💰 一口價：HK$${Math.round(parsedFareNum)}`
           : `💎 收費模式：${cleanFareMode}`;
         const prevMsg = String(currentOrder.customer_message || '');
-        const msgLines = prevMsg ? prevMsg.split(/\r?\n/).filter(l => {
-          const t = l.trim();
-          return !/^(?:💰\s*(?:一口價|Fixed Fare|預計車費總額|Estimated Total|收費模式：最低消費)|💎\s*(?:收費模式|Pricing|八五折優惠|九折優惠))/i.test(t);
-        }) : [];
-        msgLines.push(fareLine);
+        const isFareMsgLine = (t) => /^(?:💰\s*(?:一口價|Fixed Fare|預計車費總額|Estimated Total|預計車費|收費模式[：:]?\s*最低消費|Pricing[：:]?\s*Minimum charge)|💎\s*.+)$/i.test(t);
+        const rawMsgLines = prevMsg ? prevMsg.split(/\r?\n/) : [];
+        const msgLines = [];
+        let instFareInserted = false;
+        for (const line of rawMsgLines) {
+          const t = line.trim();
+          if (isFareMsgLine(t)) {
+            if (!instFareInserted) {
+              msgLines.push(fareLine);
+              instFareInserted = true;
+            }
+            continue;
+          }
+          msgLines.push(line);
+        }
+        if (!instFareInserted) {
+          msgLines.push(fareLine);
+        }
         const nextMsg = msgLines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
         const prevLogs = Array.isArray(currentOrder.reassignment_logs) ? currentOrder.reassignment_logs : [];
         const editLog = {
