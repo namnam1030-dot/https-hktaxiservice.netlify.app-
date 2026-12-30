@@ -1548,10 +1548,6 @@
                 <input type="time" id="io-time" class="form-input">
               </div>
             </div>
-            <div class="form-group hidden" id="io-flight-group">
-              <label for="io-flight">航班編號（選填）</label>
-              <input type="text" id="io-flight" class="form-input" placeholder="例：CX250" oninput="this.value=this.value.toUpperCase().replace(/[^A-Z0-9]/g,'');">
-            </div>
           </div>
 
           <div class="form-group">
@@ -1572,6 +1568,31 @@
             </div>
             <div id="io-route-helper" class="io-phone-helper hidden"></div>
             <div id="io-route-preview" class="io-route-preview hidden"></div>
+          </div>
+
+          <div class="form-group hidden" id="io-flight-group">
+            <label for="io-flight">航班編號（選填）</label>
+            <div style="display:flex; gap:8px; align-items:stretch;">
+              <input
+                type="text"
+                id="io-flight"
+                class="form-input"
+                style="flex:1; min-width:0;"
+                placeholder="例：CX250"
+                oninput="this.value=this.value.toUpperCase().replace(/[^A-Z0-9]/g,'');"
+                onkeydown="if(event.key==='Enter'){event.preventDefault(); lookupInternalFlightArrival();}"
+              >
+              <button
+                type="button"
+                id="io-flight-lookup-btn"
+                class="io-tool-btn"
+                style="flex-shrink:0; padding:0 14px; border-color:var(--brand-yellow); color:var(--fare-color);"
+                onclick="lookupInternalFlightArrival()"
+              >
+                <i class="fa-solid fa-magnifying-glass"></i> 查詢
+              </button>
+            </div>
+            <div id="io-flight-lookup-msg" class="io-phone-helper hidden"></div>
           </div>
 
           <button type="button" id="io-tunnel-toggle-btn" class="io-more-toggle-btn" onclick="toggleInternalTunnelOptions()">
@@ -1771,6 +1792,16 @@
           <span>取消此訂單</span>
         </button>
       </div>
+    </div>
+  </div>
+
+  <div id="io-flight-select-backdrop" class="dispatch-modal-backdrop hidden" onclick="handleInternalFlightSelectBackdropClick(event)">
+    <div class="dispatch-modal" onclick="event.stopPropagation()">
+      <div class="dispatch-modal-header">
+        <span><i class="fa-solid fa-plane-arrival"></i> 選擇抵港航班時間</span>
+        <button type="button" class="btn-secondary" onclick="closeInternalFlightSelectModal()" style="padding:4px 10px;">關閉</button>
+      </div>
+      <div id="io-flight-options-list" class="dispatch-driver-list"></div>
     </div>
   </div>
 

@@ -11129,12 +11129,120 @@ function updateInternalFlightFieldVisibility(parsedRouteOpt) {
   if (timeLabel) {
     timeLabel.textContent = isAirportPickup ? '降落時間 *' : '用車時間 *';
   }
-  if (!isAirportPickup && flightInp) {
-    flightInp.value = '';
+  if (!isAirportPickup) {
+    if (flightInp) flightInp.value = '';
+    const msgEl = document.getElementById('io-flight-lookup-msg');
+    if (msgEl) {
+      msgEl.classList.add('hidden');
+      msgEl.textContent = '';
+    }
+  }
+}
+
+function showInternalFlightMsg(msg, tone = 'warn') {
+  const msgEl = document.getElementById('io-flight-lookup-msg');
+  if (!msgEl) return;
+  if (!msg) {
+    msgEl.classList.add('hidden');
+    msgEl.textContent = '';
+    return;
+  }
+  msgEl.textContent = msg;
+  msgEl.style.color = tone === 'ok' ? 'var(--green)' : (tone === 'err' ? 'var(--red)' : 'var(--fare-color)');
+  msgEl.classList.remove('hidden');
+}
+
+function closeInternalFlightSelectModal() {
+  const backdrop = document.getElementById('io-flight-select-backdrop');
+  if (backdrop) backdrop.classList.add('hidden');
+}
+
+function handleInternalFlightSelectBackdropClick(event) {
+  if (event.target && event.target.id === 'io-flight-select-backdrop') {
+    closeInternalFlightSelectModal();
+  }
+}
+
+function applyInternalFlightSelection(dateStr, timeHHMM) {
+  const dateEl = document.getElementById('io-date');
+  const timeEl = document.getElementById('io-time');
+  if (dateEl && dateStr) dateEl.value = dateStr;
+  if (timeEl && timeHHMM) timeEl.value = timeHHMM;
+  closeInternalFlightSelectModal();
+  showInternalFlightMsg(`已自動填入降落時間：${dateStr} ${timeHHMM}`, 'ok');
+}
+
+async function lookupInternalFlightArrival() {
+  const flightInp = document.getElementById('io-flight');
+  const btn = document.getElementById('io-flight-lookup-btn');
+  const flightNo = String(flightInp?.value || '').trim().toUpperCase();
+
+  showInternalFlightMsg('');
+  if (!flightNo) {
+    showInternalFlightMsg('請先輸入航班編號（例：CX250）', 'warn');
+    if (flightInp) flightInp.focus();
+    return;
+  }
+
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 查詢中';
+  }
+
+  try {
+    const res = await fetch('/.netlify/functions/get-flight-arrival', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ flightNo })
+    });
+    const text = await res.text();
+    let data = {};
+    try { data = JSON.parse(text); } catch (e) { throw new Error('INVALID_RESPONSE'); }
+
+    if (data.success && Array.isArray(data.flights) && data.flights.length > 0) {
+      const listEl = document.getElementById('io-flight-options-list');
+      const backdrop = document.getElementById('io-flight-select-backdrop');
+      if (listEl && backdrop) {
+        listEl.innerHTML = '';
+        data.flights.forEach((f) => {
+          const itemBtn = document.createElement('button');
+          itemBtn.type = 'button';
+          itemBtn.className = 'dispatch-driver-item';
+          itemBtn.onclick = () => applyInternalFlightSelection(f.date, f.timeHHMM);
+          let statusText = f.status || '';
+          if (statusText === 'Scheduled') statusText = '預計按時';
+          else if (statusText === 'Arrived') statusText = '已抵港';
+          else if (statusText === 'Delayed') statusText = '延誤';
+          itemBtn.innerHTML = `
+            <div>
+              <div class="dispatch-driver-name">${escapeDriverHtml(f.date || '')}</div>
+              <div class="dispatch-driver-meta">${escapeDriverHtml(statusText)}</div>
+            </div>
+            <span class="dispatch-phone-tag" style="font-size:1.15rem;">${escapeDriverHtml(f.timeHHMM || '')}</span>
+          `;
+          listEl.appendChild(itemBtn);
+        });
+        backdrop.classList.remove('hidden');
+      }
+      showInternalFlightMsg(`搵到 ${data.flights.length} 個抵港班次，請選擇日期及時間`, 'ok');
+    } else {
+      showInternalFlightMsg(data.error || '暫時查唔到此航班抵港資料，請手動輸入時間', 'warn');
+    }
+  } catch (e) {
+    showInternalFlightMsg('查詢航班失敗，請稍後再試或手動輸入時間', 'err');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = '<i class="fa-solid fa-magnifying-glass"></i> 查詢';
+    }
   }
 }
 
 window.updateInternalFlightFieldVisibility = updateInternalFlightFieldVisibility;
+window.lookupInternalFlightArrival = lookupInternalFlightArrival;
+window.closeInternalFlightSelectModal = closeInternalFlightSelectModal;
+window.handleInternalFlightSelectBackdropClick = handleInternalFlightSelectBackdropClick;
+window.applyInternalFlightSelection = applyInternalFlightSelection;
 
 
 /* ===== 管理選單：直接修改收費模式（一口價／正價加錢／85折／9折／正價） ===== */
