@@ -10859,6 +10859,7 @@ window.pickInternalPhoneFromCallLog = pickInternalPhoneFromCallLog;
 /* ===== 內部落單：一行過路線自動拆分 ＋ 語音輸入路線 ＋ 展開/收合其他資料 ===== */
 let _ioRouteRecognition = null;
 let _ioRouteNoSpeechTimer = null;
+let _ioRouteSilenceTimer = null;
 
 function parseInternalRouteLine(rawText) {
   let s = String(rawText || '').trim();
@@ -10956,6 +10957,10 @@ function stopInternalRouteVoiceInput() {
     clearTimeout(_ioRouteNoSpeechTimer);
     _ioRouteNoSpeechTimer = null;
   }
+  if (_ioRouteSilenceTimer) {
+    clearTimeout(_ioRouteSilenceTimer);
+    _ioRouteSilenceTimer = null;
+  }
   if (_ioRouteRecognition) {
     try { _ioRouteRecognition.onstart = null; } catch (e) {}
     try { _ioRouteRecognition.onresult = null; } catch (e) {}
@@ -11006,12 +11011,31 @@ function startInternalRouteVoiceInput() {
     }
   }, 8000);
 
+  function finishRouteVoiceGracefully() {
+    if (_ioRouteRecognition !== rec) return;
+    if (_ioRouteSilenceTimer) { clearTimeout(_ioRouteSilenceTimer); _ioRouteSilenceTimer = null; }
+    try { rec.stop(); } catch (e) {}
+    setTimeout(() => {
+      if (_ioRouteRecognition === rec) {
+        stopInternalRouteVoiceInput();
+        if (latestTranscript && routeInp) {
+          routeInp.value = latestTranscript;
+          onInternalRouteLineInput();
+          setInternalRouteHelper(`✅ 已辨識路線：${latestTranscript}`);
+        }
+      }
+    }, 500);
+  }
+
   rec.onresult = function(event) {
     if (_ioRouteRecognition !== rec) return;
     if (_ioRouteNoSpeechTimer) { clearTimeout(_ioRouteNoSpeechTimer); _ioRouteNoSpeechTimer = null; }
+    if (_ioRouteSilenceTimer) { clearTimeout(_ioRouteSilenceTimer); _ioRouteSilenceTimer = null; }
     let t = '';
+    let hasFinal = false;
     for (let i = 0; i < event.results.length; i++) {
       t += event.results[i][0].transcript;
+      if (event.results[i].isFinal) hasFinal = true;
     }
     latestTranscript = t.trim().replace(/[。？！.?!]+$/, '');
     if (latestTranscript && routeInp) {
@@ -11019,6 +11043,7 @@ function startInternalRouteVoiceInput() {
       onInternalRouteLineInput();
       setInternalRouteHelper(`聽到：「${latestTranscript}」`);
     }
+    _ioRouteSilenceTimer = setTimeout(finishRouteVoiceGracefully, hasFinal ? 500 : 1600);
   };
 
   rec.onerror = function(event) {
@@ -11038,6 +11063,7 @@ function startInternalRouteVoiceInput() {
       _ioRouteRecognition = null;
     }
     if (_ioRouteNoSpeechTimer) { clearTimeout(_ioRouteNoSpeechTimer); _ioRouteNoSpeechTimer = null; }
+    if (_ioRouteSilenceTimer) { clearTimeout(_ioRouteSilenceTimer); _ioRouteSilenceTimer = null; }
     resetInternalRouteVoiceUI();
     if (latestTranscript && routeInp) {
       routeInp.value = latestTranscript;
