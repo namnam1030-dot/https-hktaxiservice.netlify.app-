@@ -1328,7 +1328,7 @@ function expandCompactDispatchLogItem(item) {
 function serializeCompactDispatchLogsForCalendar(logs, maxBytes = 940) {
   const list = (Array.isArray(logs) ? logs : [])
     .map(expandCompactDispatchLogItem)
-    .filter((x) => x && x.text);
+    .filter((x) => x && x.text && x.kind !== 'edit' && x.kind !== 'edited' && !/^已修改/.test(String(x.text || '').trim()));
   if (list.length === 0) return null;
 
   const tuples = list.slice(-30).map((e) => {
@@ -6512,16 +6512,7 @@ exports.handler = async function (event) {
             isFixedFare: isFixed ? 'true' : 'false',
             lastEditedBy: actorName,
             lastEditedAt: nowEditIso,
-            _updatedDescription: nextDesc,
-            _logEntry: {
-              kind: 'edit',
-              by: actorName,
-              from: null,
-              to: null,
-              at: nowEditIso,
-              timeLabel: formatTimeHK(nowEditIso),
-              text: `已修改收費 · ${actorName} → ${isFixed ? `一口價 HK$${nextEstimatedFare}` : cleanFareMode}`
-            }
+            _updatedDescription: nextDesc
           };
         } else if (subAction === 'shipped') {
           const shipEvCheck = await findCalendarBookingEvent({ eventId: body.eventId, bookingId }).catch(() => null);
