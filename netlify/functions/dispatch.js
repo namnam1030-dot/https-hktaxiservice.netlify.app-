@@ -1832,7 +1832,7 @@ async function autoCompleteExpiredCalendarBookings(items, nowMs = Date.now(), op
     );
     const autoCompleteThresholdMs = isAirportFlightBooking
       ? resolveAirportAutoCompleteThresholdMs(startMs, priv)
-      : startMs;
+      : (startMs !== null ? startMs + 15 * 60 * 1000 : null);
 
     if (!alreadyDone && startMs !== null && autoCompleteThresholdMs < nowMs) {
       try {
@@ -6556,6 +6556,17 @@ exports.handler = async function (event) {
               headers,
               body: JSON.stringify({ success: false, error: '測試帳戶與正式帳戶不可交叉操作預約單' })
             };
+          }
+          if (shipEvCheck) {
+            const shipPriv = (shipEvCheck.extendedProperties && shipEvCheck.extendedProperties.private) || {};
+            const shipSt = String(shipPriv.dispatchStatus || '').trim().toLowerCase();
+            if (shipSt === 'completed' || shipSt === 'cancelled' || shipSt === 'canceled' || Boolean(shipPriv.completedAt)) {
+              return {
+                statusCode: 409,
+                headers,
+                body: JSON.stringify({ success: false, error: '此預約單已完成或已取消，未能標記為已出貨' })
+              };
+            }
           }
           const shipper = await resolveShippedActor(adminAuth, body);
           const nowShipIso = new Date().toISOString();
