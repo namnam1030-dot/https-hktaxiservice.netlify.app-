@@ -4345,22 +4345,56 @@ exports.handler = async function (event) {
       isTestOrder: isTestOrderEntity(row),
       isStaffOrder: Boolean(row.is_staff_order),
       staffName: row.staff_name || '',
-      lastEditedBy: isAdmin ? (row.last_edited_by || '') : '',
-      lastEditedAt: isAdmin && row.last_edited_at ? formatTimeHK(row.last_edited_at) : null,
-      lastEditedAtIso: isAdmin ? (row.last_edited_at || null) : null,
-      editHistory: isAdmin
-        ? (() => {
-            let arr = Array.isArray(row.edit_history) ? row.edit_history : [];
-            if (arr.length === 0 && (row.last_edited_by || row.last_edited_at)) {
-              arr = [{ by: row.last_edited_by || '自助修改', at: row.last_edited_at || null }];
+      ...(() => {
+        if (!isAdmin) {
+          return { lastEditedBy: '', lastEditedAt: null, lastEditedAtIso: null, editHistory: [] };
+        }
+        const mergedEdits = [];
+        const pushEdit = (byVal, atVal) => {
+          const cleanBy = String(byVal || '自助修改').trim();
+          const cleanAt = atVal || null;
+          if (!cleanBy && !cleanAt) return;
+          const atMs = cleanAt ? Date.parse(cleanAt) : NaN;
+          const dup = mergedEdits.some((e) => {
+            if (e.by !== cleanBy) return false;
+            const eMs = e.at ? Date.parse(e.at) : NaN;
+            if (Number.isFinite(atMs) && Number.isFinite(eMs)) return Math.abs(atMs - eMs) <= 15000;
+            return String(e.at || '') === String(cleanAt || '');
+          });
+          if (!dup) {
+            mergedEdits.push({
+              by: cleanBy,
+              at: cleanAt,
+              atDisplay: cleanAt ? formatTimeHK(cleanAt) : ''
+            });
+          }
+        };
+        if (Array.isArray(row.edit_history)) {
+          row.edit_history.forEach((item) => pushEdit(item?.by, item?.at));
+        }
+        if (mergedEdits.length === 0 && (row.last_edited_by || row.last_edited_at)) {
+          pushEdit(row.last_edited_by, row.last_edited_at);
+        }
+        if (Array.isArray(row.reassignment_logs)) {
+          row.reassignment_logs.forEach((entry) => {
+            if (!entry || typeof entry !== 'object') return;
+            const k = String(entry.kind || '').trim().toLowerCase();
+            const txt = String(entry.text || entry.note || '').trim();
+            if (k === 'edit' || k === 'edited' || /^已修改/.test(txt)) {
+              pushEdit(entry.by || '管理員', entry.at || null);
             }
-            return arr.map((item) => ({
-              by: String(item?.by || '自助修改').trim(),
-              at: item?.at || null,
-              atDisplay: item?.at ? formatTimeHK(item.at) : ''
-            }));
-          })()
-        : [],
+          });
+        }
+        const latestEdit = mergedEdits.length > 0 ? mergedEdits[mergedEdits.length - 1] : null;
+        const resolvedBy = String(row.last_edited_by || latestEdit?.by || '').trim();
+        const resolvedAtIso = row.last_edited_at || latestEdit?.at || null;
+        return {
+          lastEditedBy: resolvedBy,
+          lastEditedAt: resolvedAtIso ? formatTimeHK(resolvedAtIso) : null,
+          lastEditedAtIso: resolvedAtIso,
+          editHistory: mergedEdits
+        };
+      })(),
       claimedBy,
       claimedAt: claimedAtDisplay,
       claimedAtIso: row.claimed_at || null,
@@ -6922,10 +6956,15 @@ exports.handler = async function (event) {
           text: `已修改收費 · ${actorName} → ${isFixed ? `一口價 HK$${Math.round(parsedFareNum)}` : cleanFareMode}`
         };
         const nextLogs = [...prevLogs, editLog];
+        const prevEditHistory = Array.isArray(currentOrder.edit_history) ? currentOrder.edit_history : [];
+        const nextEditHistory = [...prevEditHistory, { by: actorName, at: nowEditIso }];
         const updatePayload = {
           fare_mode: cleanFareMode,
           estimated_fare: isFixed ? Math.round(parsedFareNum) : (cleanFareMode === '85折' || cleanFareMode === '9折' || cleanFareMode === '正價' || /^正價\+/.test(cleanFareMode) ? null : nextEstimatedFare),
           customer_message: nextMsg,
+          last_edited_by: actorName,
+          last_edited_at: nowEditIso,
+          edit_history: nextEditHistory,
           reassignment_logs: nextLogs
         };
         let updatedRows = null;
