@@ -1064,6 +1064,248 @@
     margin-top: 14px;
   }
 
+  .welcome-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .internal-order-panel {
+    background: var(--card-bg);
+    border: 1.5px solid var(--border-color);
+    border-radius: 16px;
+    padding: 16px;
+    margin-bottom: 16px;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.08);
+  }
+  .io-section-title {
+    font-weight: 900;
+    color: var(--fare-color);
+    margin-bottom: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .io-type-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .io-type-btn {
+    padding: 10px 8px;
+    border-radius: 12px;
+    border: 1.5px solid var(--border-color);
+    background: var(--sub-bg);
+    color: var(--text-muted);
+    font-weight: 900;
+    cursor: pointer;
+    text-align: center;
+  }
+  .io-type-btn.active {
+    background: var(--brand-yellow);
+    color: #000000;
+    border-color: #000000;
+  }
+  .io-grid-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .io-grid-2 > .form-group {
+    min-width: 0;
+  }
+  .io-grid-2 .form-input {
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+  }
+  #io-booking-datetime-wrap .io-grid-2,
+  #convert-booking-modal-backdrop .io-grid-2 {
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.85fr);
+    gap: 8px;
+  }
+  #io-booking-datetime-wrap input[type="date"],
+  #io-booking-datetime-wrap input[type="time"],
+  #convert-booking-modal-backdrop input[type="date"],
+  #convert-booking-modal-backdrop input[type="time"] {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    -webkit-appearance: none;
+    appearance: none;
+    padding: 11px 8px;
+    font-size: 0.92rem;
+    text-align: center;
+    box-sizing: border-box;
+  }
+  .io-chip-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .io-radio-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 11px;
+    border-radius: 10px;
+    border: 1.5px solid var(--border-color);
+    background: var(--sub-bg);
+    color: var(--text-main);
+    font-weight: 800;
+    cursor: pointer;
+  }
+  .io-radio-chip:has(input:checked) {
+    border-color: var(--brand-yellow);
+    background: var(--brand-yellow-soft);
+  }
+  html.light-theme .io-radio-chip:has(input:checked),
+  html[data-theme="light"] .io-radio-chip:has(input:checked) {
+    border-color: #000000;
+  }
+  .io-radio-chip input {
+    width: 1rem;
+    height: 1rem;
+    accent-color: #EAB308;
+    cursor: pointer;
+  }
+  .io-sub-input-box {
+    margin-top: 8px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: var(--sub-bg);
+    border: 1.5px solid var(--brand-yellow);
+  }
+  .io-sub-input-box input {
+    flex: 1;
+    min-width: 0;
+    background: transparent;
+    border: none;
+    color: var(--text-main);
+    font-weight: 900;
+    outline: none;
+  }
+  .io-upgrade-box {
+    margin-top: 8px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: var(--sub-bg);
+    border: 1.5px dashed var(--border-color);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .io-phone-tools {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .io-tool-btn {
+    padding: 9px 10px;
+    border-radius: 10px;
+    border: 1.5px solid var(--border-color);
+    background: var(--sub-bg);
+    color: var(--text-main);
+    font-weight: 800;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    white-space: nowrap;
+  }
+  .io-tool-btn:hover {
+    border-color: var(--brand-yellow);
+  }
+  .io-tool-btn.is-listening {
+    background: var(--brand-yellow);
+    color: #000000;
+    border-color: #000000;
+  }
+  .io-phone-helper {
+    margin-top: 6px;
+    font-size: 0.85rem;
+    font-weight: 700;
+    color: var(--fare-color);
+  }
+  .io-route-preview {
+    margin-top: 8px;
+    padding: 9px 11px;
+    border-radius: 10px;
+    background: var(--sub-bg);
+    border: 1px dashed var(--border-color);
+    font-size: 0.92rem;
+    font-weight: 800;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .io-tunnel-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .io-tunnel-chip {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 8px 4px;
+    border-radius: 10px;
+    border: 1.5px solid var(--border-color);
+    background: var(--sub-bg);
+    color: var(--text-main);
+    font-weight: 800;
+    font-size: 0.88rem;
+    cursor: pointer;
+    text-align: center;
+    white-space: nowrap;
+  }
+  .io-tunnel-chip:has(input:checked) {
+    background: var(--brand-yellow);
+    color: #000000;
+    border-color: #000000;
+  }
+  .io-tunnel-chip input {
+    width: 0.92rem;
+    height: 0.92rem;
+    accent-color: #000000;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .io-more-toggle-btn {
+    width: 100%;
+    padding: 11px 12px;
+    border-radius: 12px;
+    border: 1.5px dashed var(--border-color);
+    background: var(--sub-bg);
+    color: var(--text-main);
+    font-weight: 800;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 12px;
+    text-align: left;
+  }
+  .io-more-toggle-btn:hover {
+    border-color: var(--brand-yellow);
+  }
+  .io-more-wrap {
+    padding-top: 4px;
+    border-top: 1px solid var(--border-color);
+    margin-bottom: 12px;
+  }
+
   .hidden { display: none !important; }
   .empty-state {
     text-align: center;
@@ -1203,10 +1445,15 @@
           你好，<strong id="current-user-name" style="color:var(--fare-color);">-</strong>
           <span id="current-user-plate" style="color:var(--text-muted);"></span>
         </div>
-        <button type="button" id="weekly-top-btn" class="weekly-pill-btn hidden" onclick="switchTab('weekly')">
-          一週數據 (<span id="count-weekly">0</span>)
-          <span class="admin-new-badge hidden" id="badge-weekly-data"></span>
-        </button>
+        <div class="welcome-actions">
+          <button type="button" id="internal-order-top-btn" class="weekly-pill-btn hidden" onclick="switchTab('internal_order')">
+            落單
+          </button>
+          <button type="button" id="weekly-top-btn" class="weekly-pill-btn hidden" onclick="switchTab('weekly')">
+            一週數據 (<span id="count-weekly">0</span>)
+            <span class="admin-new-badge hidden" id="badge-weekly-data"></span>
+          </button>
+        </div>
       </div>
 
       <div class="tabs">
@@ -1277,6 +1524,239 @@
         </div>
       </section>
 
+      <section id="internal-order-section" class="internal-order-panel hidden">
+        <div class="io-section-title">
+          <span><i class="fa-solid fa-file-circle-plus"></i> 內部快速落單</span>
+          <button type="button" class="btn-secondary" style="padding:5px 10px;" onclick="resetInternalOrderForm()">重設</button>
+        </div>
+
+        <div class="io-type-grid">
+          <button type="button" id="io-type-instant" class="io-type-btn active" onclick="setInternalOrderType('instant')">
+            ⚡ 即時訂單
+          </button>
+          <button type="button" id="io-type-booking" class="io-type-btn" onclick="setInternalOrderType('booking')">
+            📅 預約訂單
+          </button>
+        </div>
+
+        <form id="internal-order-form" onsubmit="submitInternalOrder(event)" novalidate>
+          <div class="form-group">
+            <label for="io-route-line">行程路線（一行輸入：由邊度經邊度去邊度）*</label>
+            <input
+              type="text"
+              id="io-route-line"
+              class="form-input"
+              placeholder="例：由中環去機場 / 旺角經九龍塘去屯門"
+              autocomplete="off"
+              oninput="onInternalRouteLineInput()"
+            >
+            <div style="margin-top:8px;">
+              <button type="button" id="io-route-voice-btn" class="io-tool-btn" style="width:100%;" onclick="startInternalRouteVoiceInput()">
+                <i class="fa-solid fa-microphone" id="io-route-mic-icon"></i>
+                <span id="io-route-mic-text">語音輸入路線（由…經…去…）</span>
+              </button>
+            </div>
+            <div id="io-route-helper" class="io-phone-helper hidden"></div>
+            <div id="io-route-preview" class="io-route-preview hidden"></div>
+          </div>
+
+          <button type="button" id="io-tunnel-toggle-btn" class="io-more-toggle-btn" onclick="toggleInternalTunnelOptions()">
+            <span id="io-tunnel-summary-text"><i class="fa-solid fa-road"></i> 展開途經隧道（選填，可多選）</span>
+            <i class="fa-solid fa-chevron-down" id="io-tunnel-chevron"></i>
+          </button>
+
+          <div id="io-tunnel-wrap" class="io-more-wrap hidden">
+            <div class="form-group">
+              <div class="io-tunnel-grid">
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="紅隧" onchange="updateInternalTunnelSummary()">紅隧</label>
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="東隧" onchange="updateInternalTunnelSummary()">東隧</label>
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="西隧" onchange="updateInternalTunnelSummary()">西隧</label>
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="獅隧" onchange="updateInternalTunnelSummary()">獅隧</label>
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="大老山" onchange="updateInternalTunnelSummary()">大老山</label>
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="尖山" onchange="updateInternalTunnelSummary()">尖山</label>
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="城隧" onchange="updateInternalTunnelSummary()">城隧</label>
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="大欖" onchange="updateInternalTunnelSummary()">大欖</label>
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="香港仔" onchange="updateInternalTunnelSummary()">香港仔</label>
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="中九龍" onchange="updateInternalTunnelSummary()">中九龍</label>
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="屯門公路" onchange="updateInternalTunnelSummary()">屯門公路</label>
+              </div>
+            </div>
+          </div>
+
+          <div class="form-group hidden" id="io-flight-group">
+            <label for="io-flight">航班編號（選填）</label>
+            <div style="display:flex; gap:8px; align-items:stretch;">
+              <input
+                type="text"
+                id="io-flight"
+                class="form-input"
+                style="flex:1; min-width:0;"
+                placeholder="例：CX250"
+                oninput="this.value=this.value.toUpperCase().replace(/[^A-Z0-9]/g,'');"
+                onkeydown="if(event.key==='Enter'){event.preventDefault(); lookupInternalFlightArrival();}"
+              >
+              <button
+                type="button"
+                id="io-flight-lookup-btn"
+                class="io-tool-btn"
+                style="flex-shrink:0; padding:0 14px; border-color:var(--brand-yellow); color:var(--fare-color);"
+                onclick="lookupInternalFlightArrival()"
+              >
+                <i class="fa-solid fa-magnifying-glass"></i> 查詢
+              </button>
+            </div>
+            <div id="io-flight-lookup-msg" class="io-phone-helper hidden"></div>
+          </div>
+
+          <div id="io-booking-datetime-wrap" class="hidden">
+            <div class="io-grid-2">
+              <div class="form-group">
+                <label for="io-date">用車日期 *</label>
+                <input type="date" id="io-date" class="form-input">
+              </div>
+              <div class="form-group">
+                <label for="io-time" id="io-time-label">用車時間 *</label>
+                <input type="time" id="io-time" class="form-input">
+              </div>
+            </div>
+          </div>
+
+          <div class="io-grid-2">
+            <div class="form-group">
+              <label for="io-contact-title">稱謂（選填）</label>
+              <select id="io-contact-title" class="form-input">
+                <option value="">-</option>
+                <option value="先生">先生</option>
+                <option value="小姐">小姐</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="io-contact-surname">聯絡人（選填）</label>
+              <input type="text" id="io-contact-surname" class="form-input" placeholder="例：陳">
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="io-phone">聯絡電話 *</label>
+            <input type="tel" id="io-phone" class="form-input" placeholder="例：9123 4567" autocomplete="off">
+            <div class="io-phone-tools">
+              <button type="button" id="io-phone-voice-btn" class="io-tool-btn" onclick="startInternalPhoneVoiceInput()">
+                <i class="fa-solid fa-microphone" id="io-phone-mic-icon"></i>
+                <span id="io-phone-mic-text">語音輸入電話</span>
+              </button>
+              <button type="button" id="io-phone-calllog-btn" class="io-tool-btn" onclick="pickInternalPhoneFromCallLog()">
+                <i class="fa-solid fa-clock-rotate-left"></i>
+                <span>最近通話記錄</span>
+              </button>
+            </div>
+            <div id="io-phone-helper" class="io-phone-helper hidden"></div>
+          </div>
+
+          <button type="button" id="io-more-toggle-btn" class="io-more-toggle-btn" onclick="toggleInternalMoreOptions()">
+            <span id="io-more-summary-text"><i class="fa-solid fa-sliders"></i> 展開其他資料（預設：85折 · 混能以上任何車款）</span>
+            <i class="fa-solid fa-chevron-down" id="io-more-chevron"></i>
+          </button>
+
+          <div id="io-more-wrap" class="io-more-wrap hidden">
+            <div class="form-group">
+              <label>收費模式</label>
+              <div class="io-chip-grid">
+                <label class="io-radio-chip"><input type="radio" name="io_fare_mode" value="85折" checked onchange="onInternalFareModeChange()"> 85折</label>
+                <label class="io-radio-chip"><input type="radio" name="io_fare_mode" value="9折" onchange="onInternalFareModeChange()"> 9折</label>
+                <label class="io-radio-chip"><input type="radio" name="io_fare_mode" value="正價" onchange="onInternalFareModeChange()"> 正價</label>
+                <label class="io-radio-chip"><input type="radio" name="io_fare_mode" value="正價加錢" onchange="onInternalFareModeChange()"> 正價加錢</label>
+                <label class="io-radio-chip"><input type="radio" name="io_fare_mode" value="一口價" onchange="onInternalFareModeChange()"> 一口價</label>
+              </div>
+              <div id="io-surcharge-box" class="io-sub-input-box hidden">
+                <span style="font-weight:900; color:var(--fare-color); white-space:nowrap;">正價 + HK$</span>
+                <input type="tel" id="io-surcharge-input" inputmode="numeric" pattern="[0-9]*" maxlength="4" placeholder="輸入加錢銀碼（例：50）" oninput="this.value=this.value.replace(/\D/g,''); updateInternalMoreSummary();">
+              </div>
+              <div id="io-fixed-fare-box" class="io-sub-input-box hidden">
+                <span style="font-weight:900; color:var(--fare-color); white-space:nowrap;">一口價 HK$</span>
+                <input type="tel" id="io-fixed-fare-input" inputmode="numeric" pattern="[0-9]*" maxlength="5" placeholder="輸入銀碼（最少 100）" oninput="this.value=this.value.replace(/\D/g,''); updateInternalMoreSummary();">
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label>預約車款</label>
+              <div class="io-chip-grid">
+                <label class="io-radio-chip"><input type="radio" name="io_car_type" value="豐田混能的士" checked onchange="onInternalCarChange()"> 豐田混能</label>
+                <label class="io-radio-chip"><input type="radio" name="io_car_type" value="MAXUS MIFA 7" onchange="onInternalCarChange()"> MIFA 7</label>
+                <label class="io-radio-chip"><input type="radio" name="io_car_type" value="廣汽 E9" onchange="onInternalCarChange()"> 廣汽 E9</label>
+                <label class="io-radio-chip"><input type="radio" name="io_car_type" value="吉利大黃蜂" onchange="onInternalCarChange()"> 大黃蜂</label>
+                <label class="io-radio-chip"><input type="radio" name="io_car_type" value="豐田 NOAH 輪椅的士" onchange="onInternalCarChange()"> NOAH 輪椅</label>
+              </div>
+              <div id="io-car-upgrade-box" class="io-upgrade-box">
+                <label class="io-radio-chip" style="border:none; padding:4px 0; background:transparent;">
+                  <input type="radio" name="io_car_upgrade" id="io-upg-yes" value="upgrade" checked onchange="updateInternalMoreSummary()">
+                  <span id="io-upg-yes-label">接受混能以上任何車款</span>
+                </label>
+                <label class="io-radio-chip" style="border:none; padding:4px 0; background:transparent;">
+                  <input type="radio" name="io_car_upgrade" id="io-upg-no" value="exact" onchange="updateInternalMoreSummary()">
+                  <span id="io-upg-no-label">只接受豐田混能的士</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="io-grid-2">
+              <div class="form-group">
+                <label for="io-passengers">乘客人數（選填）</label>
+                <select id="io-passengers" class="form-input">
+                  <option value="1 人" selected>1 人</option>
+                  <option value="2 人">2 人</option>
+                  <option value="3 人">3 人</option>
+                  <option value="4 人">4 人</option>
+                  <option value="5 人">5 人</option>
+                  <option value="6 人">6 人</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="io-luggages">行李件數（選填）</label>
+                <select id="io-luggages" class="form-input">
+                  <option value="0 件" selected>0 件</option>
+                  <option value="1 件">1 件</option>
+                  <option value="2 件">2 件</option>
+                  <option value="3 件">3 件</option>
+                  <option value="4 件+">4 件+</option>
+                  <option value="5 件+">5 件+</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <div class="io-chip-grid">
+                <label class="io-radio-chip"><input type="checkbox" id="io-has-pet"> 🐶 有寵物</label>
+                <label class="io-radio-chip"><input type="checkbox" id="io-has-wheelchair"> ♿ 輪椅放尾箱</label>
+
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label>付款方式（選填）</label>
+              <div class="io-chip-grid">
+                <label class="io-radio-chip"><input type="checkbox" name="io_payment" value="現金" checked> 現金</label>
+                <label class="io-radio-chip"><input type="checkbox" name="io_payment" value="PayMe"> PayMe</label>
+                <label class="io-radio-chip"><input type="checkbox" name="io_payment" value="微信"> 微信</label>
+                <label class="io-radio-chip"><input type="checkbox" name="io_payment" value="支付寶"> 支付寶</label>
+                <label class="io-radio-chip"><input type="checkbox" name="io_payment" value="八達通"> 八達通</label>
+                <label class="io-radio-chip"><input type="checkbox" name="io_payment" value="轉數快"> 轉數快</label>
+                <label class="io-radio-chip"><input type="checkbox" name="io_payment" value="信用卡(需另加手續費)"> 信用卡</label>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label for="io-remarks">備注（選填，最多30字）</label>
+              <input type="text" id="io-remarks" class="form-input" maxlength="30" placeholder="例：無煙車箱 / 2大2小行李">
+            </div>
+          </div>
+
+          <div id="io-error-msg" class="login-error-text"></div>
+          <button type="submit" id="io-submit-btn" class="btn-primary">
+            <i class="fa-solid fa-paper-plane"></i> 確認送出內部落單
+          </button>
+        </form>
+      </section>
+
       <div id="orders-list"></div>
 
     </section>
@@ -1302,6 +1782,14 @@
           <span><i class="fa-solid fa-truck-fast"></i> 已出貨</span>
           <span>標記已出貨</span>
         </button>
+        <button type="button" class="manage-choice-btn release" onclick="manageTriggerEditFare()">
+          <span><i class="fa-solid fa-sack-dollar"></i> 修改收費模式</span>
+          <span>改一口價／加錢</span>
+        </button>
+        <button type="button" id="manage-convert-booking-btn" class="manage-choice-btn shipped hidden" onclick="manageTriggerConvertToBooking()">
+          <span><i class="fa-solid fa-calendar-plus"></i> 轉為預約單</span>
+          <span>即時單改預約</span>
+        </button>
         <button type="button" class="manage-choice-btn complete" onclick="manageTriggerComplete()">
           <span><i class="fa-solid fa-check"></i> 完成</span>
           <span>標記已完成</span>
@@ -1310,6 +1798,94 @@
           <span><i class="fa-solid fa-ban"></i> 取消</span>
           <span>取消此訂單</span>
         </button>
+      </div>
+    </div>
+  </div>
+
+  <div id="io-flight-select-backdrop" class="dispatch-modal-backdrop hidden" style="z-index:9996;" onclick="handleInternalFlightSelectBackdropClick(event)">
+    <div class="dispatch-modal" onclick="event.stopPropagation()">
+      <div class="dispatch-modal-header">
+        <span><i class="fa-solid fa-plane-arrival"></i> 選擇抵港航班時間</span>
+        <button type="button" class="btn-secondary" onclick="closeInternalFlightSelectModal()" style="padding:4px 10px;">關閉</button>
+      </div>
+      <div id="io-flight-options-list" class="dispatch-driver-list"></div>
+    </div>
+  </div>
+
+  <div id="convert-booking-modal-backdrop" class="dispatch-modal-backdrop hidden" onclick="handleConvertBookingBackdropClick(event)">
+    <div class="dispatch-modal" onclick="event.stopPropagation()">
+      <div class="dispatch-modal-header">
+        <span><i class="fa-solid fa-calendar-plus"></i> 轉為預約單 <span id="cb-target-order-id" style="color:var(--fare-color);"></span></span>
+        <button type="button" class="btn-secondary" onclick="closeConvertBookingModal()" style="padding:4px 10px;">關閉</button>
+      </div>
+      <div id="cb-route-summary" style="font-size:0.9rem; font-weight:800; color:var(--text-secondary); background:var(--sub-bg); border:1px solid var(--border-color); border-radius:10px; padding:8px 10px;"></div>
+      <div class="form-group hidden" id="cb-flight-group" style="margin-bottom:0;">
+        <label for="cb-flight">航班編號（選填）</label>
+        <div style="display:flex; gap:8px; align-items:stretch;">
+          <input
+            type="text"
+            id="cb-flight"
+            class="form-input"
+            style="flex:1; min-width:0;"
+            placeholder="例：CX250"
+            oninput="this.value=this.value.toUpperCase().replace(/[^A-Z0-9]/g,'');"
+            onkeydown="if(event.key==='Enter'){event.preventDefault(); lookupConvertFlightArrival();}"
+          >
+          <button
+            type="button"
+            id="cb-flight-lookup-btn"
+            class="io-tool-btn"
+            style="flex-shrink:0; padding:0 14px; border-color:var(--brand-yellow); color:var(--fare-color);"
+            onclick="lookupConvertFlightArrival()"
+          >
+            <i class="fa-solid fa-magnifying-glass"></i> 查詢
+          </button>
+        </div>
+        <div id="cb-flight-lookup-msg" class="io-phone-helper hidden"></div>
+      </div>
+      <div class="io-grid-2" style="grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.85fr); gap:8px;">
+        <div class="form-group" style="margin-bottom:0;">
+          <label for="cb-date">用車日期 *</label>
+          <input type="date" id="cb-date" class="form-input" style="padding:11px 8px; font-size:0.92rem; text-align:center;">
+        </div>
+        <div class="form-group" style="margin-bottom:0;">
+          <label for="cb-time" id="cb-time-label">用車時間 *</label>
+          <input type="time" id="cb-time" class="form-input" style="padding:11px 8px; font-size:0.92rem; text-align:center;">
+        </div>
+      </div>
+      <div id="cb-error-msg" class="login-error-text" style="margin-bottom:0;"></div>
+      <div class="pin-modal-actions" style="margin-top:4px;">
+        <button type="button" class="btn-secondary" style="flex:1;" onclick="closeConvertBookingModal()">取消</button>
+        <button type="button" id="cb-submit-btn" class="btn-primary" style="flex:1; margin-top:0;" onclick="submitConvertToBooking()">確認轉為預約單</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="fare-edit-modal-backdrop" class="dispatch-modal-backdrop hidden" onclick="handleFareEditBackdropClick(event)">
+    <div class="dispatch-modal" onclick="event.stopPropagation()">
+      <div class="dispatch-modal-header">
+        <span><i class="fa-solid fa-sack-dollar"></i> 修改收費模式 <span id="fare-edit-order-id" style="color:var(--fare-color);"></span></span>
+        <button type="button" class="btn-secondary" onclick="closeFareEditModal()" style="padding:4px 10px;">關閉</button>
+      </div>
+      <div class="io-chip-grid">
+        <label class="io-radio-chip"><input type="radio" name="fe_fare_mode" value="85折" onchange="onFareEditModeChange()"> 85折</label>
+        <label class="io-radio-chip"><input type="radio" name="fe_fare_mode" value="9折" onchange="onFareEditModeChange()"> 9折</label>
+        <label class="io-radio-chip"><input type="radio" name="fe_fare_mode" value="正價" onchange="onFareEditModeChange()"> 正價</label>
+        <label class="io-radio-chip"><input type="radio" name="fe_fare_mode" value="正價加錢" onchange="onFareEditModeChange()"> 正價加錢</label>
+        <label class="io-radio-chip"><input type="radio" name="fe_fare_mode" value="一口價" checked onchange="onFareEditModeChange()"> 一口價</label>
+      </div>
+      <div id="fe-surcharge-box" class="io-sub-input-box hidden">
+        <span style="font-weight:900; color:var(--fare-color); white-space:nowrap;">正價 + HK$</span>
+        <input type="tel" id="fe-surcharge-input" inputmode="numeric" pattern="[0-9]*" maxlength="4" placeholder="輸入加錢銀碼（例：50）" oninput="this.value=this.value.replace(/\D/g,'');">
+      </div>
+      <div id="fe-fixed-fare-box" class="io-sub-input-box">
+        <span style="font-weight:900; color:var(--fare-color); white-space:nowrap;">一口價 HK$</span>
+        <input type="tel" id="fe-fixed-fare-input" inputmode="numeric" pattern="[0-9]*" maxlength="5" placeholder="輸入銀碼（最少 100）" oninput="this.value=this.value.replace(/\D/g,'');">
+      </div>
+      <div id="fe-error-msg" class="login-error-text" style="margin-bottom:0;"></div>
+      <div class="pin-modal-actions" style="margin-top:4px;">
+        <button type="button" class="btn-secondary" style="flex:1;" onclick="closeFareEditModal()">取消</button>
+        <button type="button" id="fe-submit-btn" class="btn-primary" style="flex:1; margin-top:0;" onclick="submitFareEdit()">確認修改</button>
       </div>
     </div>
   </div>
