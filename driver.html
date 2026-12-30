@@ -1121,13 +1121,16 @@
     width: 100%;
     max-width: 100%;
   }
-  #io-booking-datetime-wrap .io-grid-2 {
+  #io-booking-datetime-wrap .io-grid-2,
+  #convert-booking-modal-backdrop .io-grid-2 {
     display: grid;
     grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.85fr);
     gap: 8px;
   }
   #io-booking-datetime-wrap input[type="date"],
-  #io-booking-datetime-wrap input[type="time"] {
+  #io-booking-datetime-wrap input[type="time"],
+  #convert-booking-modal-backdrop input[type="date"],
+  #convert-booking-modal-backdrop input[type="time"] {
     display: block;
     width: 100%;
     min-width: 0;
@@ -1799,7 +1802,7 @@
     </div>
   </div>
 
-  <div id="io-flight-select-backdrop" class="dispatch-modal-backdrop hidden" onclick="handleInternalFlightSelectBackdropClick(event)">
+  <div id="io-flight-select-backdrop" class="dispatch-modal-backdrop hidden" style="z-index:9996;" onclick="handleInternalFlightSelectBackdropClick(event)">
     <div class="dispatch-modal" onclick="event.stopPropagation()">
       <div class="dispatch-modal-header">
         <span><i class="fa-solid fa-plane-arrival"></i> 選擇抵港航班時間</span>
