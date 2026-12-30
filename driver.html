@@ -1783,6 +1783,10 @@
           <span><i class="fa-solid fa-sack-dollar"></i> 修改收費模式</span>
           <span>改一口價／加錢</span>
         </button>
+        <button type="button" id="manage-convert-booking-btn" class="manage-choice-btn shipped hidden" onclick="manageTriggerConvertToBooking()">
+          <span><i class="fa-solid fa-calendar-plus"></i> 轉為預約單</span>
+          <span>即時單改預約</span>
+        </button>
         <button type="button" class="manage-choice-btn complete" onclick="manageTriggerComplete()">
           <span><i class="fa-solid fa-check"></i> 完成</span>
           <span>標記已完成</span>
@@ -1802,6 +1806,55 @@
         <button type="button" class="btn-secondary" onclick="closeInternalFlightSelectModal()" style="padding:4px 10px;">關閉</button>
       </div>
       <div id="io-flight-options-list" class="dispatch-driver-list"></div>
+    </div>
+  </div>
+
+  <div id="convert-booking-modal-backdrop" class="dispatch-modal-backdrop hidden" onclick="handleConvertBookingBackdropClick(event)">
+    <div class="dispatch-modal" onclick="event.stopPropagation()">
+      <div class="dispatch-modal-header">
+        <span><i class="fa-solid fa-calendar-plus"></i> 轉為預約單 <span id="cb-target-order-id" style="color:var(--fare-color);"></span></span>
+        <button type="button" class="btn-secondary" onclick="closeConvertBookingModal()" style="padding:4px 10px;">關閉</button>
+      </div>
+      <div id="cb-route-summary" style="font-size:0.9rem; font-weight:800; color:var(--text-secondary); background:var(--sub-bg); border:1px solid var(--border-color); border-radius:10px; padding:8px 10px;"></div>
+      <div class="form-group hidden" id="cb-flight-group" style="margin-bottom:0;">
+        <label for="cb-flight">航班編號（選填）</label>
+        <div style="display:flex; gap:8px; align-items:stretch;">
+          <input
+            type="text"
+            id="cb-flight"
+            class="form-input"
+            style="flex:1; min-width:0;"
+            placeholder="例：CX250"
+            oninput="this.value=this.value.toUpperCase().replace(/[^A-Z0-9]/g,'');"
+            onkeydown="if(event.key==='Enter'){event.preventDefault(); lookupConvertFlightArrival();}"
+          >
+          <button
+            type="button"
+            id="cb-flight-lookup-btn"
+            class="io-tool-btn"
+            style="flex-shrink:0; padding:0 14px; border-color:var(--brand-yellow); color:var(--fare-color);"
+            onclick="lookupConvertFlightArrival()"
+          >
+            <i class="fa-solid fa-magnifying-glass"></i> 查詢
+          </button>
+        </div>
+        <div id="cb-flight-lookup-msg" class="io-phone-helper hidden"></div>
+      </div>
+      <div class="io-grid-2" style="grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.85fr); gap:8px;">
+        <div class="form-group" style="margin-bottom:0;">
+          <label for="cb-date">用車日期 *</label>
+          <input type="date" id="cb-date" class="form-input" style="padding:11px 8px; font-size:0.92rem; text-align:center;">
+        </div>
+        <div class="form-group" style="margin-bottom:0;">
+          <label for="cb-time" id="cb-time-label">用車時間 *</label>
+          <input type="time" id="cb-time" class="form-input" style="padding:11px 8px; font-size:0.92rem; text-align:center;">
+        </div>
+      </div>
+      <div id="cb-error-msg" class="login-error-text" style="margin-bottom:0;"></div>
+      <div class="pin-modal-actions" style="margin-top:4px;">
+        <button type="button" class="btn-secondary" style="flex:1;" onclick="closeConvertBookingModal()">取消</button>
+        <button type="button" id="cb-submit-btn" class="btn-primary" style="flex:1; margin-top:0;" onclick="submitConvertToBooking()">確認轉為預約單</button>
+      </div>
     </div>
   </div>
 

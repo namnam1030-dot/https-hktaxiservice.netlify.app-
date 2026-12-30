@@ -3951,6 +3951,13 @@ function openManageModal(bookingId, targetKind = 'instant', bookingCode = '', ev
     shippedBtn.disabled = false;
   }
 
+  const convertBtn = document.getElementById('manage-convert-booking-btn');
+  if (convertBtn) {
+    const showConvert = activeManageTargetKind === 'instant';
+    convertBtn.classList.toggle('hidden', !showConvert);
+    convertBtn.disabled = !showConvert;
+  }
+
   const backdrop = document.getElementById('manage-modal-backdrop');
   const idEl = document.getElementById('manage-target-order-id');
   if (!backdrop) return;
@@ -11210,7 +11217,19 @@ function handleInternalFlightSelectBackdropClick(event) {
   }
 }
 
+let _activeFlightSelectTarget = 'internal';
+
 function applyInternalFlightSelection(dateStr, timeHHMM) {
+  if (_activeFlightSelectTarget === 'convert') {
+    const dateEl = document.getElementById('cb-date');
+    const timeEl = document.getElementById('cb-time');
+    if (dateEl && dateStr) dateEl.value = dateStr;
+    if (timeEl && timeHHMM) timeEl.value = timeHHMM;
+    closeInternalFlightSelectModal();
+    showConvertFlightMsg(`已自動填入降落時間：${dateStr} ${timeHHMM}`, 'ok');
+    _activeFlightSelectTarget = 'internal';
+    return;
+  }
   const dateEl = document.getElementById('io-date');
   const timeEl = document.getElementById('io-time');
   if (dateEl && dateStr) dateEl.value = dateStr;
@@ -11220,6 +11239,7 @@ function applyInternalFlightSelection(dateStr, timeHHMM) {
 }
 
 async function lookupInternalFlightArrival() {
+  _activeFlightSelectTarget = 'internal';
   const flightInp = document.getElementById('io-flight');
   const btn = document.getElementById('io-flight-lookup-btn');
   const flightNo = String(flightInp?.value || '').trim().toUpperCase();
@@ -11442,3 +11462,400 @@ window.closeFareEditModal = closeFareEditModal;
 window.handleFareEditBackdropClick = handleFareEditBackdropClick;
 window.onFareEditModeChange = onFareEditModeChange;
 window.submitFareEdit = submitFareEdit;
+
+
+/* ===== 即時單轉為預約單 ===== */
+let activeConvertOrderId = '';
+let isSubmittingConvertToBooking = false;
+
+function showConvertFlightMsg(msg, tone = 'info') {
+  const el = document.getElementById('cb-flight-lookup-msg');
+  if (!el) return;
+  if (!msg) {
+    el.textContent = '';
+    el.classList.add('hidden');
+    return;
+  }
+  el.textContent = msg;
+  el.style.color = tone === 'err' ? 'var(--red)' : (tone === 'ok' ? 'var(--green)' : 'var(--fare-color)');
+  el.classList.remove('hidden');
+}
+
+function manageTriggerConvertToBooking() {
+  const id = activeManageBookingCode || activeManageBookingId;
+  const kind = activeManageTargetKind;
+  closeManageModal();
+  if (kind !== 'instant' || !id) return;
+  openConvertBookingModal(id);
+}
+
+function openConvertBookingModal(bookingId) {
+  if (!isCurrentUserAdmin()) return;
+  const targetStr = String(bookingId || '').trim().replace(/^#/, '');
+  const ord = (Array.isArray(orders) ? orders : []).find(o => {
+    const oCode = String(o?.bookingId || o?.booking_id || o?.id || '').trim().replace(/^#/, '');
+    return targetStr && oCode === targetStr;
+  });
+  if (!ord) {
+    alert('搵唔到該筆即時訂單');
+    return;
+  }
+
+  activeConvertOrderId = targetStr;
+  const backdrop = document.getElementById('convert-booking-modal-backdrop');
+  const idEl = document.getElementById('cb-target-order-id');
+  const routeEl = document.getElementById('cb-route-summary');
+  const flightGroup = document.getElementById('cb-flight-group');
+  const flightInp = document.getElementById('cb-flight');
+  const dateEl = document.getElementById('cb-date');
+  const timeEl = document.getElementById('cb-time');
+  const timeLabelEl = document.getElementById('cb-time-label');
+  const errEl = document.getElementById('cb-error-msg');
+
+  if (idEl) idEl.textContent = `#${targetStr}`;
+  if (routeEl) {
+    const dropDisp = formatDropoffDisplay(ord);
+    routeEl.textContent = `🚕 ${ord.pickup || '-'} → ${dropDisp || '-'}`;
+  }
+  if (errEl) errEl.textContent = '';
+  showConvertFlightMsg('');
+
+  const isAirportPickup = /機場|机场|客運大樓|airport|hkia|\bT1\b/i.test(String(ord.pickup || ''));
+  if (flightGroup) flightGroup.classList.toggle('hidden', !isAirportPickup);
+  if (flightInp) flightInp.value = String(ord.flightNo || ord.flight_no || '').trim().toUpperCase();
+  if (timeLabelEl) timeLabelEl.textContent = isAirportPickup ? '降落時間 *' : '用車時間 *';
+
+  const defaultDt = new Date(Date.now() + 30 * 60 * 1000);
+  const hkParts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Hong_Kong',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  }).formatToParts(defaultDt);
+  const pMap = {};
+  hkParts.forEach(p => { pMap[p.type] = p.value; });
+  const hh = pMap.hour === '24' ? '00' : pMap.hour;
+  if (dateEl) dateEl.value = `${pMap.year}-${pMap.month}-${pMap.day}`;
+  if (timeEl) timeEl.value = `${hh}:${pMap.minute}`;
+
+  if (backdrop) backdrop.classList.remove('hidden');
+}
+
+function closeConvertBookingModal() {
+  activeConvertOrderId = '';
+  const backdrop = document.getElementById('convert-booking-modal-backdrop');
+  if (backdrop) backdrop.classList.add('hidden');
+  const errEl = document.getElementById('cb-error-msg');
+  if (errEl) errEl.textContent = '';
+  showConvertFlightMsg('');
+}
+
+function handleConvertBookingBackdropClick(event) {
+  if (event.target && event.target.id === 'convert-booking-modal-backdrop') {
+    closeConvertBookingModal();
+  }
+}
+
+async function lookupConvertFlightArrival() {
+  _activeFlightSelectTarget = 'convert';
+  const flightInp = document.getElementById('cb-flight');
+  const btn = document.getElementById('cb-flight-lookup-btn');
+  const flightNo = String(flightInp?.value || '').trim().toUpperCase();
+
+  showConvertFlightMsg('');
+  if (!flightNo) {
+    showConvertFlightMsg('請先輸入航班編號（例：CX250）', 'warn');
+    if (flightInp) flightInp.focus();
+    return;
+  }
+
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 查詢中';
+  }
+
+  try {
+    const res = await fetch('/.netlify/functions/get-flight-arrival', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ flightNo })
+    });
+    const text = await res.text();
+    let data = {};
+    try { data = JSON.parse(text); } catch (e) { throw new Error('INVALID_RESPONSE'); }
+
+    if (data.success && Array.isArray(data.flights) && data.flights.length > 0) {
+      const listEl = document.getElementById('io-flight-options-list');
+      const backdrop = document.getElementById('io-flight-select-backdrop');
+      if (listEl && backdrop) {
+        listEl.innerHTML = '';
+        data.flights.forEach((f) => {
+          const itemBtn = document.createElement('button');
+          itemBtn.type = 'button';
+          itemBtn.className = 'dispatch-driver-item';
+          itemBtn.onclick = () => applyInternalFlightSelection(f.date, f.timeHHMM);
+          let statusText = f.status || '';
+          if (statusText === 'Scheduled') statusText = '預計按時';
+          else if (statusText === 'Arrived') statusText = '已抵港';
+          else if (statusText === 'Delayed') statusText = '延誤';
+          itemBtn.innerHTML = `
+            <div>
+              <div class="dispatch-driver-name">${escapeDriverHtml(f.date || '')}</div>
+              <div class="dispatch-driver-meta">${escapeDriverHtml(statusText || '抵港航班')}</div>
+            </div>
+            <span class="dispatch-phone-tag" style="font-size:1.05rem;">${escapeDriverHtml(f.timeHHMM || '')}</span>
+          `;
+          listEl.appendChild(itemBtn);
+        });
+        backdrop.classList.remove('hidden');
+      } else {
+        const first = data.flights[0];
+        applyInternalFlightSelection(first.date, first.timeHHMM);
+      }
+    } else {
+      showConvertFlightMsg(data.message || '查無抵港航班資料，請手動選擇日期及時間。', 'warn');
+    }
+  } catch (e) {
+    showConvertFlightMsg('查詢航班失敗，請手動選擇日期及時間。', 'err');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = '<i class="fa-solid fa-magnifying-glass"></i> 查詢';
+    }
+  }
+}
+
+async function submitConvertToBooking() {
+  if (isSubmittingConvertToBooking || !currentUser || !isCurrentUserAdmin()) return;
+  const targetStr = String(activeConvertOrderId || '').trim().replace(/^#/, '');
+  const errEl = document.getElementById('cb-error-msg');
+  const setErr = (msg) => { if (errEl) errEl.textContent = msg || ''; };
+  setErr('');
+
+  const ord = (Array.isArray(orders) ? orders : []).find(o => {
+    const oCode = String(o?.bookingId || o?.booking_id || o?.id || '').trim().replace(/^#/, '');
+    return targetStr && oCode === targetStr;
+  });
+  if (!ord) {
+    setErr('搵唔到該筆即時訂單，請刷新後再試');
+    return;
+  }
+
+  const date = String(document.getElementById('cb-date')?.value || '').trim();
+  const time = String(document.getElementById('cb-time')?.value || '').trim();
+  const flightNo = String(document.getElementById('cb-flight')?.value || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+  if (!date || !time) {
+    setErr('請填寫用車日期及時間');
+    return;
+  }
+  const normTime = time.length === 5 ? `${time}:00` : time;
+  const bookingMs = Date.parse(`${date}T${normTime}+08:00`);
+  if (!Number.isFinite(bookingMs) || bookingMs < Date.now() + 15 * 60 * 1000) {
+    setErr('預約時間必須為 15 分鐘後');
+    return;
+  }
+
+  const pickup = String(ord.pickup || '').trim();
+  const dropoff = String(ord.dropoff || '').trim();
+  const stopsArr = extractStops(ord);
+  const stopoverTexts = stopsArr.map((s, i) => `中途站${i + 1}: ${s}`);
+  const tunnel = extractTunnel(ord);
+  const tunnelText = tunnel ? ` （${tunnel}）` : '';
+  const tunnelNoteForDb = tunnel || '無';
+  const passengers = String(ord.passengers && ord.passengers !== '-' ? ord.passengers : '1 人').trim();
+  const luggages = String(ord.luggages && ord.luggages !== '-' ? ord.luggages : '0 件').trim();
+  const hasPet = Boolean(ord.hasPet === true || ord.has_pet === true);
+  const hasWheelchair = Boolean(ord.hasWheelchair === true || ord.has_wheelchair === true);
+  const isWechat = Boolean(ord.isWechatCustomer === true || ord.is_wechat_customer === true);
+  const phone = cleanHkPhoneDigits(ord.customerPhone || ord.phone) || String(ord.customerPhone || ord.phone || '').trim();
+  const contactDisplay = extractCustomerDisplayName(ord);
+  const carDisplayText = String(ord.carType || ord.car_type || '接受混能以上任何車款').trim();
+  const paymentStr = String(ord.payments || ord.paymentMethod || ord.payment_method || '').trim();
+  const remarks = extractRemarks(ord);
+
+  const fareModeRaw = extractFareMode(ord);
+  const isFixedFareFlag = Boolean(ord.isFixedFare === true || /一口價/i.test(fareModeRaw));
+  const estFareNum = Number(String(ord.estimatedFare ?? ord.estimated_fare ?? '').replace(/[^\d.]/g, '')) || 0;
+  const fixedFareAmt = isFixedFareFlag ? estFareNum : 0;
+  const surchargeMatch = fareModeRaw.match(/正價\+\$?(\d+)/);
+  const surchargeAmt = surchargeMatch ? (parseInt(surchargeMatch[1], 10) || 0) : 0;
+
+  let feeModeLabel = fareModeRaw || '正價按錶收費';
+  let selectedFareModeVal = 'normal';
+  if (fareModeRaw === '85折') { feeModeLabel = '八五折優惠'; selectedFareModeVal = 'discount'; }
+  else if (fareModeRaw === '9折') { feeModeLabel = '九折優惠'; selectedFareModeVal = 'discount'; }
+  else if (fareModeRaw === '正價') { feeModeLabel = '正價按錶收費'; selectedFareModeVal = 'normal'; }
+  else if (isFixedFareFlag) { feeModeLabel = '一口價'; selectedFareModeVal = 'normal'; }
+
+  const hidePaxLine = (/^(?:1(?:\s*(?:人|位|pax|person))?|一人|一位)$/i.test(passengers) && isMeaninglessValue(luggages) && !hasPet && !hasWheelchair);
+  const timeLabel = flightNo ? '降落時間' : '時間';
+
+  const msgLines = [`📍 起點：${pickup}`];
+  stopoverTexts.forEach(s => msgLines.push(`🛑 ${s}`));
+  msgLines.push(`🏁 終點：${dropoff}${tunnelText}`);
+  if (flightNo) msgLines.push(`✈️ 航班編號：${flightNo}`);
+  msgLines.push(`📅 日期：${date}`);
+  msgLines.push(`⏰ ${timeLabel}：${time}`);
+  if (!hidePaxLine) msgLines.push(`👥 人數：${passengers}`);
+  if (!isMeaninglessValue(luggages)) msgLines.push(`🧳 行李件數：${luggages}`);
+  if (hasPet) msgLines.push('🐶 寵物：✅');
+  if (hasWheelchair) msgLines.push('♿️ 輪椅放置尾箱：✅');
+  if (contactDisplay) msgLines.push(`👤 聯絡人：${contactDisplay}`);
+  if (phone) msgLines.push(`📞 電話：${phone}`);
+  msgLines.push(`🚘 預約車款：${carDisplayText}`);
+  if (paymentStr && !['現金', 'Cash'].includes(paymentStr)) msgLines.push(`💳 付款方式：${paymentStr}`);
+  if (isFixedFareFlag && fixedFareAmt > 0) {
+    msgLines.push(`💰 一口價：HK$${fixedFareAmt}`);
+    msgLines.push('🔒 如需修改或取消訂單，請直接聯絡客服');
+  } else {
+    msgLines.push(`💎 收費模式：${feeModeLabel}`);
+  }
+  if (remarks) msgLines.push(`📝 備注：${remarks}`);
+  if (isWechat) msgLines.push('💚 備注：微訊客戶');
+  const customerMessage = msgLines.join('\n');
+
+  const dcLines = [];
+  if (stopsArr.length > 0) {
+    const stopsText = stopsArr.length === 1 ? stopsArr[0] : stopsArr.map((s, i) => `${i + 1}.${s}`).join(' ');
+    dcLines.push(`🛑有中途站 （經 ${stopsText}）`);
+  }
+  dcLines.push(`🚕 ${pickup} → ${dropoff}${tunnelText}`);
+  if (flightNo) dcLines.push(`✈️ 航班：${flightNo}`);
+  const dObj = new Date(date);
+  const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+  dcLines.push(`📅 ${date}（${weekdays[dObj.getDay()] || ''}）⏰ ${timeLabel} ${time}`);
+  if (!hidePaxLine) {
+    let paxLine = `👥 ${passengers}`;
+    if (!isMeaninglessValue(luggages)) paxLine += ` | 🧳 ${luggages}`;
+    if (hasPet) paxLine += ' | 🐶';
+    if (hasWheelchair) paxLine += ' | ♿';
+    dcLines.push(paxLine);
+  }
+  const pLinks = formatPhoneForLinks(phone);
+  const phoneDcToken = `📞 **[${phone}](tel:${pLinks.tel || phone})** | [WhatsApp](<https://wa.me/${pLinks.wa || phone.replace(/\D/g, '')}>)`;
+  dcLines.push(contactDisplay ? `👤 ${contactDisplay} | ${phoneDcToken}` : phoneDcToken);
+  dcLines.push(`🚘 ${carDisplayText}`);
+  if (paymentStr && !['現金', 'Cash'].includes(paymentStr)) dcLines.push(`💳 ${paymentStr}`);
+  if (isFixedFareFlag && fixedFareAmt > 0) {
+    dcLines.push(`💰 **一口價：HK$${fixedFareAmt}**`);
+  } else if (surchargeAmt > 0) {
+    dcLines.push(`💎 💯正價+$${surchargeAmt}`);
+  } else if (fareModeRaw === '正價') {
+    dcLines.push('💎 💯正價');
+  } else {
+    dcLines.push(`💎 ${fareModeRaw || feeModeLabel}`);
+  }
+  if (remarks) dcLines.push(`📝 備注：${remarks}`);
+  if (isWechat) dcLines.push('💚 備注：微訊客戶');
+  dcLines.push('');
+  dcLines.push('🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴');
+  const fullMessage = dcLines.join('\n');
+
+  const payload = {
+    pickup,
+    stopover: stopoverTexts.join(' / '),
+    stopoverTexts,
+    dropoff,
+    date,
+    time,
+    timeFormatted: time,
+    passengers,
+    luggages,
+    hasPet,
+    hasWheelchair,
+    remarks,
+    surname: contactDisplay,
+    title: '',
+    phone,
+    paymentMethod: paymentStr,
+    carType: carDisplayText,
+    totalFare: isFixedFareFlag ? fixedFareAmt : estFareNum,
+    flightNo,
+    upgradeOption: carDisplayText,
+    feeMode: feeModeLabel,
+    isFixedFare: isFixedFareFlag,
+    fixedFareAmount: fixedFareAmt,
+    isMinimumCharge: false,
+    minimumChargeTotal: 0,
+    surcharge: surchargeAmt,
+    tunnelFee: 0,
+    tunnelNote: tunnelNoteForDb,
+    fullMessage,
+    customerMessage,
+    orderType: 'booking',
+    isWechatCustomer: isWechat,
+    currentBaseFare: 0,
+    currentTunnelFee: 0,
+    selectedFareMode: selectedFareModeVal,
+    selectedCarName: carDisplayText,
+    isStaffOrder: true,
+    isInternalBooking: true,
+    isConvertedFromInstant: true,
+    staffUserId: currentUser.id,
+    staffName: currentUser.name || '管理員'
+  };
+
+  const submitBtn = document.getElementById('cb-submit-btn');
+  isSubmittingConvertToBooking = true;
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 轉換中…';
+  }
+  setGlobalBusy('convert_booking', `正在將即時單 #${targetStr} 轉為預約單…`);
+
+  try {
+    const res = await fetch('/.netlify/functions/booking', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.success === false) {
+      setErr(data.error || '建立預約單失敗，請稍後再試');
+      return;
+    }
+
+    // 預約單建立成功後，自動取消原本張即時單（標註為「即時單轉預約單」）
+    try {
+      await fetch(DISPATCH_API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'cancel',
+          adminId: currentUser.id,
+          cancelledBy: '即時單轉預約單',
+          cancelOperator: '即時單轉預約單',
+          bookingId: targetStr
+        })
+      });
+    } catch (cancelErr) {
+      console.warn('轉預約後取消原即時單失敗', cancelErr);
+    }
+
+    const newBookingId = String(data.bookingId || '').trim();
+    closeConvertBookingModal();
+    await refreshOrders();
+    switchTab('bookings');
+    showSuccessToast(newBookingId ? `已轉為預約單 #${newBookingId}` : '已成功轉為預約單');
+  } catch (e) {
+    setErr('網絡連線失敗，請稍後再試');
+  } finally {
+    isSubmittingConvertToBooking = false;
+    setGlobalBusy('convert_booking', '');
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.textContent = '確認轉為預約單';
+    }
+  }
+}
+
+window.manageTriggerConvertToBooking = manageTriggerConvertToBooking;
+window.openConvertBookingModal = openConvertBookingModal;
+window.closeConvertBookingModal = closeConvertBookingModal;
+window.handleConvertBookingBackdropClick = handleConvertBookingBackdropClick;
+window.lookupConvertFlightArrival = lookupConvertFlightArrival;
+window.submitConvertToBooking = submitConvertToBooking;
