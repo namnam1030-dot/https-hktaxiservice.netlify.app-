@@ -1679,9 +1679,11 @@ function formatCalendarBookingEvent(ev) {
     dropoff,
     stopovers,
     carType: priv.carDisplayText || priv.carType || priv.selectedCarName || '',
-    fareMode,
-    discountMode: fareMode,
-    selectedFareMode: fareMode,
+    fareMode: (priv.isFixedFare === 'true' || /一口價/i.test(fareMode)) ? '一口價' : fareMode,
+    discountMode: (priv.isFixedFare === 'true' || /一口價/i.test(fareMode)) ? '一口價' : fareMode,
+    selectedFareMode: (priv.isFixedFare === 'true' || /一口價/i.test(fareMode)) ? '一口價' : fareMode,
+    isFixedFare: Boolean(priv.isFixedFare === 'true' || /一口價/i.test(fareMode)),
+    fixedFareAmount: (priv.isFixedFare === 'true' || /一口價/i.test(fareMode)) ? (Number(priv.fixedFareAmount || estimatedFare || 0) || 0) : 0,
     customerMessage: priv.customerMessage || priv.summaryText || '',
     estimatedFare,
     tunnelNote: resolvedTunnelNote,
@@ -2112,10 +2114,15 @@ async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {}, r
         ...(patch.driverContactRemSent !== undefined ? { driverContactRemSent: patch.driverContactRemSent === null ? null : String(patch.driverContactRemSent) } : {}),
         ...(patch.driverContactRemLastSentAt !== undefined ? { driverContactRemLastSentAt: patch.driverContactRemLastSentAt === null ? null : String(patch.driverContactRemLastSentAt) } : {}),
         ...(patch.driverContactRemCount !== undefined ? { driverContactRemCount: patch.driverContactRemCount === null ? null : String(patch.driverContactRemCount) } : {}),
+        ...(patch.fareMode !== undefined ? { fareMode: patch.fareMode === null ? null : String(patch.fareMode) } : {}),
+        ...(patch.estimatedFare !== undefined ? { estimatedFare: patch.estimatedFare === null ? null : String(patch.estimatedFare) } : {}),
+        ...(patch.isFixedFare !== undefined ? { isFixedFare: patch.isFixedFare === null ? null : String(patch.isFixedFare) } : {}),
+        ...(patch.lastEditedBy !== undefined ? { lastEditedBy: patch.lastEditedBy === null ? null : String(patch.lastEditedBy) } : {}),
+        ...(patch.lastEditedAt !== undefined ? { lastEditedAt: patch.lastEditedAt === null ? null : String(patch.lastEditedAt) } : {}),
         ...(serializedLogs ? { dispatchLogs: serializedLogs } : {})
       };
 
-  let nextDescription = targetEvent.description || '';
+  let nextDescription = patch._updatedDescription !== undefined ? String(patch._updatedDescription || '') : (targetEvent.description || '');
   const assignTagRegex = /\n?[\[［](?:已指派司機|已指派|已接手跟進)[^\]］]*[\]］]/g;
   if (patch.dispatchStatus === 'assigned' && patch.assignedDriverName) {
     const isAdminFollow = patch.claimedByAdmin === 'true' || patch.claimedByAdmin === true;
@@ -4012,6 +4019,7 @@ exports.handler = async function (event) {
     ]
       .filter(Boolean)
       .join(' ');
+    if (/一口價/i.test(combined)) return '一口價';
     if (/八五\s*折|85\s*折|\b0\.85\b/i.test(combined)) return '85折';
     if (/九\s*折|9\s*折|\b0\.9\b/i.test(combined)) return '9折';
     if (/最低消費|最低/i.test(combined)) return '最低消費';
@@ -4323,6 +4331,7 @@ exports.handler = async function (event) {
       fareMode,
       discountMode: fareMode,
       selectedFareMode: fareMode,
+      isFixedFare: /一口價/i.test(String(fareMode || '')),
       customerMessage: (!isAdmin && (statusBucket === 'completed' || statusBucket === 'cancelled')) ? stripPassengerContactLinesForDriver(customerMessage) : customerMessage,
       estimatedFare: row.estimated_fare,
       tunnelNote: row.tunnel_note || '無',
@@ -4773,6 +4782,18 @@ exports.handler = async function (event) {
           };
         }
 
+        const isFixedFareBk = Boolean(formattedBk.isFixedFare || priv.isFixedFare === 'true' || /一口價/i.test(String(priv.feeMode || priv.fareMode || '')));
+        if (isFixedFareBk) {
+          return {
+            statusCode: 409,
+            headers,
+            body: JSON.stringify({
+              success: false,
+              fixedFareLocked: true,
+              error: '如需修改或取消訂單，請直接聯絡客服'
+            })
+          };
+        }
         const isShippedBk = Boolean(formattedBk.shipped || bkStatusLower === 'shipped' || priv.shippedAt || priv.shippedByName);
         const isContactedBk = Boolean(
           (formattedBk.contacted || bkStatusLower === 'contacted' || priv.contactedAt || priv.contactedByName) &&
@@ -5938,6 +5959,17 @@ exports.handler = async function (event) {
         const existingRow = Array.isArray(existingRows) ? existingRows[0] : null;
         let wasInstantAdminFollow = false;
         if (existingRow) {
+          if (/一口價/i.test(String(existingRow.fare_mode || existingRow.discount_mode || ''))) {
+            return {
+              statusCode: 409,
+              headers,
+              body: JSON.stringify({
+                success: false,
+                fixedFareLocked: true,
+                error: '如需修改或取消訂單，請直接聯絡客服'
+              })
+            };
+          }
           const instStatusLower = String(existingRow.status || '').trim().toLowerCase();
           const instIsShipped = Boolean(existingRow.shipped_at || instStatusLower === 'shipped');
           const instIsDriverMatched = Boolean(existingRow.matched_at || ['matched', 'driver_matched', 'paired'].includes(instStatusLower));
@@ -6421,6 +6453,61 @@ exports.handler = async function (event) {
               text: prevName ? `已放出 · ${actorName}（${prevName}）` : `已放出 · ${actorName}`
             }
           };
+        } else if (subAction === 'update_fare') {
+          const fareEvCheck = await findCalendarBookingEvent({ eventId: body.eventId, bookingId }).catch(() => null);
+          if (!fareEvCheck) {
+            return {
+              statusCode: 404,
+              headers,
+              body: JSON.stringify({ success: false, error: '搵唔到對應嘅預約單' })
+            };
+          }
+          if (!canAccountAccessOrder(adminAuth.adminUser, isTestOrderEntity(fareEvCheck), ALLOW_TEST_TO_PROD)) {
+            return {
+              statusCode: 403,
+              headers,
+              body: JSON.stringify({ success: false, error: '測試帳戶與正式帳戶不可交叉操作預約單' })
+            };
+          }
+          const rawFareMode = String(body.fareMode || '').trim();
+          const isFixed = Boolean(body.isFixedFare === true || body.isFixedFare === 'true' || /一口價/i.test(rawFareMode));
+          const parsedFareNum = Number(String(body.estimatedFare ?? '').replace(/[^\d.]/g, ''));
+          if (!rawFareMode) {
+            return { statusCode: 400, headers, body: JSON.stringify({ success: false, error: '請選擇收費模式' }) };
+          }
+          if (isFixed && (!Number.isFinite(parsedFareNum) || parsedFareNum < 100)) {
+            return { statusCode: 400, headers, body: JSON.stringify({ success: false, error: '一口價銀碼最少為 HK$100' }) };
+          }
+          const nowEditIso = new Date().toISOString();
+          const cleanFareMode = isFixed ? '一口價' : rawFareMode;
+          const nextEstimatedFare = isFixed ? String(Math.round(parsedFareNum)) : '';
+          const fareLine = isFixed
+            ? `💰 一口價：HK$${nextEstimatedFare}`
+            : `💎 收費模式：${cleanFareMode}`;
+          const prevDesc = String(fareEvCheck.description || '');
+          const descLines = prevDesc.split(/\r?\n/).filter(l => {
+            const t = l.trim();
+            return !/^(?:💰\s*(?:一口價|Fixed Fare|預計車費總額|Estimated Total|收費模式：最低消費)|💎\s*(?:收費模式|Pricing|八五折優惠|九折優惠))/i.test(t);
+          });
+          descLines.push(fareLine);
+          const nextDesc = descLines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+          patch = {
+            fareMode: cleanFareMode,
+            estimatedFare: nextEstimatedFare,
+            isFixedFare: isFixed ? 'true' : 'false',
+            lastEditedBy: actorName,
+            lastEditedAt: nowEditIso,
+            _updatedDescription: nextDesc,
+            _logEntry: {
+              kind: 'edit',
+              by: actorName,
+              from: null,
+              to: null,
+              at: nowEditIso,
+              timeLabel: formatTimeHK(nowEditIso),
+              text: `已修改收費 · ${actorName} → ${isFixed ? `一口價 HK$${nextEstimatedFare}` : cleanFareMode}`
+            }
+          };
         } else if (subAction === 'shipped') {
           const shipEvCheck = await findCalendarBookingEvent({ eventId: body.eventId, bookingId }).catch(() => null);
           if (shipEvCheck && !canAccountAccessOrder(adminAuth.adminUser, isTestOrderEntity(shipEvCheck), ALLOW_TEST_TO_PROD)) {
@@ -6758,6 +6845,96 @@ exports.handler = async function (event) {
           body: JSON.stringify({
             success: true,
             order: formatOrderForRole(mergedUpdatedRow, 'admin')
+          })
+        };
+      }
+
+      if (action === 'update_fare') {
+        const cleanBookingId = String(bookingId || '').trim().replace(/^#/, '');
+        const currentRows = await sbRequest(
+          `instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}&limit=1`
+        ).catch(() => []);
+        const currentOrder = Array.isArray(currentRows) ? currentRows[0] : null;
+        if (!currentOrder) {
+          return {
+            statusCode: 404,
+            headers,
+            body: JSON.stringify({ success: false, error: '搵唔到該訂單' })
+          };
+        }
+        if (!canAccountAccessOrder(adminAuth.adminUser, isTestOrderEntity(currentOrder), ALLOW_TEST_TO_PROD)) {
+          return {
+            statusCode: 403,
+            headers,
+            body: JSON.stringify({ success: false, error: '測試帳戶與正式帳戶不可交叉操作訂單' })
+          };
+        }
+        const rawFareMode = String(body.fareMode || '').trim();
+        const isFixed = Boolean(body.isFixedFare === true || body.isFixedFare === 'true' || /一口價/i.test(rawFareMode));
+        const parsedFareNum = Number(String(body.estimatedFare ?? '').replace(/[^\d.]/g, ''));
+        if (!rawFareMode) {
+          return { statusCode: 400, headers, body: JSON.stringify({ success: false, error: '請選擇收費模式' }) };
+        }
+        if (isFixed && (!Number.isFinite(parsedFareNum) || parsedFareNum < 100)) {
+          return { statusCode: 400, headers, body: JSON.stringify({ success: false, error: '一口價銀碼最少為 HK$100' }) };
+        }
+        const actorName = String(adminAuth.adminUser?.display_name || adminAuth.adminUser?.login_code || '管理員').trim();
+        const nowEditIso = new Date().toISOString();
+        const cleanFareMode = isFixed ? '一口價' : rawFareMode;
+        const nextEstimatedFare = isFixed ? Math.round(parsedFareNum) : (currentOrder.estimated_fare || null);
+        const fareLine = isFixed
+          ? `💰 一口價：HK$${Math.round(parsedFareNum)}`
+          : `💎 收費模式：${cleanFareMode}`;
+        const prevMsg = String(currentOrder.customer_message || '');
+        const msgLines = prevMsg ? prevMsg.split(/\r?\n/).filter(l => {
+          const t = l.trim();
+          return !/^(?:💰\s*(?:一口價|Fixed Fare|預計車費總額|Estimated Total|收費模式：最低消費)|💎\s*(?:收費模式|Pricing|八五折優惠|九折優惠))/i.test(t);
+        }) : [];
+        msgLines.push(fareLine);
+        const nextMsg = msgLines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+        const prevLogs = Array.isArray(currentOrder.reassignment_logs) ? currentOrder.reassignment_logs : [];
+        const editLog = {
+          kind: 'edit',
+          by: actorName,
+          from: null,
+          to: null,
+          at: nowEditIso,
+          timeLabel: formatTimeHK(nowEditIso),
+          text: `已修改收費 · ${actorName} → ${isFixed ? `一口價 HK$${Math.round(parsedFareNum)}` : cleanFareMode}`
+        };
+        const nextLogs = [...prevLogs, editLog];
+        const updatePayload = {
+          fare_mode: cleanFareMode,
+          estimated_fare: isFixed ? Math.round(parsedFareNum) : (cleanFareMode === '85折' || cleanFareMode === '9折' || cleanFareMode === '正價' || /^正價\+/.test(cleanFareMode) ? null : nextEstimatedFare),
+          customer_message: nextMsg,
+          reassignment_logs: nextLogs
+        };
+        let updatedRows = null;
+        try {
+          updatedRows = await sbRequest(`instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}`, {
+            method: 'PATCH',
+            body: updatePayload
+          });
+        } catch (err) {
+          // 若資料庫未有 fare_mode 欄位則退回只更新 estimated_fare + customer_message + reassignment_logs
+          updatedRows = await sbRequest(`instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}`, {
+            method: 'PATCH',
+            body: {
+              estimated_fare: updatePayload.estimated_fare,
+              customer_message: nextMsg,
+              reassignment_logs: nextLogs
+            }
+          });
+        }
+        const updatedRow = (Array.isArray(updatedRows) && updatedRows[0])
+          ? updatedRows[0]
+          : Object.assign({}, currentOrder, updatePayload);
+        return {
+          statusCode: 200,
+          headers,
+          body: JSON.stringify({
+            success: true,
+            order: formatOrderForRole(updatedRow, 'admin')
           })
         };
       }
