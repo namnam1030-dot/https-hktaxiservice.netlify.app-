@@ -7443,7 +7443,7 @@ function extractStaffCreatorName(record) {
     if (typeof field === 'string') {
       const cleaned = field
         .trim()
-        .replace(/^(?:由|管理員|工作人員|職員|落單|落單員)[：:\s-]*/i, '')
+        .replace(/^(?:由[：:\s-]+|(?:管理員|工作人員|職員|落單員|落單)[：:\s-]+)/i, '')
         .trim();
       if (
         cleaned &&
