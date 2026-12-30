@@ -7233,10 +7233,11 @@ exports.handler = async function (event) {
         }
 
         const nowIso = new Date().toISOString();
-        const cancelActorName =
-          adminAuth.adminUser?.display_name ||
-          String(body.cancelledBy || body.cancelOperator || '').trim() ||
-          '同事';
+        const requestedCancelActor = String(body.cancelledBy || body.cancelOperator || '').trim();
+        const isConvertedToBooking = requestedCancelActor === '即時單轉預約單' || body.isConvertedFromInstant === true;
+        const cancelActorName = isConvertedToBooking
+          ? '即時單轉預約單'
+          : (adminAuth.adminUser?.display_name || requestedCancelActor || '同事');
 
         const prevAdminCancelLogs = existingRow
           ? (Array.isArray(existingRow.reassignment_logs) && existingRow.reassignment_logs.length > 0
@@ -7245,12 +7246,12 @@ exports.handler = async function (event) {
           : [];
         const nextAdminCancelLogs = appendBookingDispatchLog(prevAdminCancelLogs, {
           kind: 'cancel',
-          by: cancelActorName,
+          by: isConvertedToBooking ? '由即時單改預約單' : cancelActorName,
           from: null,
           to: null,
           at: nowIso,
           timeLabel: formatTimeHK(nowIso),
-          text: `已取消 · ${cancelActorName}`
+          text: isConvertedToBooking ? '已轉預約單 · 由即時單改預約單' : `已取消 · ${cancelActorName}`
         });
         const updated = await patchOrderSafe(
           `booking_id=eq.${encodeURIComponent(cleanBookingId)}`,
