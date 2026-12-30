@@ -10234,6 +10234,7 @@ function initInternalOrderFormDefaults() {
   }
   onInternalFareModeChange();
   onInternalCarChange();
+  updateInternalMoreSummary();
 }
 
 function setInternalOrderType(type) {
@@ -10258,6 +10259,7 @@ function onInternalFareModeChange() {
   if (fixBox) fixBox.classList.toggle('hidden', mode !== '一口價');
   if (mode === '正價加錢' && surInp) setTimeout(() => surInp.focus(), 50);
   if (mode === '一口價' && fixInp) setTimeout(() => fixInp.focus(), 50);
+  updateInternalMoreSummary();
 }
 
 function onInternalCarChange() {
@@ -10275,13 +10277,22 @@ function onInternalCarChange() {
     if (yesLbl) yesLbl.textContent = '接受任何五/六人車款';
     if (noLbl) noLbl.textContent = '只接受 MAXUS MIFA 7';
   }
+  updateInternalMoreSummary();
 }
 
 function resetInternalOrderForm() {
+  stopInternalRouteVoiceInput();
+  setInternalRouteHelper('');
   stopInternalPhoneVoiceInput();
   setInternalPhoneHelper('');
   const form = document.getElementById('internal-order-form');
   if (form) form.reset();
+  const prevEl = document.getElementById('io-route-preview');
+  if (prevEl) { prevEl.innerHTML = ''; prevEl.classList.add('hidden'); }
+  const moreWrap = document.getElementById('io-more-wrap');
+  const moreChev = document.getElementById('io-more-chevron');
+  if (moreWrap) moreWrap.classList.add('hidden');
+  if (moreChev) moreChev.className = 'fa-solid fa-chevron-down';
   setInternalOrderType('instant');
   const errEl = document.getElementById('io-error-msg');
   if (errEl) errEl.textContent = '';
@@ -10296,10 +10307,15 @@ async function submitInternalOrder(event) {
   const setErr = (msg) => { if (errEl) errEl.textContent = msg || ''; };
   setErr('');
 
-  const pickup = String(document.getElementById('io-pickup')?.value || '').trim();
-  const dropoff = String(document.getElementById('io-dropoff')?.value || '').trim();
-  const stopoverRaw = String(document.getElementById('io-stopovers')?.value || '').trim();
-  const tunnelRaw = String(document.getElementById('io-tunnel')?.value || '').trim();
+  const routeLineRaw = String(document.getElementById('io-route-line')?.value || '').trim();
+  const parsedRoute = parseInternalRouteLine(routeLineRaw);
+  const pickup = parsedRoute.pickup;
+  const dropoff = parsedRoute.dropoff;
+  const stopoverRaw = parsedRoute.stopovers.join('、');
+  const checkedTunnels = Array.from(document.querySelectorAll('input[name="io_tunnel"]:checked'))
+    .map(el => String(el.value || '').trim())
+    .filter(Boolean);
+  const tunnelRaw = checkedTunnels.join('+');
   const date = String(document.getElementById('io-date')?.value || '').trim();
   const time = String(document.getElementById('io-time')?.value || '').trim();
   const flightNo = String(document.getElementById('io-flight')?.value || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -10307,7 +10323,7 @@ async function submitInternalOrder(event) {
   const isWechat = Boolean(document.getElementById('io-is-wechat')?.checked);
   const phoneDigits = phone.replace(/\D/g, '');
 
-  if (!pickup || !dropoff) { setErr('請填寫起點及終點'); return; }
+  if (!pickup || !dropoff) { setErr('請輸入有效行程（例：由中環去機場 或 旺角經九龍塘去屯門）'); return; }
   if (phoneDigits.length < 8 && !(isWechat && phone.length >= 3)) {
     setErr('聯絡電話不可少於 8 位數字');
     return;
@@ -10745,3 +10761,246 @@ async function pickInternalPhoneFromCallLog() {
 
 window.startInternalPhoneVoiceInput = startInternalPhoneVoiceInput;
 window.pickInternalPhoneFromCallLog = pickInternalPhoneFromCallLog;
+
+
+/* ===== 內部落單：一行過路線自動拆分 ＋ 語音輸入路線 ＋ 展開/收合其他資料 ===== */
+let _ioRouteRecognition = null;
+let _ioRouteNoSpeechTimer = null;
+
+function parseInternalRouteLine(rawText) {
+  let s = String(rawText || '').trim();
+  if (!s) return { pickup: '', stopovers: [], dropoff: '' };
+
+  s = s
+    .replace(/[，,]/g, '、')
+    .replace(/\s*(?:->|-->|=>|→|➔|至)\s*/g, '去')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // 移除開頭「由 / 從 / 喺 / 在 / 想由 / 我想由」
+  s = s.replace(/^(?:我想|想)?(?:由|從|喺|在)\s*/, '').trim();
+
+  // 用最後一個「去 / 到 / 返 / 往」拆出終點
+  const destMatch = s.match(/^(.*)(?:去|到|返去|返|往)\s*([^去到返往]+)$/);
+  let beforeDest = '';
+  let dropoff = '';
+  if (destMatch) {
+    beforeDest = destMatch[1].trim();
+    dropoff = destMatch[2].trim();
+  } else {
+    return { pickup: s, stopovers: [], dropoff: '' };
+  }
+
+  // 拆出起點同中途站（「經 / 途經 / 經過 / 再經」）
+  let pickup = beforeDest;
+  let stopovers = [];
+  const viaMatch = beforeDest.match(/^(.*?)(?:再經|途經|經過|經)\s*(.+)$/);
+  if (viaMatch && viaMatch[1].trim() && viaMatch[2].trim()) {
+    pickup = viaMatch[1].trim().replace(/[、\s]+$/, '');
+    const rawStops = viaMatch[2].trim();
+    stopovers = rawStops
+      .split(/(?:再經|途經|經過|經|同埋|以及|及|、|\s+同\s+)/)
+      .map(x => x.trim().replace(/^[、\s]+|[、\s]+$/g, ''))
+      .filter(Boolean);
+  }
+
+  return { pickup, stopovers, dropoff };
+}
+
+function onInternalRouteLineInput() {
+  const inp = document.getElementById('io-route-line');
+  const prevEl = document.getElementById('io-route-preview');
+  if (!inp || !prevEl) return;
+  const raw = String(inp.value || '').trim();
+  if (!raw) {
+    prevEl.innerHTML = '';
+    prevEl.classList.add('hidden');
+    return;
+  }
+  const parsed = parseInternalRouteLine(raw);
+  const rows = [];
+  if (parsed.pickup) {
+    rows.push(`<div class="route-row" style="margin-bottom:0;"><span class="dot-start">起</span><span>${escapeDriverHtml(parsed.pickup)}</span></div>`);
+  }
+  parsed.stopovers.forEach((st, idx) => {
+    rows.push(`<div class="route-row" style="margin-bottom:0;"><span class="dot-stop">途${idx + 1}</span><span>${escapeDriverHtml(st)}</span></div>`);
+  });
+  if (parsed.dropoff) {
+    rows.push(`<div class="route-row" style="margin-bottom:0;"><span class="dot-end">終</span><span>${escapeDriverHtml(parsed.dropoff)}</span></div>`);
+  } else {
+    rows.push(`<div style="color:var(--text-muted); font-size:0.84rem;">未偵測到終點，請加上「去…」或「到…」（例：由中環去機場）</div>`);
+  }
+  prevEl.innerHTML = rows.join('');
+  prevEl.classList.remove('hidden');
+}
+
+function setInternalRouteHelper(msg, isError = false) {
+  const el = document.getElementById('io-route-helper');
+  if (!el) return;
+  if (!msg) {
+    el.textContent = '';
+    el.classList.add('hidden');
+    return;
+  }
+  el.textContent = msg;
+  el.style.color = isError ? 'var(--red)' : 'var(--fare-color)';
+  el.classList.remove('hidden');
+}
+
+function resetInternalRouteVoiceUI() {
+  const btn = document.getElementById('io-route-voice-btn');
+  const icon = document.getElementById('io-route-mic-icon');
+  const text = document.getElementById('io-route-mic-text');
+  if (btn) btn.classList.remove('is-listening');
+  if (icon) icon.className = 'fa-solid fa-microphone';
+  if (text) text.textContent = '語音輸入路線（由…經…去…）';
+}
+
+function stopInternalRouteVoiceInput() {
+  if (_ioRouteNoSpeechTimer) {
+    clearTimeout(_ioRouteNoSpeechTimer);
+    _ioRouteNoSpeechTimer = null;
+  }
+  if (_ioRouteRecognition) {
+    try { _ioRouteRecognition.onstart = null; } catch (e) {}
+    try { _ioRouteRecognition.onresult = null; } catch (e) {}
+    try { _ioRouteRecognition.onerror = null; } catch (e) {}
+    try { _ioRouteRecognition.onend = null; } catch (e) {}
+    try { _ioRouteRecognition.abort(); } catch (e) {}
+    _ioRouteRecognition = null;
+  }
+  resetInternalRouteVoiceUI();
+}
+
+function startInternalRouteVoiceInput() {
+  stopInternalPhoneVoiceInput();
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRecognition) {
+    setInternalRouteHelper('此瀏覽器暫不支援語音輸入，請直接打字輸入路線。', true);
+    return;
+  }
+  if (_ioRouteRecognition) {
+    stopInternalRouteVoiceInput();
+    setInternalRouteHelper('');
+    return;
+  }
+
+  const btn = document.getElementById('io-route-voice-btn');
+  const icon = document.getElementById('io-route-mic-icon');
+  const text = document.getElementById('io-route-mic-text');
+  const routeInp = document.getElementById('io-route-line');
+
+  const rec = new SpeechRecognition();
+  _ioRouteRecognition = rec;
+  rec.lang = 'zh-HK';
+  rec.continuous = false;
+  rec.interimResults = true;
+  rec.maxAlternatives = 1;
+
+  if (btn) btn.classList.add('is-listening');
+  if (icon) icon.className = 'fa-solid fa-spinner fa-spin';
+  if (text) text.textContent = '請講行程路線…';
+  setInternalRouteHelper('🎤 請直接講出路線（例如：由旺角經九龍塘去機場）');
+
+  let latestTranscript = '';
+
+  _ioRouteNoSpeechTimer = setTimeout(() => {
+    if (_ioRouteRecognition === rec && !latestTranscript) {
+      stopInternalRouteVoiceInput();
+      setInternalRouteHelper('未偵測到語音，請再試一次。', true);
+    }
+  }, 8000);
+
+  rec.onresult = function(event) {
+    if (_ioRouteRecognition !== rec) return;
+    if (_ioRouteNoSpeechTimer) { clearTimeout(_ioRouteNoSpeechTimer); _ioRouteNoSpeechTimer = null; }
+    let t = '';
+    for (let i = 0; i < event.results.length; i++) {
+      t += event.results[i][0].transcript;
+    }
+    latestTranscript = t.trim().replace(/[。？！.?!]+$/, '');
+    if (latestTranscript && routeInp) {
+      routeInp.value = latestTranscript;
+      onInternalRouteLineInput();
+      setInternalRouteHelper(`聽到：「${latestTranscript}」`);
+    }
+  };
+
+  rec.onerror = function(event) {
+    if (_ioRouteRecognition !== rec) return;
+    stopInternalRouteVoiceInput();
+    if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+      setInternalRouteHelper('麥克風權限被拒絕，請到瀏覽器設定允許權限。', true);
+    } else if (event.error === 'no-speech') {
+      setInternalRouteHelper('未偵測到語音，請再試一次。', true);
+    } else if (event.error !== 'aborted') {
+      setInternalRouteHelper('語音辨識失敗，請再試一次或手動輸入。', true);
+    }
+  };
+
+  rec.onend = function() {
+    if (_ioRouteRecognition === rec) {
+      _ioRouteRecognition = null;
+    }
+    if (_ioRouteNoSpeechTimer) { clearTimeout(_ioRouteNoSpeechTimer); _ioRouteNoSpeechTimer = null; }
+    resetInternalRouteVoiceUI();
+    if (latestTranscript && routeInp) {
+      routeInp.value = latestTranscript;
+      onInternalRouteLineInput();
+      setInternalRouteHelper(`✅ 已辨識路線：${latestTranscript}`);
+    }
+  };
+
+  try {
+    rec.start();
+  } catch (e) {
+    stopInternalRouteVoiceInput();
+    setInternalRouteHelper('無法啟動語音輸入，請稍後再試。', true);
+  }
+}
+
+function toggleInternalMoreOptions() {
+  const wrap = document.getElementById('io-more-wrap');
+  const chev = document.getElementById('io-more-chevron');
+  if (!wrap) return;
+  const willOpen = wrap.classList.contains('hidden');
+  wrap.classList.toggle('hidden', !willOpen);
+  if (chev) chev.className = willOpen ? 'fa-solid fa-chevron-up' : 'fa-solid fa-chevron-down';
+  updateInternalMoreSummary();
+}
+
+function updateInternalMoreSummary() {
+  const el = document.getElementById('io-more-summary-text');
+  const wrap = document.getElementById('io-more-wrap');
+  if (!el) return;
+
+  const fareRadio = document.querySelector('input[name="io_fare_mode"]:checked');
+  let fareText = fareRadio ? fareRadio.value : '85折';
+  if (fareText === '正價加錢') {
+    const sur = String(document.getElementById('io-surcharge-input')?.value || '').trim();
+    fareText = sur ? `正價+$${sur}` : '正價加錢';
+  } else if (fareText === '一口價') {
+    const fix = String(document.getElementById('io-fixed-fare-input')?.value || '').trim();
+    fareText = fix ? `一口價$${fix}` : '一口價';
+  }
+
+  const carRadio = document.querySelector('input[name="io_car_type"]:checked');
+  const carVal = carRadio ? carRadio.value : '豐田混能的士';
+  const upgRadio = document.querySelector('input[name="io_car_upgrade"]:checked');
+  const allowUpg = !upgRadio || upgRadio.value === 'upgrade';
+  let carText = carVal;
+  if (carVal === '豐田混能的士') {
+    carText = allowUpg ? '混能以上任何車款' : '只接受豐田混能';
+  } else if (carVal === 'MAXUS MIFA 7') {
+    carText = allowUpg ? '任何五/六人車款' : '只接受 MIFA 7';
+  }
+
+  const isOpen = wrap && !wrap.classList.contains('hidden');
+  const actionLabel = isOpen ? '收合其他資料' : '展開其他資料';
+  el.innerHTML = `<i class="fa-solid fa-sliders"></i> ${actionLabel}（${escapeDriverHtml(fareText)} · ${escapeDriverHtml(carText)}）`;
+}
+
+window.onInternalRouteLineInput = onInternalRouteLineInput;
+window.startInternalRouteVoiceInput = startInternalRouteVoiceInput;
+window.toggleInternalMoreOptions = toggleInternalMoreOptions;
+window.updateInternalMoreSummary = updateInternalMoreSummary;
