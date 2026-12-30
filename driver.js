@@ -8221,6 +8221,24 @@ function formatCopyOrderText(record) {
         `$1（${copyArrivedInfo.shortLabel}）`
       );
     }
+    const copyLines = cleanedCopy.split(/\r?\n/);
+    const hasRealSpecialCopy = copyLines.some(line => {
+      const kv = line.trim().match(/^([^\u0000-\u001F:：]{1,28})[：:]\s*(.+)$/);
+      if (!kv) return false;
+      const ck = normalizeCanonicalFieldKey(kv[1].trim());
+      const cv = kv[2].trim();
+      if (ck === 'luggages') return !isMeaninglessValue(cv);
+      if (ck === 'pet' || ck === 'wheelchair') {
+        return cv === '✅' || (!isMeaninglessValue(cv) && !/^(?:false|0|否|no)$/i.test(cv));
+      }
+      return false;
+    });
+    if (!hasRealSpecialCopy) {
+      cleanedCopy = copyLines
+        .filter(line => !/^(?:👥\s*)?(?:人數|Passengers?|Pax)[：:]\s*(?:1(?:\s*(?:人|位|pax|person))?|一人|一位)\s*$/i.test(line.trim()))
+        .join('\n')
+        .trim();
+    }
     return cleanedCopy;
   }
 
@@ -8264,15 +8282,18 @@ function formatCopyOrderText(record) {
   if (flightVal) lines.push(`✈️ 航班編號：${flightVal}${copyArrivedInfo.shortLabel ? `（${copyArrivedInfo.shortLabel}）` : ''}`);
 
   const paxVal = String(record.passengers ?? record.passengerCount ?? '').trim();
-  if (!isMeaninglessValue(paxVal)) lines.push(`👥 人數：${paxVal}`);
-
   const lugVal = String(record.luggages ?? record.luggageCount ?? '').trim();
-  if (!isMeaninglessValue(lugVal)) lines.push(`🧳 行李件數：${lugVal}`);
+  const hasLug = !isMeaninglessValue(lugVal);
+  const hasPet = record.hasPet === true || record.has_pet === true || String(record.hasPet ?? '').trim() === '✅';
+  const hasWheelchair = record.hasWheelchair === true || record.has_wheelchair === true || String(record.hasWheelchair ?? '').trim() === '✅';
+  const hasSpecialCargo = hasLug || hasPet || hasWheelchair;
+  const isDefaultSinglePax = /^(?:1(?:\s*(?:人|位|pax|person))?|一人|一位)$/i.test(paxVal);
 
-  const hasPet = record.hasPet === true || record.has_pet === true || String(record.hasPet || '').trim() === '✅';
+  if (!isMeaninglessValue(paxVal) && (!isDefaultSinglePax || hasSpecialCargo)) {
+    lines.push(`👥 人數：${paxVal}`);
+  }
+  if (hasLug) lines.push(`🧳 行李件數：${lugVal}`);
   if (hasPet) lines.push('🐶 寵物：✅');
-
-  const hasWheelchair = record.hasWheelchair === true || record.has_wheelchair === true || String(record.hasWheelchair || '').trim() === '✅';
   if (hasWheelchair) lines.push('♿️ 輪椅放置尾箱：✅');
 
   const contactName = extractCustomerDisplayName(record);
