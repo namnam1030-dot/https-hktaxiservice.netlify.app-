@@ -6932,17 +6932,17 @@ exports.handler = async function (event) {
         try {
           updatedRows = await sbRequest(`instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}`, {
             method: 'PATCH',
-            body: updatePayload
+            body: JSON.stringify(updatePayload)
           });
         } catch (err) {
           // 若資料庫未有 fare_mode 欄位則退回只更新 estimated_fare + customer_message + reassignment_logs
           updatedRows = await sbRequest(`instant_orders?booking_id=eq.${encodeURIComponent(cleanBookingId)}`, {
             method: 'PATCH',
-            body: {
+            body: JSON.stringify({
               estimated_fare: updatePayload.estimated_fare,
               customer_message: nextMsg,
               reassignment_logs: nextLogs
-            }
+            })
           });
         }
         const updatedRow = (Array.isArray(updatedRows) && updatedRows[0])
