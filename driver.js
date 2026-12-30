@@ -7094,14 +7094,17 @@ function enterDashboard() {
   badge.classList.add('hidden');
 
   const weeklyTopBtn = document.getElementById('weekly-top-btn');
+  const internalOrderTopBtn = document.getElementById('internal-order-top-btn');
   const bookingsTabBtn = document.getElementById('tab-bookings');
   if (isCurrentUserAdmin()) {
     weeklyTopBtn.classList.remove('hidden');
+    if (internalOrderTopBtn) internalOrderTopBtn.classList.remove('hidden');
     if (bookingsTabBtn) bookingsTabBtn.classList.remove('hidden');
   } else {
     weeklyTopBtn.classList.add('hidden');
+    if (internalOrderTopBtn) internalOrderTopBtn.classList.add('hidden');
     if (bookingsTabBtn) bookingsTabBtn.classList.add('hidden');
-    if (currentTab === 'weekly' || currentTab === 'bookings') currentTab = 'claimed';
+    if (currentTab === 'weekly' || currentTab === 'bookings' || currentTab === 'internal_order') currentTab = 'claimed';
   }
   renameCompletedTabToRecords();
   syncDriverAdminButtonVisibility();
@@ -7136,7 +7139,7 @@ function enterDashboard() {
 
 function switchTab(tab) {
   const adminOk = isCurrentUserAdmin();
-  if (!adminOk && (tab === 'weekly' || tab === 'bookings')) {
+  if (!adminOk && (tab === 'weekly' || tab === 'bookings' || tab === 'internal_order')) {
     tab = 'claimed';
   }
   currentTab = tab;
@@ -7148,7 +7151,16 @@ function switchTab(tab) {
   document.getElementById('tab-claimed').classList.toggle('active', tab === 'claimed');
   document.getElementById('tab-completed').classList.toggle('active', tab === 'completed');
   document.getElementById('weekly-top-btn').classList.toggle('active', tab === 'weekly');
+  const ioTopBtn = document.getElementById('internal-order-top-btn');
+  if (ioTopBtn) ioTopBtn.classList.toggle('active', tab === 'internal_order');
   document.getElementById('weekly-stats-section').classList.toggle('hidden', tab !== 'weekly');
+  const ioSection = document.getElementById('internal-order-section');
+  if (ioSection) ioSection.classList.toggle('hidden', tab !== 'internal_order');
+  const ordersListEl = document.getElementById('orders-list');
+  if (ordersListEl) ordersListEl.classList.toggle('hidden', tab === 'internal_order');
+  if (tab === 'internal_order') {
+    initInternalOrderFormDefaults();
+  }
   syncDriverAdminButtonVisibility();
 
   if (tab === 'open') {
@@ -7704,9 +7716,12 @@ function extractFareMode(order) {
     .map(v => String(v))
     .join('\n');
 
+  if (order.isFixedFare === true || order.isFixedFare === 'true' || /一口價|fixed\s*fare/i.test(fullText)) return '一口價';
   if (/八五\s*折|85\s*折|15%\s*discount|\b0\.85\b/i.test(fullText)) return '85折';
   if (/九\s*折|9\s*折|10%\s*discount|\b0\.9\b/i.test(fullText)) return '9折';
   if (/最低消費|最低|minimum\s*(?:charge|fare)/i.test(fullText)) return '最低消費';
+  const plusMatch = fullText.match(/正價\s*\+\s*\$?\s*(\d+)/i);
+  if (plusMatch && plusMatch[1]) return `正價+$${plusMatch[1]}`;
   if (/正價|standard\s*metered\s*fare/i.test(fullText)) return '正價';
 
   const fareNum = Number(order.estimatedFare ?? order.estimated_fare);
@@ -7875,7 +7890,7 @@ function extractExtraCustomerFields(order) {
   if (rawMessage) {
     const lines = rawMessage.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
     for (const line of lines) {
-      if (/^(?:📍\s*(?:起點|Pickup)|🏁\s*(?:終點|Dropoff)|🛑\s*(?:中途站|Stop)?|中途站\s*\d*\s*[：:]|🚘\s*(?:預約車款|Vehicle)|💰\s*(?:預計車費總額|Estimated Total|收費模式：最低消費|Pricing: Minimum charge)|💎\s*(?:收費模式|Pricing|八五折優惠|九折優惠|15%\s*Discount|10%\s*Discount)|📝\s*(?:備注|備註|Remarks)|👤\s*(?:聯絡人|Contact)|📞\s*(?:電話|Phone))/i.test(line)) {
+      if (/^(?:📍\s*(?:起點|Pickup)|🏁\s*(?:終點|Dropoff)|🛑\s*(?:中途站|Stop)?|中途站\s*\d*\s*[：:]|🚘\s*(?:預約車款|Vehicle)|💰\s*(?:一口價|Fixed Fare|預計車費總額|Estimated Total|收費模式：最低消費|Pricing: Minimum charge)|🔒\s*(?:如需修改或取消訂單|To modify or cancel)|💎\s*(?:收費模式|Pricing|八五折優惠|九折優惠|15%\s*Discount|10%\s*Discount)|📝\s*(?:備注|備註|Remarks)|👤\s*(?:聯絡人|Contact)|📞\s*(?:電話|Phone))/i.test(line)) {
         continue;
       }
 
@@ -8244,7 +8259,9 @@ function formatCopyOrderText(record) {
   const fareRaw = record.estimatedFare ?? record.estimated_fare;
   const fareNum = Number(String(fareRaw ?? '').replace(/[^\d.]/g, ''));
 
-  if (/最低消費|最低/i.test(rawFareMode)) {
+  if (record.isFixedFare === true || record.isFixedFare === 'true' || /一口價/i.test(rawFareMode)) {
+    lines.push(fareNum > 0 ? `💰 一口價：HK$${fareNum}` : '💰 收費模式：一口價');
+  } else if (/最低消費|最低/i.test(rawFareMode)) {
     lines.push(fareNum > 0 ? `💰 收費模式：最低消費 HK$${fareNum}` : '💎 收費模式：最低消費');
   } else {
     let modeDisplay = rawFareMode || '💯 正價按錶收費';
@@ -8924,6 +8941,8 @@ function renderOrders() {
   }
 
   updateAdminStatusBadges();
+
+  if (currentTab === 'internal_order') return;
 
   const container = document.getElementById('orders-list');
 
@@ -10191,3 +10210,538 @@ if (currentUser) {
 } else {
   setDriverAdminButtonHidden(true);
 }
+
+
+/* ===== 管理員內部落單 Tab 邏輯 ===== */
+let internalOrderType = 'instant';
+let isSubmittingInternalOrder = false;
+
+function initInternalOrderFormDefaults() {
+  const dateEl = document.getElementById('io-date');
+  const timeEl = document.getElementById('io-time');
+  const now = new Date();
+  const yyyy = now.getFullYear();
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const dd = String(now.getDate()).padStart(2, '0');
+  const todayStr = `${yyyy}-${mm}-${dd}`;
+  if (dateEl && !dateEl.value) {
+    dateEl.min = todayStr;
+    dateEl.value = todayStr;
+  }
+  if (timeEl && !timeEl.value) {
+    const later = new Date(now.getTime() + 30 * 60 * 1000);
+    timeEl.value = `${String(later.getHours()).padStart(2, '0')}:${String(later.getMinutes()).padStart(2, '0')}`;
+  }
+  onInternalFareModeChange();
+  onInternalCarChange();
+}
+
+function setInternalOrderType(type) {
+  internalOrderType = type === 'booking' ? 'booking' : 'instant';
+  const instBtn = document.getElementById('io-type-instant');
+  const bkBtn = document.getElementById('io-type-booking');
+  const dtWrap = document.getElementById('io-booking-datetime-wrap');
+  if (instBtn) instBtn.classList.toggle('active', internalOrderType === 'instant');
+  if (bkBtn) bkBtn.classList.toggle('active', internalOrderType === 'booking');
+  if (dtWrap) dtWrap.classList.toggle('hidden', internalOrderType !== 'booking');
+  if (internalOrderType === 'booking') initInternalOrderFormDefaults();
+}
+
+function onInternalFareModeChange() {
+  const selected = document.querySelector('input[name="io_fare_mode"]:checked');
+  const mode = selected ? selected.value : '85折';
+  const surBox = document.getElementById('io-surcharge-box');
+  const fixBox = document.getElementById('io-fixed-fare-box');
+  const surInp = document.getElementById('io-surcharge-input');
+  const fixInp = document.getElementById('io-fixed-fare-input');
+  if (surBox) surBox.classList.toggle('hidden', mode !== '正價加錢');
+  if (fixBox) fixBox.classList.toggle('hidden', mode !== '一口價');
+  if (mode === '正價加錢' && surInp) setTimeout(() => surInp.focus(), 50);
+  if (mode === '一口價' && fixInp) setTimeout(() => fixInp.focus(), 50);
+}
+
+function onInternalCarChange() {
+  const selected = document.querySelector('input[name="io_car_type"]:checked');
+  const car = selected ? selected.value : '豐田混能的士';
+  const upgBox = document.getElementById('io-car-upgrade-box');
+  const yesLbl = document.getElementById('io-upg-yes-label');
+  const noLbl = document.getElementById('io-upg-no-label');
+  const hasUpg = (car === '豐田混能的士' || car === 'MAXUS MIFA 7');
+  if (upgBox) upgBox.classList.toggle('hidden', !hasUpg);
+  if (car === '豐田混能的士') {
+    if (yesLbl) yesLbl.textContent = '接受混能以上任何車款';
+    if (noLbl) noLbl.textContent = '只接受豐田混能的士';
+  } else if (car === 'MAXUS MIFA 7') {
+    if (yesLbl) yesLbl.textContent = '接受任何五/六人車款';
+    if (noLbl) noLbl.textContent = '只接受 MAXUS MIFA 7';
+  }
+}
+
+function resetInternalOrderForm() {
+  stopInternalPhoneVoiceInput();
+  setInternalPhoneHelper('');
+  const form = document.getElementById('internal-order-form');
+  if (form) form.reset();
+  setInternalOrderType('instant');
+  const errEl = document.getElementById('io-error-msg');
+  if (errEl) errEl.textContent = '';
+  initInternalOrderFormDefaults();
+}
+
+async function submitInternalOrder(event) {
+  if (event) event.preventDefault();
+  if (isSubmittingInternalOrder || !currentUser || !isCurrentUserAdmin()) return;
+
+  const errEl = document.getElementById('io-error-msg');
+  const setErr = (msg) => { if (errEl) errEl.textContent = msg || ''; };
+  setErr('');
+
+  const pickup = String(document.getElementById('io-pickup')?.value || '').trim();
+  const dropoff = String(document.getElementById('io-dropoff')?.value || '').trim();
+  const stopoverRaw = String(document.getElementById('io-stopovers')?.value || '').trim();
+  const tunnelRaw = String(document.getElementById('io-tunnel')?.value || '').trim();
+  const date = String(document.getElementById('io-date')?.value || '').trim();
+  const time = String(document.getElementById('io-time')?.value || '').trim();
+  const flightNo = String(document.getElementById('io-flight')?.value || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const phone = String(document.getElementById('io-phone')?.value || '').trim();
+  const isWechat = Boolean(document.getElementById('io-is-wechat')?.checked);
+  const phoneDigits = phone.replace(/\D/g, '');
+
+  if (!pickup || !dropoff) { setErr('請填寫起點及終點'); return; }
+  if (phoneDigits.length < 8 && !(isWechat && phone.length >= 3)) {
+    setErr('聯絡電話不可少於 8 位數字');
+    return;
+  }
+  if (internalOrderType === 'booking') {
+    if (!date || !time) { setErr('預約訂單必須填寫用車日期及時間'); return; }
+  }
+
+  const fareModeRadio = document.querySelector('input[name="io_fare_mode"]:checked');
+  const fareModeChoice = fareModeRadio ? fareModeRadio.value : '85折';
+  let surchargeAmt = 0;
+  let fixedFareAmt = 0;
+  let feeModeLabel = '八五折優惠';
+  let selectedFareModeVal = 'discount';
+  let isFixedFareFlag = false;
+
+  if (fareModeChoice === '85折') {
+    feeModeLabel = '八五折優惠';
+    selectedFareModeVal = 'discount';
+  } else if (fareModeChoice === '9折') {
+    feeModeLabel = '九折優惠';
+    selectedFareModeVal = 'discount';
+  } else if (fareModeChoice === '正價') {
+    feeModeLabel = '正價按錶收費';
+    selectedFareModeVal = 'normal';
+  } else if (fareModeChoice === '正價加錢') {
+    surchargeAmt = parseInt(String(document.getElementById('io-surcharge-input')?.value || '').replace(/\D/g, ''), 10) || 0;
+    if (surchargeAmt <= 0) { setErr('請輸入正價加錢銀碼（例如 50）'); return; }
+    feeModeLabel = `正價+$${surchargeAmt}`;
+    selectedFareModeVal = 'normal';
+  } else if (fareModeChoice === '一口價') {
+    fixedFareAmt = parseInt(String(document.getElementById('io-fixed-fare-input')?.value || '').replace(/\D/g, ''), 10) || 0;
+    if (fixedFareAmt < 100) { setErr('一口價銀碼不可低於 HK$100'); return; }
+    feeModeLabel = '一口價';
+    selectedFareModeVal = 'normal';
+    isFixedFareFlag = true;
+  }
+
+  const carRadio = document.querySelector('input[name="io_car_type"]:checked');
+  const selectedCarName = carRadio ? carRadio.value : '豐田混能的士';
+  const upgRadio = document.querySelector('input[name="io_car_upgrade"]:checked');
+  const allowUpgrade = !upgRadio || upgRadio.value === 'upgrade';
+  let carDisplayText = selectedCarName;
+  if (selectedCarName === '豐田混能的士') {
+    carDisplayText = allowUpgrade ? '接受混能以上任何車款' : '‼️只接受豐田混能的士‼️';
+  } else if (selectedCarName === 'MAXUS MIFA 7') {
+    carDisplayText = allowUpgrade ? '接受任何五/六人車款' : '‼️只接受MIFA 7‼️';
+  }
+
+  const passengers = String(document.getElementById('io-passengers')?.value || '1 人');
+  const luggages = String(document.getElementById('io-luggages')?.value || '0 件');
+  const hasPet = Boolean(document.getElementById('io-has-pet')?.checked);
+  const hasWheelchair = Boolean(document.getElementById('io-has-wheelchair')?.checked);
+  const title = String(document.getElementById('io-contact-title')?.value || '');
+  const surname = String(document.getElementById('io-contact-surname')?.value || '').trim();
+  const remarks = String(document.getElementById('io-remarks')?.value || '').trim();
+
+  const payChecked = Array.from(document.querySelectorAll('input[name="io_payment"]:checked')).map(el => el.value);
+  let paymentStr = payChecked.join(' / ');
+  if (paymentStr === '現金') paymentStr = '';
+
+  const stopoversArr = stopoverRaw
+    ? stopoverRaw.split(/[、,，\/]|➔|→/).map(s => s.trim()).filter(Boolean)
+    : [];
+  const stopoverTexts = stopoversArr.map((s, i) => `中途站${i + 1}: ${s}`);
+  const tunnelText = tunnelRaw ? ` （${tunnelRaw.replace(/\s*[+＋]\s*/g, '+')}）` : '';
+  const tunnelNoteForDb = tunnelRaw ? tunnelRaw.replace(/\s*[+＋]\s*/g, ' + ') : '無';
+
+  const hidePaxLine = (passengers === '1 人' && luggages === '0 件' && !hasPet && !hasWheelchair);
+  const timeLabel = flightNo ? '降落時間' : '時間';
+  const contactDisplay = `${surname}${title}`.trim();
+
+  const msgLines = [`📍 起點：${pickup}`];
+  stopoverTexts.forEach(s => msgLines.push(`🛑 ${s}`));
+  msgLines.push(`🏁 終點：${dropoff}${tunnelText}`);
+  if (flightNo) msgLines.push(`✈️ 航班編號：${flightNo}`);
+  if (internalOrderType === 'booking') {
+    msgLines.push(`📅 日期：${date}`);
+    msgLines.push(`⏰ ${timeLabel}：${time}`);
+  }
+  if (!hidePaxLine) msgLines.push(`👥 人數：${passengers}`);
+  if (luggages !== '0 件') msgLines.push(`🧳 行李件數：${luggages}`);
+  if (hasPet) msgLines.push('🐶 寵物：✅');
+  if (hasWheelchair) msgLines.push('♿️ 輪椅放置尾箱：✅');
+  if (contactDisplay) msgLines.push(`👤 聯絡人：${contactDisplay}`);
+  msgLines.push(`📞 電話：${phone}`);
+  msgLines.push(`🚘 預約車款：${carDisplayText}`);
+  if (paymentStr) msgLines.push(`💳 付款方式：${paymentStr}`);
+
+  if (isFixedFareFlag) {
+    msgLines.push(`💰 一口價：HK$${fixedFareAmt}`);
+    msgLines.push('🔒 如需修改或取消訂單，請直接聯絡客服');
+  } else {
+    msgLines.push(`💎 收費模式：${feeModeLabel}`);
+  }
+  if (remarks) msgLines.push(`📝 備注：${remarks}`);
+  if (isWechat) msgLines.push('💚 備注：微訊客戶');
+  const customerMessage = msgLines.join('\n');
+
+  const dcLines = [];
+  if (internalOrderType === 'instant') { dcLines.push('⚡ 即時訂單 ⚡'); dcLines.push(''); }
+  if (stopoversArr.length > 0) {
+    const stopsText = stopoversArr.length === 1
+      ? stopoversArr[0]
+      : stopoversArr.map((s, i) => `${i + 1}.${s}`).join(' ');
+    dcLines.push(`🛑有中途站 （經 ${stopsText}）`);
+  }
+  dcLines.push(`🚕 ${pickup} → ${dropoff}${tunnelText}`);
+  if (flightNo) dcLines.push(`✈️ 航班：${flightNo}`);
+  if (internalOrderType === 'booking') {
+    const dObj = new Date(date);
+    const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+    dcLines.push(`📅 ${date}（${weekdays[dObj.getDay()] || ''}）⏰ ${timeLabel} ${time}`);
+  }
+  if (!hidePaxLine) {
+    let paxLine = `👥 ${passengers}`;
+    if (luggages !== '0 件') paxLine += ` | 🧳 ${luggages}`;
+    if (hasPet) paxLine += ' | 🐶';
+    if (hasWheelchair) paxLine += ' | ♿';
+    dcLines.push(paxLine);
+  }
+  const pLinks = formatPhoneForLinks(phone);
+  const phoneDcToken = `📞 **[${phone}](tel:${pLinks.tel || phone})** | [WhatsApp](<https://wa.me/${pLinks.wa || phoneDigits}>)`;
+  dcLines.push(contactDisplay ? `👤 ${contactDisplay} | ${phoneDcToken}` : phoneDcToken);
+  dcLines.push(`🚘 ${carDisplayText}`);
+  if (paymentStr) dcLines.push(`💳 ${paymentStr}`);
+  if (isFixedFareFlag) {
+    dcLines.push(`💰 **一口價：HK$${fixedFareAmt}**`);
+  } else if (fareModeChoice === '正價加錢') {
+    dcLines.push(`💎 💯正價+$${surchargeAmt}`);
+  } else if (fareModeChoice === '正價') {
+    dcLines.push('💎 💯正價');
+  } else {
+    dcLines.push(`💎 ${fareModeChoice}`);
+  }
+  if (remarks) dcLines.push(`📝 備注：${remarks}`);
+  if (isWechat) dcLines.push('💚 備注：微訊客戶');
+  dcLines.push('');
+  dcLines.push('🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴');
+  const fullMessage = dcLines.join('\n');
+
+  const payload = {
+    pickup,
+    stopover: stopoverTexts.join(' / '),
+    stopoverTexts,
+    dropoff,
+    date: internalOrderType === 'booking' ? date : '',
+    time: internalOrderType === 'booking' ? time : '',
+    timeFormatted: internalOrderType === 'booking' ? time : '即時用車（15分鐘內）',
+    passengers,
+    luggages,
+    hasPet,
+    hasWheelchair,
+    remarks,
+    surname,
+    title,
+    phone,
+    paymentMethod: paymentStr,
+    carType: carDisplayText,
+    totalFare: isFixedFareFlag ? fixedFareAmt : 0,
+    flightNo,
+    upgradeOption: carDisplayText,
+    feeMode: feeModeLabel,
+    isFixedFare: isFixedFareFlag,
+    fixedFareAmount: isFixedFareFlag ? fixedFareAmt : 0,
+    isMinimumCharge: false,
+    minimumChargeTotal: 0,
+    surcharge: surchargeAmt,
+    tunnelFee: 0,
+    tunnelNote: tunnelNoteForDb,
+    fullMessage,
+    customerMessage,
+    orderType: internalOrderType,
+    isWechatCustomer: isWechat,
+    currentBaseFare: 0,
+    currentTunnelFee: 0,
+    selectedFareMode: selectedFareModeVal,
+    selectedCarName,
+    isStaffOrder: true,
+    isInternalBooking: true,
+    staffUserId: currentUser.id,
+    staffName: currentUser.name || '管理員'
+  };
+
+  const submitBtn = document.getElementById('io-submit-btn');
+  isSubmittingInternalOrder = true;
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 正在送出訂單…';
+  }
+  setGlobalBusy('internal_order', '正在送出內部落單…');
+
+  try {
+    const res = await fetch('/.netlify/functions/booking', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) {
+      setErr(data.error || '送出失敗，請重試');
+      return;
+    }
+    const newId = data.bookingId || '';
+    const targetTab = internalOrderType === 'booking' ? 'bookings' : 'open';
+    resetInternalOrderForm();
+    switchTab(targetTab);
+    showSuccessToast(`內部落單成功！單號 #${newId}`);
+    refreshOrders();
+  } catch (e) {
+    setErr('網絡錯誤，未能送出內部落單，請重試');
+  } finally {
+    isSubmittingInternalOrder = false;
+    setGlobalBusy('internal_order', '');
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.innerHTML = '<i class="fa-solid fa-paper-plane"></i> 確認送出內部落單';
+    }
+  }
+}
+
+window.setInternalOrderType = setInternalOrderType;
+window.onInternalFareModeChange = onInternalFareModeChange;
+window.onInternalCarChange = onInternalCarChange;
+window.resetInternalOrderForm = resetInternalOrderForm;
+window.submitInternalOrder = submitInternalOrder;
+
+
+/* ===== 內部落單：電話語音輸入 ＋ 通訊錄選擇 ===== */
+let _ioPhoneRecognition = null;
+let _ioPhoneNoSpeechTimer = null;
+
+function setInternalPhoneHelper(msg, isError = false) {
+  const el = document.getElementById('io-phone-helper');
+  if (!el) return;
+  if (!msg) {
+    el.textContent = '';
+    el.classList.add('hidden');
+    return;
+  }
+  el.textContent = msg;
+  el.style.color = isError ? 'var(--red)' : 'var(--fare-color)';
+  el.classList.remove('hidden');
+}
+
+function resetInternalPhoneVoiceUI() {
+  const btn = document.getElementById('io-phone-voice-btn');
+  const icon = document.getElementById('io-phone-mic-icon');
+  const text = document.getElementById('io-phone-mic-text');
+  if (btn) btn.classList.remove('is-listening');
+  if (icon) icon.className = 'fa-solid fa-microphone';
+  if (text) text.textContent = '語音輸入電話';
+}
+
+function stopInternalPhoneVoiceInput() {
+  if (_ioPhoneNoSpeechTimer) {
+    clearTimeout(_ioPhoneNoSpeechTimer);
+    _ioPhoneNoSpeechTimer = null;
+  }
+  if (_ioPhoneRecognition) {
+    try { _ioPhoneRecognition.onstart = null; } catch (e) {}
+    try { _ioPhoneRecognition.onresult = null; } catch (e) {}
+    try { _ioPhoneRecognition.onerror = null; } catch (e) {}
+    try { _ioPhoneRecognition.onend = null; } catch (e) {}
+    try { _ioPhoneRecognition.abort(); } catch (e) {}
+    _ioPhoneRecognition = null;
+  }
+  resetInternalPhoneVoiceUI();
+}
+
+function parseSpokenPhoneDigits(rawText) {
+  let s = String(rawText || '').trim();
+  if (!s) return '';
+  const charMap = {
+    '零': '0', '〇': '0', '洞': '0',
+    '一': '1', '壹': '1', '么': '1', '幺': '1',
+    '二': '2', '貳': '2', '两': '2', '兩': '2',
+    '三': '3', '叁': '3',
+    '四': '4', '肆': '4',
+    '五': '5', '伍': '5',
+    '六': '6', '陸': '6',
+    '七': '7', '柒': '7',
+    '八': '8', '捌': '8',
+    '九': '9', '玖': '9',
+    '加': '+', '＋': '+'
+  };
+  s = s.replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
+  s = s.replace(/plus/gi, '+');
+  let mapped = '';
+  for (const ch of s) {
+    mapped += Object.prototype.hasOwnProperty.call(charMap, ch) ? charMap[ch] : ch;
+  }
+  const hasPlus = /^\s*\+/.test(mapped);
+  let digits = mapped.replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.length === 11 && digits.startsWith('852')) {
+    return digits.slice(3);
+  }
+  return hasPlus ? `+${digits}` : digits;
+}
+
+function startInternalPhoneVoiceInput() {
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRecognition) {
+    setInternalPhoneHelper('此瀏覽器暫不支援語音輸入，請直接輸入或用通訊錄選擇。', true);
+    return;
+  }
+  if (_ioPhoneRecognition) {
+    stopInternalPhoneVoiceInput();
+    setInternalPhoneHelper('');
+    return;
+  }
+
+  const btn = document.getElementById('io-phone-voice-btn');
+  const icon = document.getElementById('io-phone-mic-icon');
+  const text = document.getElementById('io-phone-mic-text');
+  const phoneInp = document.getElementById('io-phone');
+
+  const rec = new SpeechRecognition();
+  _ioPhoneRecognition = rec;
+  rec.lang = 'zh-HK';
+  rec.continuous = false;
+  rec.interimResults = true;
+  rec.maxAlternatives = 1;
+
+  if (btn) btn.classList.add('is-listening');
+  if (icon) icon.className = 'fa-solid fa-spinner fa-spin';
+  if (text) text.textContent = '請講電話號碼…';
+  setInternalPhoneHelper('🎤 請直接讀出電話號碼（例如：9123 4567）');
+
+  let latestTranscript = '';
+
+  _ioPhoneNoSpeechTimer = setTimeout(() => {
+    if (_ioPhoneRecognition === rec && !latestTranscript) {
+      stopInternalPhoneVoiceInput();
+      setInternalPhoneHelper('未偵測到語音，請再試一次。', true);
+    }
+  }, 8000);
+
+  rec.onresult = function(event) {
+    if (_ioPhoneRecognition !== rec) return;
+    if (_ioPhoneNoSpeechTimer) { clearTimeout(_ioPhoneNoSpeechTimer); _ioPhoneNoSpeechTimer = null; }
+    let t = '';
+    for (let i = 0; i < event.results.length; i++) {
+      t += event.results[i][0].transcript;
+    }
+    latestTranscript = t.trim();
+    const parsed = parseSpokenPhoneDigits(latestTranscript);
+    if (parsed && phoneInp) {
+      phoneInp.value = parsed;
+      setInternalPhoneHelper(`已辨識：${parsed}`);
+    } else if (latestTranscript) {
+      setInternalPhoneHelper(`聽到：「${latestTranscript}」`);
+    }
+  };
+
+  rec.onerror = function(event) {
+    if (_ioPhoneRecognition !== rec) return;
+    stopInternalPhoneVoiceInput();
+    if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+      setInternalPhoneHelper('麥克風權限被拒絕，請到瀏覽器設定允許權限。', true);
+    } else if (event.error === 'no-speech') {
+      setInternalPhoneHelper('未偵測到語音，請再試一次。', true);
+    } else if (event.error !== 'aborted') {
+      setInternalPhoneHelper('語音辨識失敗，請再試一次或手動輸入。', true);
+    }
+  };
+
+  rec.onend = function() {
+    if (_ioPhoneRecognition === rec) {
+      _ioPhoneRecognition = null;
+    }
+    if (_ioPhoneNoSpeechTimer) { clearTimeout(_ioPhoneNoSpeechTimer); _ioPhoneNoSpeechTimer = null; }
+    resetInternalPhoneVoiceUI();
+    if (latestTranscript) {
+      const parsed = parseSpokenPhoneDigits(latestTranscript);
+      if (parsed && phoneInp) {
+        phoneInp.value = parsed;
+        setInternalPhoneHelper(`✅ 已填入電話：${parsed}`);
+      } else {
+        setInternalPhoneHelper('未能從語音辨識出有效電話號碼，請再試。', true);
+      }
+    }
+  };
+
+  try {
+    rec.start();
+  } catch (e) {
+    stopInternalPhoneVoiceInput();
+    setInternalPhoneHelper('無法啟動語音輸入，請稍後再試。', true);
+  }
+}
+
+function applyPickedCallLogToInternalForm(rawPhone, rawName) {
+  const phoneInp = document.getElementById('io-phone');
+  const surnameInp = document.getElementById('io-contact-surname');
+  const cleanedPhone = parseSpokenPhoneDigits(rawPhone || '') || String(rawPhone || '').replace(/[^\d+]/g, '');
+  if (cleanedPhone && phoneInp) {
+    phoneInp.value = cleanedPhone;
+  }
+  if (rawName && surnameInp && !surnameInp.value.trim()) {
+    surnameInp.value = String(rawName).trim().slice(0, 12);
+  }
+  if (cleanedPhone) {
+    setInternalPhoneHelper(`✅ 已從最近通話記錄填入：${cleanedPhone}${rawName ? `（${rawName}）` : ''}`);
+  } else {
+    setInternalPhoneHelper('該通話記錄未有有效電話號碼。', true);
+  }
+}
+
+window.onNativeCallLogPicked = function(phone, name) {
+  applyPickedCallLogToInternalForm(phone, name);
+};
+
+async function pickInternalPhoneFromCallLog() {
+  stopInternalPhoneVoiceInput();
+
+  if (isNativeAndroidApp() && typeof window.TaxiNative.pickRecentCallLog === 'function') {
+    try {
+      window.TaxiNative.pickRecentCallLog();
+      return;
+    } catch (e) {
+      setInternalPhoneHelper('開啟最近通話記錄失敗，請確認已允許通話記錄權限。', true);
+      return;
+    }
+  }
+
+  if (isNativeAndroidApp()) {
+    setInternalPhoneHelper('請更新 Android App 至支援「最近通話記錄」嘅版本，或先用「語音輸入電話」。', true);
+    return;
+  }
+
+  setInternalPhoneHelper('網頁瀏覽器（Chrome / Safari）基於系統私隱限制未能讀取最近通話記錄，請使用 Android App 或改用「語音輸入電話」。', true);
+}
+
+window.startInternalPhoneVoiceInput = startInternalPhoneVoiceInput;
+window.pickInternalPhoneFromCallLog = pickInternalPhoneFromCallLog;
