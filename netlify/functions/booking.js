@@ -294,7 +294,17 @@ function parseDiscordWebhook(url) {
   return m ? { id: m[1], token: m[2] } : null;
 }
 
+function isFixedFareOrder(obj) {
+  if (!obj || typeof obj !== 'object') return false;
+  if (obj.isFixedFare === true || obj.isFixedFare === 'true' || obj.is_fixed_fare === true) return true;
+  const fm = String(obj.feeMode || obj.fareMode || obj.fare_mode || obj.discount_mode || '').trim();
+  return /一口價/i.test(fm);
+}
+
 function resolveInstantFareMode(data) {
+  if (isFixedFareOrder(data)) {
+    return '一口價';
+  }
   if (data && data.feeMode && String(data.feeMode).trim() !== '') {
     return String(data.feeMode).trim();
   }
@@ -1001,9 +1011,33 @@ exports.handler = async (event) => {
       bookingData.requireAdmin === true
     ) {
       const providedPin = String(bookingData.staffPin || '').trim();
-      if (!host || !providedPin) {
+      const providedStaffUserId = String(bookingData.staffUserId || bookingData.adminUserId || '').trim();
+      const isUuidStaff = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(providedStaffUserId);
+
+      if (!providedPin && isUuidStaff && SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY) {
+        const cleanUrl = SUPABASE_URL.replace(/\/+$/, '');
+        const profRes = await fetch(
+          `${cleanUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(providedStaffUserId)}&is_active=eq.true&role=eq.admin&limit=1`,
+          {
+            headers: {
+              apikey: SUPABASE_SERVICE_ROLE_KEY,
+              Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`
+            }
+          }
+        );
+        const profRows = profRes.ok ? await profRes.json().catch(() => []) : [];
+        const matchedAdminProf = Array.isArray(profRows) && profRows[0] ? profRows[0] : null;
+        if (!matchedAdminProf) {
+          return err(403, '只有有效嘅管理員帳號可以使用內部落單');
+        }
+        bookingData.isStaffOrder = true;
+        bookingData.isInternalBooking = true;
+        bookingData.staffName = String(
+          matchedAdminProf.display_name || matchedAdminProf.login_code || bookingData.staffName || '管理員'
+        ).trim();
+      } else if (!host || !providedPin) {
         return err(401, '密碼錯誤');
-      }
+      } else {
 
       const recheckRes = await fetch(`${proto}://${host}/.netlify/functions/dispatch`, {
         method: 'POST',
@@ -1047,6 +1081,7 @@ exports.handler = async (event) => {
       bookingData.staffName = String(
         recheckJson.staffName || bookingData.staffName || '管理員'
       ).trim();
+      }
     }
 
     const rawConvertedId =
@@ -1099,6 +1134,19 @@ exports.handler = async (event) => {
 
     ensureDateTime(bookingData);
 
+    const requestedFixedFare = isFixedFareOrder(bookingData);
+    if (requestedFixedFare) {
+      const fixedAmtNum = Math.round(Number(bookingData.fixedFareAmount || bookingData.totalFare || 0));
+      if (!Number.isFinite(fixedAmtNum) || fixedAmtNum < 100) {
+        return err(400, '一口價銀碼不可低於 HK$100');
+      }
+      bookingData.isFixedFare = true;
+      bookingData.fixedFareAmount = fixedAmtNum;
+      bookingData.totalFare = fixedAmtNum;
+      bookingData.feeMode = '一口價';
+      bookingData.isMinimumCharge = false;
+    }
+
     if (incomingBookingId && !isInstantOrder) {
       const existing = await findExistingBooking(incomingBookingId);
       if (existing) {
@@ -1128,6 +1176,10 @@ exports.handler = async (event) => {
           ? String(bookingData.staffName || '管理員').trim()
           : (hasPendingAdmin ? String(origPrivForTunnel.pendingAdminEditorName || '管理員').trim() : '');
 
+        if (!isVerifiedAdminEdit && isFixedFareOrder(origPrivForTunnel)) {
+          console.log('[EditLock FixedFare] 已攔截非管理員修改一口價預約：', incomingBookingId);
+          return err(409, '如需修改或取消訂單，請直接聯絡客服', { fixedFareLocked: true });
+        }
         if (!isVerifiedAdminEdit) {
           const origDepartureMs = extractExistingBookingDepartureMs(existing);
           if (Number.isFinite(origDepartureMs)) {
@@ -1767,7 +1819,7 @@ async function checkInstantOrderEditableForCustomer(bookingId) {
   const cleanUrl = SUPABASE_URL.replace(/\/+$/, '');
   try {
     const res = await fetch(
-      `${cleanUrl}/rest/v1/instant_orders?booking_id=eq.${encodeURIComponent(cleanId)}&select=status,shipped_at,matched_at&limit=1`,
+      `${cleanUrl}/rest/v1/instant_orders?booking_id=eq.${encodeURIComponent(cleanId)}&select=status,shipped_at,matched_at,fare_mode,discount_mode&limit=1`,
       {
         headers: {
           apikey: SUPABASE_SERVICE_ROLE_KEY,
@@ -1798,6 +1850,9 @@ async function checkInstantOrderEditableForCustomer(bookingId) {
     }
     if (isCompleted) {
       return { allowed: false, error: '此訂單已完成，未能修改。' };
+    }
+    if (/一口價/i.test(String(row.fare_mode || row.discount_mode || ''))) {
+      return { allowed: false, error: '如需修改或取消訂單，請直接聯絡客服' };
     }
     if (isShipped || isDriverMatchedOrAssigned) {
       return { allowed: false, error: '司機已接單或訂單已出貨，如需修改請直接聯絡司機或客服。' };
@@ -1898,8 +1953,10 @@ function buildCalendarEvent(data, bookingId, discordMessageId, routingOpts = {})
     contactSurname: data.surname || '',
     isWechatCustomer: data.isWechatCustomer ? 'true' : 'false',
     carDisplayText: data.carType || '',
-    feeMode: data.feeMode || '',
-    estimatedFare: String(data.totalFare || ''),
+    feeMode: isFixedFareOrder(data) ? '一口價' : (data.feeMode || ''),
+    isFixedFare: isFixedFareOrder(data) ? 'true' : 'false',
+    fixedFareAmount: isFixedFareOrder(data) ? String(data.fixedFareAmount || data.totalFare || '') : '',
+    estimatedFare: String(isFixedFareOrder(data) ? (data.fixedFareAmount || data.totalFare || '') : (data.totalFare || '')),
     tunnelNote: String(data.tunnelNote || '').trim(),
     baseFare: String(data.currentBaseFare || 0),
     tunnelFee: String(data.currentTunnelFee || 0),
