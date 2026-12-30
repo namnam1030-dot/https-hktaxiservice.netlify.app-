@@ -7890,13 +7890,25 @@ function extractExtraCustomerFields(order) {
   const prePetRaw = order.hasPet ?? order.has_pet ?? order.pet;
   const preWheelchairRaw = order.hasWheelchair ?? order.has_wheelchair ?? order.wheelchair;
   const rawMessage = getOrderRawMessage(order);
+  const rawMsgLinesForSpecial = rawMessage ? rawMessage.split(/\r?\n/).map(l => l.trim()).filter(Boolean) : [];
+  const hasRealSpecialInMsg = rawMsgLinesForSpecial.some(line => {
+    const kv = line.match(/^([^\u0000-\u001F:：]{1,28})[：:]\s*(.+)$/);
+    if (!kv) return false;
+    const ck = normalizeCanonicalFieldKey(kv[1].trim());
+    const cv = kv[2].trim();
+    if (ck === 'luggages') return !isMeaninglessValue(cv);
+    if (ck === 'pet' || ck === 'wheelchair') {
+      return cv === '✅' || (!isMeaninglessValue(cv) && !/^(?:false|0|否|no)$/i.test(cv));
+    }
+    return false;
+  });
   const preHasSpecialFromObj = (
     !isMeaninglessValue(preLuggagesVal) ||
     prePetRaw === true || String(prePetRaw || '').trim() === '✅' ||
     (!isMeaninglessValue(prePetRaw) && !/^(?:false|0|否|no)$/i.test(String(prePetRaw || '').trim())) ||
     preWheelchairRaw === true || String(preWheelchairRaw || '').trim() === '✅' ||
     (!isMeaninglessValue(preWheelchairRaw) && !/^(?:false|0|否|no)$/i.test(String(preWheelchairRaw || '').trim())) ||
-    /(?:🧳|🐶|♿)/.test(rawMessage || '')
+    hasRealSpecialInMsg
   );
   const isSinglePaxValue = (val) => {
     const s = String(val ?? '').trim();
