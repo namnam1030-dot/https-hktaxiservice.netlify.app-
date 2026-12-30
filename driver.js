@@ -7886,7 +7886,24 @@ function extractExtraCustomerFields(order) {
     /^\[預約單\b/.test(String(order.remarks || '').trim())
   );
 
+  const preLuggagesVal = order.luggages ?? order.luggageCount ?? order.luggage_count ?? order.luggage ?? '';
+  const prePetRaw = order.hasPet ?? order.has_pet ?? order.pet;
+  const preWheelchairRaw = order.hasWheelchair ?? order.has_wheelchair ?? order.wheelchair;
   const rawMessage = getOrderRawMessage(order);
+  const preHasSpecialFromObj = (
+    !isMeaninglessValue(preLuggagesVal) ||
+    prePetRaw === true || String(prePetRaw || '').trim() === '✅' ||
+    (!isMeaninglessValue(prePetRaw) && !/^(?:false|0|否|no)$/i.test(String(prePetRaw || '').trim())) ||
+    preWheelchairRaw === true || String(preWheelchairRaw || '').trim() === '✅' ||
+    (!isMeaninglessValue(preWheelchairRaw) && !/^(?:false|0|否|no)$/i.test(String(preWheelchairRaw || '').trim())) ||
+    /(?:🧳|🐶|♿)/.test(rawMessage || '')
+  );
+  const isSinglePaxValue = (val) => {
+    const s = String(val ?? '').trim();
+    if (!s) return false;
+    return /^(?:1(?:\s*(?:人|位|pax|person))?|一人|一位)$/i.test(s);
+  };
+
   if (rawMessage) {
     const lines = rawMessage.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
     for (const line of lines) {
@@ -7901,6 +7918,9 @@ function extractExtraCustomerFields(order) {
         const plainKey = rawKey.replace(/^[^\u4e00-\u9fffA-Za-z0-9]+/u, '').trim();
         const canonicalKey = normalizeCanonicalFieldKey(rawKey);
         if (isBookingCard && (canonicalKey === 'date' || canonicalKey === 'time' || canonicalKey === 'flight')) {
+          continue;
+        }
+        if (canonicalKey === 'passengers' && isSinglePaxValue(rawVal) && !preHasSpecialFromObj) {
           continue;
         }
         if (rawKey && rawVal && !/^(起點|終點|中途站\d*|車款|預約車款|收費模式|預計車費|預計車費總額|備注|備註|聯絡人|電話)$/i.test(plainKey)) {
@@ -10234,6 +10254,7 @@ function initInternalOrderFormDefaults() {
   }
   onInternalFareModeChange();
   onInternalCarChange();
+  updateInternalTunnelSummary();
   updateInternalMoreSummary();
 }
 
@@ -10289,6 +10310,10 @@ function resetInternalOrderForm() {
   if (form) form.reset();
   const prevEl = document.getElementById('io-route-preview');
   if (prevEl) { prevEl.innerHTML = ''; prevEl.classList.add('hidden'); }
+  const tunnelWrap = document.getElementById('io-tunnel-wrap');
+  const tunnelChev = document.getElementById('io-tunnel-chevron');
+  if (tunnelWrap) tunnelWrap.classList.add('hidden');
+  if (tunnelChev) tunnelChev.className = 'fa-solid fa-chevron-down';
   const moreWrap = document.getElementById('io-more-wrap');
   const moreChev = document.getElementById('io-more-chevron');
   if (moreWrap) moreWrap.classList.add('hidden');
@@ -10320,16 +10345,22 @@ async function submitInternalOrder(event) {
   const time = String(document.getElementById('io-time')?.value || '').trim();
   const flightNo = String(document.getElementById('io-flight')?.value || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
   const phone = String(document.getElementById('io-phone')?.value || '').trim();
-  const isWechat = Boolean(document.getElementById('io-is-wechat')?.checked);
+  const isWechat = false;
   const phoneDigits = phone.replace(/\D/g, '');
 
   if (!pickup || !dropoff) { setErr('請輸入有效行程（例：由中環去機場 或 旺角經九龍塘去屯門）'); return; }
-  if (phoneDigits.length < 8 && !(isWechat && phone.length >= 3)) {
+  if (phoneDigits.length < 8) {
     setErr('聯絡電話不可少於 8 位數字');
     return;
   }
   if (internalOrderType === 'booking') {
     if (!date || !time) { setErr('預約訂單必須填寫用車日期及時間'); return; }
+    const normTime = time.length === 5 ? `${time}:00` : time;
+    const bookingMs = Date.parse(`${date}T${normTime}+08:00`);
+    if (!Number.isFinite(bookingMs) || bookingMs < Date.now() + 15 * 60 * 1000) {
+      setErr('預約時間必須為 15 分鐘後（15 分鐘內請改用「即時訂單」）');
+      return;
+    }
   }
 
   const fareModeRadio = document.querySelector('input[name="io_fare_mode"]:checked');
@@ -10555,6 +10586,7 @@ window.submitInternalOrder = submitInternalOrder;
 /* ===== 內部落單：電話語音輸入 ＋ 通訊錄選擇 ===== */
 let _ioPhoneRecognition = null;
 let _ioPhoneNoSpeechTimer = null;
+let _ioPhoneAutoStopTimer = null;
 
 function setInternalPhoneHelper(msg, isError = false) {
   const el = document.getElementById('io-phone-helper');
@@ -10583,11 +10615,16 @@ function stopInternalPhoneVoiceInput() {
     clearTimeout(_ioPhoneNoSpeechTimer);
     _ioPhoneNoSpeechTimer = null;
   }
+  if (_ioPhoneAutoStopTimer) {
+    clearTimeout(_ioPhoneAutoStopTimer);
+    _ioPhoneAutoStopTimer = null;
+  }
   if (_ioPhoneRecognition) {
     try { _ioPhoneRecognition.onstart = null; } catch (e) {}
     try { _ioPhoneRecognition.onresult = null; } catch (e) {}
     try { _ioPhoneRecognition.onerror = null; } catch (e) {}
     try { _ioPhoneRecognition.onend = null; } catch (e) {}
+    try { _ioPhoneRecognition.stop(); } catch (e) {}
     try { _ioPhoneRecognition.abort(); } catch (e) {}
     _ioPhoneRecognition = null;
   }
@@ -10667,16 +10704,37 @@ function startInternalPhoneVoiceInput() {
     if (_ioPhoneRecognition !== rec) return;
     if (_ioPhoneNoSpeechTimer) { clearTimeout(_ioPhoneNoSpeechTimer); _ioPhoneNoSpeechTimer = null; }
     let t = '';
+    let hasFinal = false;
     for (let i = 0; i < event.results.length; i++) {
       t += event.results[i][0].transcript;
+      if (event.results[i].isFinal) hasFinal = true;
     }
     latestTranscript = t.trim();
     const parsed = parseSpokenPhoneDigits(latestTranscript);
+    const digitCount = parsed ? parsed.replace(/\D/g, '').length : 0;
+
     if (parsed && phoneInp) {
       phoneInp.value = parsed;
       setInternalPhoneHelper(`已辨識：${parsed}`);
     } else if (latestTranscript) {
       setInternalPhoneHelper(`聽到：「${latestTranscript}」`);
+    }
+
+    if (hasFinal && digitCount >= 8) {
+      if (_ioPhoneAutoStopTimer) { clearTimeout(_ioPhoneAutoStopTimer); _ioPhoneAutoStopTimer = null; }
+      stopInternalPhoneVoiceInput();
+      setInternalPhoneHelper(`✅ 已填入電話：${parsed}`);
+      return;
+    }
+
+    if (digitCount >= 8) {
+      if (_ioPhoneAutoStopTimer) clearTimeout(_ioPhoneAutoStopTimer);
+      _ioPhoneAutoStopTimer = setTimeout(() => {
+        if (_ioPhoneRecognition === rec) {
+          stopInternalPhoneVoiceInput();
+          setInternalPhoneHelper(`✅ 已填入電話：${parsed}`);
+        }
+      }, 1100);
     }
   };
 
@@ -11004,3 +11062,33 @@ window.onInternalRouteLineInput = onInternalRouteLineInput;
 window.startInternalRouteVoiceInput = startInternalRouteVoiceInput;
 window.toggleInternalMoreOptions = toggleInternalMoreOptions;
 window.updateInternalMoreSummary = updateInternalMoreSummary;
+
+
+function toggleInternalTunnelOptions() {
+  const wrap = document.getElementById('io-tunnel-wrap');
+  const chev = document.getElementById('io-tunnel-chevron');
+  if (!wrap) return;
+  const willOpen = wrap.classList.contains('hidden');
+  wrap.classList.toggle('hidden', !willOpen);
+  if (chev) chev.className = willOpen ? 'fa-solid fa-chevron-up' : 'fa-solid fa-chevron-down';
+  updateInternalTunnelSummary();
+}
+
+function updateInternalTunnelSummary() {
+  const el = document.getElementById('io-tunnel-summary-text');
+  const wrap = document.getElementById('io-tunnel-wrap');
+  if (!el) return;
+  const checked = Array.from(document.querySelectorAll('input[name="io_tunnel"]:checked'))
+    .map(cb => String(cb.value || '').trim())
+    .filter(Boolean);
+  const isOpen = wrap && !wrap.classList.contains('hidden');
+  const actionLabel = isOpen ? '收合途經隧道' : '展開途經隧道';
+  if (checked.length > 0) {
+    el.innerHTML = `<i class="fa-solid fa-road"></i> ${actionLabel}（已選：${escapeDriverHtml(checked.join('+'))}）`;
+  } else {
+    el.innerHTML = `<i class="fa-solid fa-road"></i> ${actionLabel}（選填，可多選）`;
+  }
+}
+
+window.toggleInternalTunnelOptions = toggleInternalTunnelOptions;
+window.updateInternalTunnelSummary = updateInternalTunnelSummary;

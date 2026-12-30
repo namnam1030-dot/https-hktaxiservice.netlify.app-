@@ -1113,6 +1113,24 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
   }
+  .io-grid-2 > .form-group {
+    min-width: 0;
+  }
+  .io-grid-2 .form-input {
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+  }
+  #io-booking-datetime-wrap .io-grid-2 {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+  @media (min-width: 520px) {
+    #io-booking-datetime-wrap .io-grid-2 {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+  }
   .io-chip-grid {
     display: flex;
     flex-wrap: wrap;
@@ -1548,20 +1566,26 @@
             <div id="io-route-preview" class="io-route-preview hidden"></div>
           </div>
 
-          <div class="form-group">
-            <label>途經隧道（選填，可多選）</label>
-            <div class="io-tunnel-grid">
-              <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="紅隧">紅隧</label>
-              <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="東隧">東隧</label>
-              <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="西隧">西隧</label>
-              <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="獅隧">獅隧</label>
-              <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="大老山">大老山</label>
-              <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="尖山">尖山</label>
-              <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="城隧">城隧</label>
-              <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="大欖">大欖</label>
-              <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="香港仔">香港仔</label>
-              <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="中九龍">中九龍</label>
-              <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="屯門公路">屯門公路</label>
+          <button type="button" id="io-tunnel-toggle-btn" class="io-more-toggle-btn" onclick="toggleInternalTunnelOptions()">
+            <span id="io-tunnel-summary-text"><i class="fa-solid fa-road"></i> 展開途經隧道（選填，可多選）</span>
+            <i class="fa-solid fa-chevron-down" id="io-tunnel-chevron"></i>
+          </button>
+
+          <div id="io-tunnel-wrap" class="io-more-wrap hidden">
+            <div class="form-group">
+              <div class="io-tunnel-grid">
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="紅隧" onchange="updateInternalTunnelSummary()">紅隧</label>
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="東隧" onchange="updateInternalTunnelSummary()">東隧</label>
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="西隧" onchange="updateInternalTunnelSummary()">西隧</label>
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="獅隧" onchange="updateInternalTunnelSummary()">獅隧</label>
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="大老山" onchange="updateInternalTunnelSummary()">大老山</label>
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="尖山" onchange="updateInternalTunnelSummary()">尖山</label>
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="城隧" onchange="updateInternalTunnelSummary()">城隧</label>
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="大欖" onchange="updateInternalTunnelSummary()">大欖</label>
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="香港仔" onchange="updateInternalTunnelSummary()">香港仔</label>
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="中九龍" onchange="updateInternalTunnelSummary()">中九龍</label>
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="屯門公路" onchange="updateInternalTunnelSummary()">屯門公路</label>
+              </div>
             </div>
           </div>
 
@@ -1671,7 +1695,7 @@
               <div class="io-chip-grid">
                 <label class="io-radio-chip"><input type="checkbox" id="io-has-pet"> 🐶 有寵物</label>
                 <label class="io-radio-chip"><input type="checkbox" id="io-has-wheelchair"> ♿ 輪椅放尾箱</label>
-                <label class="io-radio-chip"><input type="checkbox" id="io-is-wechat"> 💚 微訊客戶</label>
+
               </div>
             </div>
 
