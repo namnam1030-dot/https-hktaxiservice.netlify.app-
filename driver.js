@@ -11123,3 +11123,155 @@ function updateInternalFlightFieldVisibility(parsedRouteOpt) {
 }
 
 window.updateInternalFlightFieldVisibility = updateInternalFlightFieldVisibility;
+
+
+/* ===== 管理選單：直接修改收費模式（一口價／正價加錢／85折／9折／正價） ===== */
+let activeFareEditTarget = null;
+let isSubmittingFareEdit = false;
+
+function manageTriggerEditFare() {
+  const target = {
+    id: activeManageBookingId,
+    kind: activeManageTargetKind,
+    bookingCode: activeManageBookingCode,
+    eventId: activeManageEventId
+  };
+  closeManageModal();
+  openFareEditModal(target);
+}
+
+function openFareEditModal(target) {
+  if (!isCurrentUserAdmin() || !target) return;
+  activeFareEditTarget = target;
+  const backdrop = document.getElementById('fare-edit-modal-backdrop');
+  const idEl = document.getElementById('fare-edit-order-id');
+  const errEl = document.getElementById('fe-error-msg');
+  const surInp = document.getElementById('fe-surcharge-input');
+  const fixInp = document.getElementById('fe-fixed-fare-input');
+  if (!backdrop) return;
+
+  const displayCode = target.bookingCode || target.eventId || target.id || '';
+  if (idEl) idEl.textContent = displayCode ? `#${displayCode}` : '';
+  if (errEl) errEl.textContent = '';
+  if (surInp) surInp.value = '';
+  if (fixInp) fixInp.value = '';
+
+  const fixedRadio = document.querySelector('input[name="fe_fare_mode"][value="一口價"]');
+  if (fixedRadio) fixedRadio.checked = true;
+  onFareEditModeChange();
+
+  backdrop.classList.remove('hidden');
+  setTimeout(() => {
+    if (fixInp) fixInp.focus();
+  }, 60);
+}
+
+function closeFareEditModal() {
+  activeFareEditTarget = null;
+  const backdrop = document.getElementById('fare-edit-modal-backdrop');
+  if (backdrop) backdrop.classList.add('hidden');
+}
+
+function handleFareEditBackdropClick(event) {
+  if (event.target && event.target.id === 'fare-edit-modal-backdrop') {
+    closeFareEditModal();
+  }
+}
+
+function onFareEditModeChange() {
+  const selected = document.querySelector('input[name="fe_fare_mode"]:checked');
+  const mode = selected ? selected.value : '一口價';
+  const surBox = document.getElementById('fe-surcharge-box');
+  const fixBox = document.getElementById('fe-fixed-fare-box');
+  const surInp = document.getElementById('fe-surcharge-input');
+  const fixInp = document.getElementById('fe-fixed-fare-input');
+  if (surBox) surBox.classList.toggle('hidden', mode !== '正價加錢');
+  if (fixBox) fixBox.classList.toggle('hidden', mode !== '一口價');
+  if (mode === '正價加錢' && surInp) setTimeout(() => surInp.focus(), 50);
+  if (mode === '一口價' && fixInp) setTimeout(() => fixInp.focus(), 50);
+}
+
+async function submitFareEdit() {
+  if (isSubmittingFareEdit || !activeFareEditTarget || !isCurrentUserAdmin()) return;
+  const errEl = document.getElementById('fe-error-msg');
+  const submitBtn = document.getElementById('fe-submit-btn');
+  const setErr = (m) => { if (errEl) errEl.textContent = m || ''; };
+  setErr('');
+
+  const modeRaw = document.querySelector('input[name="fe_fare_mode"]:checked')?.value || '一口價';
+  let fareMode = modeRaw;
+  let isFixedFare = false;
+  let estimatedFare = '';
+
+  if (modeRaw === '正價加錢') {
+    const sur = Number(document.getElementById('fe-surcharge-input')?.value || 0);
+    if (!sur || sur <= 0) { setErr('請輸入正價加錢銀碼'); return; }
+    fareMode = `正價+$${sur}`;
+  } else if (modeRaw === '一口價') {
+    const fix = Number(document.getElementById('fe-fixed-fare-input')?.value || 0);
+    if (!fix || fix < 100) { setErr('一口價銀碼最少為 HK$100'); return; }
+    fareMode = '一口價';
+    isFixedFare = true;
+    estimatedFare = String(Math.round(fix));
+  }
+
+  const target = activeFareEditTarget;
+  isSubmittingFareEdit = true;
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 儲存中…';
+  }
+  setGlobalBusy('update_fare', '正在修改收費模式…');
+
+  try {
+    const payload = target.kind === 'booking'
+      ? {
+          action: 'update_booking',
+          subAction: 'update_fare',
+          adminId: currentUser.id,
+          bookingId: target.bookingCode || target.id,
+          eventId: target.eventId,
+          fareMode,
+          isFixedFare,
+          estimatedFare
+        }
+      : {
+          action: 'update_fare',
+          adminId: currentUser.id,
+          bookingId: target.bookingCode || target.id,
+          fareMode,
+          isFixedFare,
+          estimatedFare
+        };
+
+    const res = await fetch(DISPATCH_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.success === false) {
+      setErr(data.error || '修改收費失敗，請重試');
+      return;
+    }
+    closeFareEditModal();
+    showSuccessToast(`已更新為：${isFixedFare ? `一口價 HK$${estimatedFare}` : fareMode}`);
+    await refreshOrders();
+  } catch (e) {
+    setErr('連線失敗，請稍後再試');
+  } finally {
+    isSubmittingFareEdit = false;
+    setGlobalBusy('update_fare', '');
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.textContent = '確認修改';
+    }
+  }
+}
+
+window.manageTriggerEditFare = manageTriggerEditFare;
+window.openFareEditModal = openFareEditModal;
+window.closeFareEditModal = closeFareEditModal;
+window.handleFareEditBackdropClick = handleFareEditBackdropClick;
+window.onFareEditModeChange = onFareEditModeChange;
+window.submitFareEdit = submitFareEdit;

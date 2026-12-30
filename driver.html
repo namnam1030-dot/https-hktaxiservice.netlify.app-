@@ -1758,6 +1758,10 @@
           <span><i class="fa-solid fa-truck-fast"></i> 已出貨</span>
           <span>標記已出貨</span>
         </button>
+        <button type="button" class="manage-choice-btn release" onclick="manageTriggerEditFare()">
+          <span><i class="fa-solid fa-sack-dollar"></i> 修改收費模式</span>
+          <span>改一口價／加錢</span>
+        </button>
         <button type="button" class="manage-choice-btn complete" onclick="manageTriggerComplete()">
           <span><i class="fa-solid fa-check"></i> 完成</span>
           <span>標記已完成</span>
@@ -1766,6 +1770,35 @@
           <span><i class="fa-solid fa-ban"></i> 取消</span>
           <span>取消此訂單</span>
         </button>
+      </div>
+    </div>
+  </div>
+
+  <div id="fare-edit-modal-backdrop" class="dispatch-modal-backdrop hidden" onclick="handleFareEditBackdropClick(event)">
+    <div class="dispatch-modal" onclick="event.stopPropagation()">
+      <div class="dispatch-modal-header">
+        <span><i class="fa-solid fa-sack-dollar"></i> 修改收費模式 <span id="fare-edit-order-id" style="color:var(--fare-color);"></span></span>
+        <button type="button" class="btn-secondary" onclick="closeFareEditModal()" style="padding:4px 10px;">關閉</button>
+      </div>
+      <div class="io-chip-grid">
+        <label class="io-radio-chip"><input type="radio" name="fe_fare_mode" value="85折" onchange="onFareEditModeChange()"> 85折</label>
+        <label class="io-radio-chip"><input type="radio" name="fe_fare_mode" value="9折" onchange="onFareEditModeChange()"> 9折</label>
+        <label class="io-radio-chip"><input type="radio" name="fe_fare_mode" value="正價" onchange="onFareEditModeChange()"> 正價</label>
+        <label class="io-radio-chip"><input type="radio" name="fe_fare_mode" value="正價加錢" onchange="onFareEditModeChange()"> 正價加錢</label>
+        <label class="io-radio-chip"><input type="radio" name="fe_fare_mode" value="一口價" checked onchange="onFareEditModeChange()"> 一口價</label>
+      </div>
+      <div id="fe-surcharge-box" class="io-sub-input-box hidden">
+        <span style="font-weight:900; color:var(--fare-color); white-space:nowrap;">正價 + HK$</span>
+        <input type="tel" id="fe-surcharge-input" inputmode="numeric" pattern="[0-9]*" maxlength="4" placeholder="輸入加錢銀碼（例：50）" oninput="this.value=this.value.replace(/\D/g,'');">
+      </div>
+      <div id="fe-fixed-fare-box" class="io-sub-input-box">
+        <span style="font-weight:900; color:var(--fare-color); white-space:nowrap;">一口價 HK$</span>
+        <input type="tel" id="fe-fixed-fare-input" inputmode="numeric" pattern="[0-9]*" maxlength="5" placeholder="輸入銀碼（最少 100）" oninput="this.value=this.value.replace(/\D/g,'');">
+      </div>
+      <div id="fe-error-msg" class="login-error-text" style="margin-bottom:0;"></div>
+      <div class="pin-modal-actions" style="margin-top:4px;">
+        <button type="button" class="btn-secondary" style="flex:1;" onclick="closeFareEditModal()">取消</button>
+        <button type="button" id="fe-submit-btn" class="btn-primary" style="flex:1; margin-top:0;" onclick="submitFareEdit()">確認修改</button>
       </div>
     </div>
   </div>
