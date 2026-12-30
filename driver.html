@@ -1122,14 +1122,22 @@
     max-width: 100%;
   }
   #io-booking-datetime-wrap .io-grid-2 {
-    grid-template-columns: 1fr;
-    gap: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.85fr);
+    gap: 8px;
   }
-  @media (min-width: 520px) {
-    #io-booking-datetime-wrap .io-grid-2 {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 10px;
-    }
+  #io-booking-datetime-wrap input[type="date"],
+  #io-booking-datetime-wrap input[type="time"] {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    -webkit-appearance: none;
+    appearance: none;
+    padding: 11px 8px;
+    font-size: 0.92rem;
+    text-align: center;
+    box-sizing: border-box;
   }
   .io-chip-grid {
     display: flex;
@@ -1436,7 +1444,7 @@
         </div>
         <div class="welcome-actions">
           <button type="button" id="internal-order-top-btn" class="weekly-pill-btn hidden" onclick="switchTab('internal_order')">
-            <i class="fa-solid fa-plus"></i> 內部落單
+            落單
           </button>
           <button type="button" id="weekly-top-btn" class="weekly-pill-btn hidden" onclick="switchTab('weekly')">
             一週數據 (<span id="count-weekly">0</span>)
@@ -1540,7 +1548,7 @@
                 <input type="time" id="io-time" class="form-input">
               </div>
             </div>
-            <div class="form-group">
+            <div class="form-group hidden" id="io-flight-group">
               <label for="io-flight">航班編號（選填）</label>
               <input type="text" id="io-flight" class="form-input" placeholder="例：CX250" oninput="this.value=this.value.toUpperCase().replace(/[^A-Z0-9]/g,'');">
             </div>

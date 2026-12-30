@@ -10256,6 +10256,7 @@ function initInternalOrderFormDefaults() {
   onInternalCarChange();
   updateInternalTunnelSummary();
   updateInternalMoreSummary();
+  updateInternalFlightFieldVisibility();
 }
 
 function setInternalOrderType(type) {
@@ -10267,6 +10268,7 @@ function setInternalOrderType(type) {
   if (bkBtn) bkBtn.classList.toggle('active', internalOrderType === 'booking');
   if (dtWrap) dtWrap.classList.toggle('hidden', internalOrderType !== 'booking');
   if (internalOrderType === 'booking') initInternalOrderFormDefaults();
+  updateInternalFlightFieldVisibility();
 }
 
 function onInternalFareModeChange() {
@@ -10873,6 +10875,7 @@ function onInternalRouteLineInput() {
   if (!raw) {
     prevEl.innerHTML = '';
     prevEl.classList.add('hidden');
+    updateInternalFlightFieldVisibility();
     return;
   }
   const parsed = parseInternalRouteLine(raw);
@@ -10890,6 +10893,7 @@ function onInternalRouteLineInput() {
   }
   prevEl.innerHTML = rows.join('');
   prevEl.classList.remove('hidden');
+  updateInternalFlightFieldVisibility(parsed);
 }
 
 function setInternalRouteHelper(msg, isError = false) {
@@ -11092,3 +11096,30 @@ function updateInternalTunnelSummary() {
 
 window.toggleInternalTunnelOptions = toggleInternalTunnelOptions;
 window.updateInternalTunnelSummary = updateInternalTunnelSummary;
+
+
+function updateInternalFlightFieldVisibility(parsedRouteOpt) {
+  const flightGroup = document.getElementById('io-flight-group');
+  const timeLabel = document.getElementById('io-time-label');
+  const flightInp = document.getElementById('io-flight');
+  const routeRaw = String(document.getElementById('io-route-line')?.value || '').trim();
+  const parsed = parsedRouteOpt || parseInternalRouteLine(routeRaw);
+  const pickupText = String(parsed?.pickup || '').trim();
+  const isAirportPickup = Boolean(
+    internalOrderType === 'booking' &&
+    pickupText &&
+    /機場|机场|客運大樓|airport|hkia|\bT1\b/i.test(pickupText)
+  );
+
+  if (flightGroup) {
+    flightGroup.classList.toggle('hidden', !isAirportPickup);
+  }
+  if (timeLabel) {
+    timeLabel.textContent = isAirportPickup ? '降落時間 *' : '用車時間 *';
+  }
+  if (!isAirportPickup && flightInp) {
+    flightInp.value = '';
+  }
+}
+
+window.updateInternalFlightFieldVisibility = updateInternalFlightFieldVisibility;
