@@ -1,7 +1,7 @@
 {
-  "versionCode": 6,
-  "versionName": "1.0.6",
-  "apkUrl": "https://hktaxiservice.netlify.app/hktaxi-driver.apk?v=6",
-  "notes": "支援藍牙優先語音輸出模式，並於靜音時嚴格保持靜音，唔再強制借用鬧鐘聲道",
+  "versionCode": 7,
+  "versionName": "1.0.7",
+  "apkUrl": "https://hktaxiservice.netlify.app/hktaxi-driver.apk?v=7",
+  "notes": "新增「內部落單」讀取最近 10 個通話記錄功能，一鍵自動填入客人電話",
   "forceUpdate": false
 }
