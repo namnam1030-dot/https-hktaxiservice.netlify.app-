@@ -7756,7 +7756,7 @@ function extractRemarks(order) {
 }
 
 function isMeaninglessValue(val) {
-  if (val === undefined || val === null) return true;
+  if (val === undefined || val === null || val === false) return true;
   const s = String(val).trim();
   if (!s) return true;
   const lower = s.toLowerCase();
@@ -7904,10 +7904,10 @@ function extractExtraCustomerFields(order) {
   });
   const preHasSpecialFromObj = (
     !isMeaninglessValue(preLuggagesVal) ||
-    prePetRaw === true || String(prePetRaw || '').trim() === '✅' ||
-    (!isMeaninglessValue(prePetRaw) && !/^(?:false|0|否|no)$/i.test(String(prePetRaw || '').trim())) ||
-    preWheelchairRaw === true || String(preWheelchairRaw || '').trim() === '✅' ||
-    (!isMeaninglessValue(preWheelchairRaw) && !/^(?:false|0|否|no)$/i.test(String(preWheelchairRaw || '').trim())) ||
+    prePetRaw === true || String(prePetRaw ?? '').trim() === '✅' ||
+    (!isMeaninglessValue(prePetRaw) && !/^(?:false|0|否|no)$/i.test(String(prePetRaw ?? '').trim())) ||
+    preWheelchairRaw === true || String(preWheelchairRaw ?? '').trim() === '✅' ||
+    (!isMeaninglessValue(preWheelchairRaw) && !/^(?:false|0|否|no)$/i.test(String(preWheelchairRaw ?? '').trim())) ||
     hasRealSpecialInMsg
   );
   const isSinglePaxValue = (val) => {
@@ -7956,10 +7956,10 @@ function extractExtraCustomerFields(order) {
   const isWechatRaw = order.isWechatCustomer ?? order.is_wechat_customer ?? order.wechatCustomer ?? order.wechat_customer;
 
   const hasLuggageOption = !isMeaninglessValue(luggagesVal);
-  const hasPetOption = hasPetRaw === true || String(hasPetRaw || '').trim() === '✅' ||
-    (!isMeaninglessValue(hasPetRaw) && !/^(?:false|0|否|no)$/i.test(String(hasPetRaw || '').trim()));
-  const hasWheelchairOption = hasWheelchairRaw === true || String(hasWheelchairRaw || '').trim() === '✅' ||
-    (!isMeaninglessValue(hasWheelchairRaw) && !/^(?:false|0|否|no)$/i.test(String(hasWheelchairRaw || '').trim()));
+  const hasPetOption = hasPetRaw === true || String(hasPetRaw ?? '').trim() === '✅' ||
+    (!isMeaninglessValue(hasPetRaw) && !/^(?:false|0|否|no)$/i.test(String(hasPetRaw ?? '').trim()));
+  const hasWheelchairOption = hasWheelchairRaw === true || String(hasWheelchairRaw ?? '').trim() === '✅' ||
+    (!isMeaninglessValue(hasWheelchairRaw) && !/^(?:false|0|否|no)$/i.test(String(hasWheelchairRaw ?? '').trim()));
   const hasSpecialCargoOrOption = hasLuggageOption || hasPetOption || hasWheelchairOption;
 
   const paxDigits = String(passengersVal ?? '').replace(/[^0-9.]/g, '').trim();
