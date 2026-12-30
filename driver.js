@@ -3704,7 +3704,11 @@ function getOrderAuditEntries(order) {
   );
   const cancelledActor = resolveCancelActor(order, localMap.cancelled);
   if (isCancelled || cancelledTime || localMap.cancelled?.actor) {
-    pushLogEntry('已取消', cancelledActor, cancelledTime || formatOrderPlacedTime(order));
+    if (cancelledActor === '即時單轉預約單') {
+      pushLogEntry('已轉預約單', '由即時單改預約單', cancelledTime || formatOrderPlacedTime(order));
+    } else {
+      pushLogEntry('已取消', cancelledActor, cancelledTime || formatOrderPlacedTime(order));
+    }
   }
 
   return entries;
@@ -9199,7 +9203,10 @@ function buildOrderCardHtml(order, isAdmin) {
   } else if (ordBusyInfo) {
     statusHtml = `<span class="status-pill status-processing"><i class="fa-solid fa-spinner fa-spin"></i> ${escapeDriverHtml(ordBusyInfo.shortLabel)}</span>`;
   } else if (isCancelled) {
-    statusHtml = `<span class="status-pill status-cancelled">已取消</span>`;
+    const isConverted = String(order?.cancelledBy || order?.cancelled_by || '').trim() === '即時單轉預約單';
+    statusHtml = isConverted
+      ? `<span class="status-pill status-booking">已轉預約單</span>`
+      : `<span class="status-pill status-cancelled">已取消</span>`;
   } else if (order.status === 'completed') {
     statusHtml = `<span class="status-pill status-completed">已完成</span>`;
   } else if (isShipped) {
@@ -11820,6 +11827,7 @@ async function submitConvertToBooking() {
     }
 
     // 預約單建立成功後，自動取消原本張即時單（標註為「即時單轉預約單」）
+    const newBookingId = String(data.bookingId || '').trim();
     try {
       await fetch(DISPATCH_API_URL, {
         method: 'POST',
@@ -11836,7 +11844,19 @@ async function submitConvertToBooking() {
       console.warn('轉預約後取消原即時單失敗', cancelErr);
     }
 
-    const newBookingId = String(data.bookingId || '').trim();
+    const nowIso = new Date().toISOString();
+    recordLocalOrderAudit(targetStr, 'cancelled', '即時單轉預約單', newBookingId ? `預約單 #${newBookingId}` : '');
+    orders = orders.map(o => {
+      const oCode = String(o?.bookingId || o?.booking_id || o?.id || '').trim().replace(/^#/, '');
+      if (oCode !== targetStr) return o;
+      return Object.assign({}, o, {
+        status: 'cancelled',
+        cancelledAt: formatNowHkShort(),
+        cancelledAtIso: nowIso,
+        cancelledBy: '即時單轉預約單'
+      });
+    });
+
     closeConvertBookingModal();
     await refreshOrders();
     switchTab('bookings');
