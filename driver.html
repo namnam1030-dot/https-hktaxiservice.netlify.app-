@@ -1537,19 +1537,6 @@
         </div>
 
         <form id="internal-order-form" onsubmit="submitInternalOrder(event)" novalidate>
-          <div id="io-booking-datetime-wrap" class="hidden">
-            <div class="io-grid-2">
-              <div class="form-group">
-                <label for="io-date">用車日期 *</label>
-                <input type="date" id="io-date" class="form-input">
-              </div>
-              <div class="form-group">
-                <label for="io-time" id="io-time-label">用車時間 *</label>
-                <input type="time" id="io-time" class="form-input">
-              </div>
-            </div>
-          </div>
-
           <div class="form-group">
             <label for="io-route-line">行程路線（一行輸入：由邊度經邊度去邊度）*</label>
             <input
@@ -1568,6 +1555,29 @@
             </div>
             <div id="io-route-helper" class="io-phone-helper hidden"></div>
             <div id="io-route-preview" class="io-route-preview hidden"></div>
+          </div>
+
+          <button type="button" id="io-tunnel-toggle-btn" class="io-more-toggle-btn" onclick="toggleInternalTunnelOptions()">
+            <span id="io-tunnel-summary-text"><i class="fa-solid fa-road"></i> 展開途經隧道（選填，可多選）</span>
+            <i class="fa-solid fa-chevron-down" id="io-tunnel-chevron"></i>
+          </button>
+
+          <div id="io-tunnel-wrap" class="io-more-wrap hidden">
+            <div class="form-group">
+              <div class="io-tunnel-grid">
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="紅隧" onchange="updateInternalTunnelSummary()">紅隧</label>
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="東隧" onchange="updateInternalTunnelSummary()">東隧</label>
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="西隧" onchange="updateInternalTunnelSummary()">西隧</label>
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="獅隧" onchange="updateInternalTunnelSummary()">獅隧</label>
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="大老山" onchange="updateInternalTunnelSummary()">大老山</label>
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="尖山" onchange="updateInternalTunnelSummary()">尖山</label>
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="城隧" onchange="updateInternalTunnelSummary()">城隧</label>
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="大欖" onchange="updateInternalTunnelSummary()">大欖</label>
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="香港仔" onchange="updateInternalTunnelSummary()">香港仔</label>
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="中九龍" onchange="updateInternalTunnelSummary()">中九龍</label>
+                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="屯門公路" onchange="updateInternalTunnelSummary()">屯門公路</label>
+              </div>
+            </div>
           </div>
 
           <div class="form-group hidden" id="io-flight-group">
@@ -1595,25 +1605,15 @@
             <div id="io-flight-lookup-msg" class="io-phone-helper hidden"></div>
           </div>
 
-          <button type="button" id="io-tunnel-toggle-btn" class="io-more-toggle-btn" onclick="toggleInternalTunnelOptions()">
-            <span id="io-tunnel-summary-text"><i class="fa-solid fa-road"></i> 展開途經隧道（選填，可多選）</span>
-            <i class="fa-solid fa-chevron-down" id="io-tunnel-chevron"></i>
-          </button>
-
-          <div id="io-tunnel-wrap" class="io-more-wrap hidden">
-            <div class="form-group">
-              <div class="io-tunnel-grid">
-                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="紅隧" onchange="updateInternalTunnelSummary()">紅隧</label>
-                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="東隧" onchange="updateInternalTunnelSummary()">東隧</label>
-                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="西隧" onchange="updateInternalTunnelSummary()">西隧</label>
-                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="獅隧" onchange="updateInternalTunnelSummary()">獅隧</label>
-                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="大老山" onchange="updateInternalTunnelSummary()">大老山</label>
-                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="尖山" onchange="updateInternalTunnelSummary()">尖山</label>
-                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="城隧" onchange="updateInternalTunnelSummary()">城隧</label>
-                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="大欖" onchange="updateInternalTunnelSummary()">大欖</label>
-                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="香港仔" onchange="updateInternalTunnelSummary()">香港仔</label>
-                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="中九龍" onchange="updateInternalTunnelSummary()">中九龍</label>
-                <label class="io-tunnel-chip"><input type="checkbox" name="io_tunnel" value="屯門公路" onchange="updateInternalTunnelSummary()">屯門公路</label>
+          <div id="io-booking-datetime-wrap" class="hidden">
+            <div class="io-grid-2">
+              <div class="form-group">
+                <label for="io-date">用車日期 *</label>
+                <input type="date" id="io-date" class="form-input">
+              </div>
+              <div class="form-group">
+                <label for="io-time" id="io-time-label">用車時間 *</label>
+                <input type="time" id="io-time" class="form-input">
               </div>
             </div>
           </div>
