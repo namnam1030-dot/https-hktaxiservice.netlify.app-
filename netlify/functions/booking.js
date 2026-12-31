@@ -24,11 +24,81 @@ const SKIP_DISCORD_NOTIFY = SKIP_EXTERNAL_NOTIFY || isEnvFlagTrue(process.env.SK
 const SKIP_TELEGRAM_NOTIFY = SKIP_EXTERNAL_NOTIFY || isEnvFlagTrue(process.env.SKIP_TELEGRAM_NOTIFY);
 const SKIP_WHATSAPP_NOTIFY = SKIP_EXTERNAL_NOTIFY || isEnvFlagTrue(process.env.SKIP_WHATSAPP_NOTIFY);
 
-const GREEN_API_URL = String(process.env.GREEN_API_URL || 'https://api.green-api.com').replace(/\/+$/, '');
-const GREEN_API_ID_INSTANCE = String(process.env.GREEN_API_ID_INSTANCE || '').trim();
-const GREEN_API_TOKEN = String(process.env.GREEN_API_TOKEN || '').trim();
-const WHATSAPP_CHAT_ID_INSTANT = String(process.env.WHATSAPP_CHAT_ID_INSTANT || '').trim();
-const WHATSAPP_CHAT_ID_BOOKING = String(process.env.WHATSAPP_CHAT_ID_BOOKING || '').trim();
+function getGreenApiUrl() {
+  return String(process.env.GREEN_API_URL || 'https://api.green-api.com').replace(/\/+$/, '');
+}
+function getGreenApiIdInstance() {
+  return String(process.env.GREEN_API_ID_INSTANCE || '').trim();
+}
+function getGreenApiToken() {
+  return String(process.env.GREEN_API_TOKEN || '').trim();
+}
+function getWhatsappChatIdInstant() {
+  return String(process.env.WHATSAPP_CHAT_ID_INSTANT || '').trim();
+}
+function getWhatsappChatIdBooking() {
+  return String(process.env.WHATSAPP_CHAT_ID_BOOKING || '').trim();
+}
+
+const APP_SECRET_KEYS = [
+  'GOOGLE_SERVICE_ACCOUNT',
+  'GREEN_API_URL',
+  'GREEN_API_ID_INSTANCE',
+  'GREEN_API_TOKEN',
+  'WHATSAPP_CHAT_ID_INSTANT',
+  'WHATSAPP_CHAT_ID_BOOKING',
+  'TEST_WHATSAPP_CHAT_ID_INSTANT',
+  'TEST_WHATSAPP_CHAT_ID_BOOKING'
+];
+let _appSecretsLoadedAtMs = 0;
+const APP_SECRETS_CACHE_TTL_MS = 10 * 60 * 1000;
+
+async function ensureAppSecretsLoaded() {
+  const sbUrl = String(process.env.SUPABASE_URL || '').trim();
+  const sbKey = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!sbUrl || !sbKey) return;
+
+  const nowMs = Date.now();
+  if (_appSecretsLoadedAtMs > 0 && (nowMs - _appSecretsLoadedAtMs) < APP_SECRETS_CACHE_TTL_MS) {
+    return;
+  }
+
+  const missingKeys = APP_SECRET_KEYS.filter((k) => !String(process.env[k] || '').trim());
+  if (missingKeys.length === 0) {
+    _appSecretsLoadedAtMs = nowMs;
+    return;
+  }
+
+  try {
+    const cleanUrl = sbUrl.replace(/\/+$/, '');
+    const inList = missingKeys.join(',');
+    const res = await fetch(
+      `${cleanUrl}/rest/v1/app_secrets?key=in.(${encodeURIComponent(inList)})&select=key,value`,
+      {
+        headers: {
+          apikey: sbKey,
+          Authorization: `Bearer ${sbKey}`
+        }
+      }
+    );
+    if (!res.ok) return;
+    const rows = await res.json().catch(() => []);
+    if (Array.isArray(rows)) {
+      rows.forEach((r) => {
+        if (r && r.key && r.value !== undefined && r.value !== null) {
+          const val = String(r.value).trim();
+          if (val && !String(process.env[r.key] || '').trim()) {
+            process.env[r.key] = val;
+          }
+        }
+      });
+    }
+    _appSecretsLoadedAtMs = nowMs;
+  } catch (e) {
+    console.warn('[AppSecrets] 讀取 Supabase app_secrets 失敗：', e && e.message ? e.message : e);
+  }
+}
+
 
 // ===== 測試模式自動分流 + ALLOW_TEST_TO_PROD 隨時發測試單俾正式版同事 =====
 const TEST_REMARK_MARKER_RE = /(?:^|[^a-zA-Z])test(?=$|[^a-zA-Z])|【測試】|\[測試\]|測試/i;
@@ -77,16 +147,16 @@ function ensureTestRemarksIfMissing(data) {
 function resolveExternalTargets(channelType, isTest, isTestSite, allowTestToProd, forceRoute = '') {
   const isBooking = String(channelType || '').trim().toLowerCase() === 'booking';
   const waBase = {
-    waUrl: GREEN_API_URL,
-    waIdInstance: GREEN_API_ID_INSTANCE,
-    waToken: GREEN_API_TOKEN
+    waUrl: getGreenApiUrl(),
+    waIdInstance: getGreenApiIdInstance(),
+    waToken: getGreenApiToken()
   };
   const prodTargets = {
     tgToken: TELEGRAM_BOT_TOKEN || '',
     tgChatId: isBooking ? (TELEGRAM_CHAT_ID_BOOKING || '') : (TELEGRAM_CHAT_ID_INSTANT || ''),
     dcWebhook: isBooking ? (DISCORD_WEBHOOK_BOOKING || '') : (DISCORD_WEBHOOK_INSTANT || ''),
     ...waBase,
-    waChatId: isBooking ? WHATSAPP_CHAT_ID_BOOKING : WHATSAPP_CHAT_ID_INSTANT,
+    waChatId: isBooking ? getWhatsappChatIdBooking() : getWhatsappChatIdInstant(),
     routeLabel: 'prod'
   };
   const testOnlyTargets = {
@@ -113,8 +183,8 @@ function resolveExternalTargets(channelType, isTest, isTestSite, allowTestToProd
       : (process.env.TEST_DISCORD_WEBHOOK_INSTANT || DISCORD_WEBHOOK_INSTANT || ''),
     ...waBase,
     waChatId: isBooking
-      ? String(process.env.TEST_WHATSAPP_CHAT_ID_BOOKING || WHATSAPP_CHAT_ID_BOOKING || '').trim()
-      : String(process.env.TEST_WHATSAPP_CHAT_ID_INSTANT || WHATSAPP_CHAT_ID_INSTANT || '').trim(),
+      ? String(process.env.TEST_WHATSAPP_CHAT_ID_BOOKING || getWhatsappChatIdBooking() || '').trim()
+      : String(process.env.TEST_WHATSAPP_CHAT_ID_INSTANT || getWhatsappChatIdInstant() || '').trim(),
     routeLabel: 'test'
   };
   const emptyTargets = { tgToken: '', tgChatId: '', dcWebhook: '', waUrl: '', waIdInstance: '', waToken: '', waChatId: '', routeLabel: 'none' };
@@ -1026,6 +1096,7 @@ exports.handler = async (event) => {
   }
 
   try {
+    await ensureAppSecretsLoaded();
     const bookingData = JSON.parse(event.body || '{}');
     const IS_TEST_SITE = isTestSiteRuntime(event);
     const ALLOW_TEST_TO_PROD = isAllowTestToProdEnabled();
@@ -2544,12 +2615,12 @@ async function sendWhatsAppNotification(message, channelType = 'booking', target
     console.log('[WhatsApp] SKIP_WHATSAPP_NOTIFY 已啟用，跳過發送 (' + channelType + ')');
     return { success: false, messageId: null, skipped: true };
   }
-  const waUrl = (targetsOverride && targetsOverride.waUrl) || GREEN_API_URL;
-  const waIdInstance = (targetsOverride && targetsOverride.waIdInstance) || GREEN_API_ID_INSTANCE;
-  const waToken = (targetsOverride && targetsOverride.waToken) || GREEN_API_TOKEN;
+  const waUrl = (targetsOverride && targetsOverride.waUrl) || getGreenApiUrl();
+  const waIdInstance = (targetsOverride && targetsOverride.waIdInstance) || getGreenApiIdInstance();
+  const waToken = (targetsOverride && targetsOverride.waToken) || getGreenApiToken();
   const chatId = targetsOverride
     ? targetsOverride.waChatId
-    : (channelType === 'instant' ? WHATSAPP_CHAT_ID_INSTANT : WHATSAPP_CHAT_ID_BOOKING);
+    : (channelType === 'instant' ? getWhatsappChatIdInstant() : getWhatsappChatIdBooking());
 
   if (!waUrl || !waIdInstance || !waToken || !chatId) {
     console.log('[WhatsApp] 未設定 GREEN-API 或依測試分流跳過 (' + channelType + ')');
@@ -2584,12 +2655,12 @@ async function sendWhatsAppNotification(message, channelType = 'booking', target
 async function deleteWhatsAppMessage(messageId, channelType = 'booking', targetsOverride = null) {
   if (SKIP_WHATSAPP_NOTIFY) return false;
   const cleanMsgId = String(messageId || '').trim();
-  const waUrl = (targetsOverride && targetsOverride.waUrl) || GREEN_API_URL;
-  const waIdInstance = (targetsOverride && targetsOverride.waIdInstance) || GREEN_API_ID_INSTANCE;
-  const waToken = (targetsOverride && targetsOverride.waToken) || GREEN_API_TOKEN;
+  const waUrl = (targetsOverride && targetsOverride.waUrl) || getGreenApiUrl();
+  const waIdInstance = (targetsOverride && targetsOverride.waIdInstance) || getGreenApiIdInstance();
+  const waToken = (targetsOverride && targetsOverride.waToken) || getGreenApiToken();
   const chatId = targetsOverride
     ? targetsOverride.waChatId
-    : (channelType === 'instant' ? WHATSAPP_CHAT_ID_INSTANT : WHATSAPP_CHAT_ID_BOOKING);
+    : (channelType === 'instant' ? getWhatsappChatIdInstant() : getWhatsappChatIdBooking());
 
   if (!cleanMsgId || !waUrl || !waIdInstance || !waToken || !chatId) return false;
 
