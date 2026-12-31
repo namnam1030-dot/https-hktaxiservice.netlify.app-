@@ -2636,7 +2636,8 @@ async function sendWhatsAppNotification(message, channelType = 'booking', target
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         chatId: String(chatId),
-        message: waText
+        message: waText,
+        linkPreview: false
       })
     }, 2);
     const data = res ? await res.json().catch(() => ({})) : {};

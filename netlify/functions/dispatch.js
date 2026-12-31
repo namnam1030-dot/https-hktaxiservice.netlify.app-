@@ -403,6 +403,66 @@ async function enrichBookingsWithLiveHkia(bookings) {
 
   return list;
 }
+
+const APP_SECRET_KEYS = [
+  'GOOGLE_SERVICE_ACCOUNT',
+  'GREEN_API_URL',
+  'GREEN_API_ID_INSTANCE',
+  'GREEN_API_TOKEN',
+  'WHATSAPP_CHAT_ID_INSTANT',
+  'WHATSAPP_CHAT_ID_BOOKING',
+  'TEST_WHATSAPP_CHAT_ID_INSTANT',
+  'TEST_WHATSAPP_CHAT_ID_BOOKING'
+];
+let _appSecretsLoadedAtMs = 0;
+const APP_SECRETS_CACHE_TTL_MS = 10 * 60 * 1000;
+
+async function ensureAppSecretsLoaded() {
+  const sbUrl = String(process.env.SUPABASE_URL || '').trim();
+  const sbKey = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!sbUrl || !sbKey) return;
+
+  const nowMs = Date.now();
+  if (_appSecretsLoadedAtMs > 0 && (nowMs - _appSecretsLoadedAtMs) < APP_SECRETS_CACHE_TTL_MS) {
+    return;
+  }
+
+  const missingKeys = APP_SECRET_KEYS.filter((k) => !String(process.env[k] || '').trim());
+  if (missingKeys.length === 0) {
+    _appSecretsLoadedAtMs = nowMs;
+    return;
+  }
+
+  try {
+    const cleanUrl = sbUrl.replace(/\/+$/, '');
+    const inList = missingKeys.join(',');
+    const res = await fetch(
+      `${cleanUrl}/rest/v1/app_secrets?key=in.(${encodeURIComponent(inList)})&select=key,value`,
+      {
+        headers: {
+          apikey: sbKey,
+          Authorization: `Bearer ${sbKey}`
+        }
+      }
+    );
+    if (!res.ok) return;
+    const rows = await res.json().catch(() => []);
+    if (Array.isArray(rows)) {
+      rows.forEach((r) => {
+        if (r && r.key && r.value !== undefined && r.value !== null) {
+          const val = String(r.value).trim();
+          if (val && !String(process.env[r.key] || '').trim()) {
+            process.env[r.key] = val;
+          }
+        }
+      });
+    }
+    _appSecretsLoadedAtMs = nowMs;
+  } catch (e) {
+    console.warn('[AppSecrets] 讀取 Supabase app_secrets 失敗：', e && e.message ? e.message : e);
+  }
+}
+
 let cachedFirebaseSaRaw = undefined;
 let cachedFirebaseSaFetchedAtMs = 0;
 
@@ -2407,7 +2467,8 @@ async function resendWhatsAppOnFareUpdate(meta = {}, channelType = 'booking', ht
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           chatId: String(waChatId),
-          message: waText
+          message: waText,
+          linkPreview: false
         })
       }
     );
@@ -2628,6 +2689,8 @@ exports.handler = async function (event) {
       })
     };
   }
+
+  await ensureAppSecretsLoaded();
 
   const dbHeaders = {
     apikey: serviceRoleKey,
