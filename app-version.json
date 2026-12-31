@@ -1,7 +1,7 @@
 {
-  "versionCode": 7,
-  "versionName": "1.0.7",
-  "apkUrl": "https://hktaxiservice.netlify.app/hktaxi-driver.apk?v=7",
-  "notes": "新增「內部落單」讀取最近 10 個通話記錄功能，一鍵自動填入客人電話",
+  "versionCode": 8,
+  "versionName": "1.0.8",
+  "apkUrl": "https://hktaxiservice.netlify.app/hktaxi-driver.apk?v=8",
+  "notes": "修復開 App 自動申請麥克風權限；最近 10 個通話記錄自動去重並讀取通訊錄聯絡人姓名",
   "forceUpdate": false
 }
