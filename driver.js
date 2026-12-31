@@ -8333,7 +8333,7 @@ function formatCopyOrderText(record) {
     else if (/^(?:85折|八五折)$/i.test(modeDisplay)) modeDisplay = '八五折優惠';
     else if (/^(?:9折|九折)$/i.test(modeDisplay)) modeDisplay = '九折優惠';
     lines.push(`💎 收費模式：${modeDisplay}`);
-    if (Number.isFinite(fareNum) && fareNum > 0) {
+    if (!/正價\s*\+/i.test(rawFareMode) && Number.isFinite(fareNum) && fareNum > 0) {
       lines.push(`💰 預計車費總額：HK$${fareNum}`);
     }
   }
@@ -8787,7 +8787,7 @@ function buildBookingCardHtml(bk) {
   ).join('');
 
   const fareMode = extractFareMode(bk);
-  const fareDisplay = formatEstimatedFareDisplay(bk.estimatedFare ?? bk.estimated_fare);
+  const fareDisplay = /正價\s*\+/i.test(fareMode) ? '-' : formatEstimatedFareDisplay(bk.estimatedFare ?? bk.estimated_fare);
   const remarks = extractRemarks(bk);
   const remarksRowHtml = remarks
     ? `<div class="info-row">
@@ -9194,7 +9194,7 @@ function buildOrderCardHtml(order, isAdmin) {
   const stops = extractStops(order);
   const dropoffDisplay = formatDropoffDisplay(order);
   const fareMode = extractFareMode(order);
-  const fareDisplay = formatEstimatedFareDisplay(order.estimatedFare ?? order.estimated_fare);
+  const fareDisplay = /正價\s*\+/i.test(fareMode) ? '-' : formatEstimatedFareDisplay(order.estimatedFare ?? order.estimated_fare);
   const remarks = extractRemarks(order);
 
   let statusHtml = '';
