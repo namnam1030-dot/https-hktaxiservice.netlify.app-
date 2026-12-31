@@ -11920,7 +11920,7 @@ function renderPickupGpsMapBtn(item, fallbackLabel) {
   const lng = Number(item.pickupLng);
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return '';
   const labelEnc = encodeURIComponent(String(fallbackLabel || item.pickup || '乘客定位位置'));
-  return `<button type="button" onclick="event.stopPropagation(); window.openPickupGpsMapModal(${lat.toFixed(6)}, ${lng.toFixed(6)}, decodeURIComponent('${labelEnc}'))" style="margin-left:6px; padding:2px 8px; border-radius:9999px; background:rgba(255,242,0,0.16); border:1px solid rgba(255,242,0,0.65); color:#FFF200; font-size:12px; font-weight:800; line-height:1.3; cursor:pointer; white-space:nowrap; flex-shrink:0;">📍 地圖</button>`;
+  return `<button type="button" onclick="event.stopPropagation(); window.openPickupGpsMapModal(${lat.toFixed(6)}, ${lng.toFixed(6)}, decodeURIComponent('${labelEnc}'))" style="margin-left:6px; padding:3px 10px; border-radius:9999px; background:#FFF200; border:1.5px solid #000000; color:#000000; font-size:13px; font-weight:900; line-height:1.3; cursor:pointer; white-space:nowrap; flex-shrink:0; box-shadow:0 1px 4px rgba(0,0,0,0.25);">📍 地圖</button>`;
 }
 
 window.openPickupGpsMapModal = function(lat, lng, label) {
