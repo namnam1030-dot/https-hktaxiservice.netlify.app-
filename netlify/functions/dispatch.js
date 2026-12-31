@@ -1635,12 +1635,16 @@ function formatCalendarBookingEvent(ev) {
 
   const fareMode = String(priv.feeMode || priv.fareMode || priv.selectedFareMode || '').trim();
   const descFareMatch = desc.match(/預計(?:參考)?車費(?:總額)?[：:\s]*HK\$\s*(\d+)/i);
-  const estimatedFare =
-    (priv.estimatedFare && Number(priv.estimatedFare) > 0 ? Number(priv.estimatedFare) : null) ||
-    (priv.totalFare && Number(priv.totalFare) > 0 ? Number(priv.totalFare) : null) ||
-    (descFareMatch && Number(descFareMatch[1]) > 0 ? Number(descFareMatch[1]) : null) ||
-    (Number(priv.baseFare || 0) + Number(priv.tunnelFee || 0) + Number(priv.surcharge || 0)) ||
-    '';
+  const isPlusFareMode = /正價\s*\+/i.test(fareMode);
+  const estimatedFare = isPlusFareMode
+    ? ''
+    : (
+        (priv.estimatedFare && Number(priv.estimatedFare) > 0 ? Number(priv.estimatedFare) : null) ||
+        (priv.totalFare && Number(priv.totalFare) > 0 ? Number(priv.totalFare) : null) ||
+        (descFareMatch && Number(descFareMatch[1]) > 0 ? Number(descFareMatch[1]) : null) ||
+        (Number(priv.baseFare || 0) + Number(priv.tunnelFee || 0) + Number(priv.surcharge || 0)) ||
+        ''
+      );
   const descTunnelMatch = desc.match(/→[^\n]*?[（(]([^（）()]+)[）)]/);
   const resolvedTunnelNote =
     (priv.tunnelNote && priv.tunnelNote !== '無' ? priv.tunnelNote : '') ||
@@ -2121,6 +2125,7 @@ async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {}, r
         ...(patch.telegramMessageId !== undefined ? { telegramMessageId: patch.telegramMessageId === null ? null : String(patch.telegramMessageId) } : {}),
         ...(patch.lastEditedBy !== undefined ? { lastEditedBy: patch.lastEditedBy === null ? null : String(patch.lastEditedBy) } : {}),
         ...(patch.lastEditedAt !== undefined ? { lastEditedAt: patch.lastEditedAt === null ? null : String(patch.lastEditedAt) } : {}),
+        ...(patch.editHistory !== undefined ? { editHistory: patch.editHistory === null ? null : String(patch.editHistory) } : {}),
         ...(serializedLogs ? { dispatchLogs: serializedLogs } : {})
       };
 
@@ -2225,11 +2230,20 @@ function buildFareUpdateTelegramHtml({ orderType, bookingId, isTest, actorName, 
     if (!l) return '';
     // Convert plain WhatsApp URL back to clickable link for Telegram
     l = l.replace(/WhatsApp[：:]\s*(https?:\/\/wa\.me\/\d+)/i, (_, url) => `<a href="${url}">WhatsApp</a>`);
-    // Highlight phone number
-    l = l.replace(/^📞\s*(\+?\d{8,15})\s*\|/, (_, num) => {
-      const intl = num.startsWith('+') ? num : (num.length === 8 ? '+852' + num : '+' + num);
-      return `📞 <b>${intl}</b> |`;
+    // Highlight phone number & ensure WhatsApp link is always present
+    l = l.replace(/📞\s*(?:電話[：:]\s*|Phone[：:]\s*)?(\+?[\d\s-]{8,18})/i, (fullMatch, rawNum) => {
+      const digits = String(rawNum || '').replace(/\D/g, '');
+      if (digits.length < 8) return fullMatch;
+      const waDigits = digits.length === 8 ? '852' + digits : (digits.startsWith('00') ? digits.slice(2) : digits);
+      const intl = '+' + waDigits;
+      return `📞 <b>${intl}</b>`;
     });
+    if (/📞\s*<b>(\+\d{8,15})<\/b>/.test(l) && !/WhatsApp/i.test(l)) {
+      const mPhone = l.match(/📞\s*<b>\+(\d{8,15})<\/b>/);
+      if (mPhone && mPhone[1]) {
+        l = `${l} | <a href="https://wa.me/${mPhone[1]}">WhatsApp</a>`;
+      }
+    }
     // Upgrade 🆔 line to include edit link for booking
     if (/^🆔\s*`?\d+`?$/.test(l) && isBooking && cleanId) {
       const editUrl = `https://hktaxiservice.netlify.app/booking.html?edit=${encodeURIComponent(cleanId)}`;
@@ -6696,6 +6710,16 @@ exports.handler = async function (event) {
             tgHtmlBk,
             { isTest: isTestOrderEntity(fareEvCheck), isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD, testRoute: String(fareEvPriv.testRoute || '').trim().toLowerCase() }
           ).catch(() => null);
+          let prevFareEditHistory = [];
+          if (fareEvPriv.editHistory) {
+            try {
+              const parsedEh = JSON.parse(fareEvPriv.editHistory);
+              if (Array.isArray(parsedEh)) prevFareEditHistory = parsedEh;
+            } catch {}
+          } else if (fareEvPriv.lastEditedBy || fareEvPriv.lastEditedAt) {
+            prevFareEditHistory = [{ by: fareEvPriv.lastEditedBy || '自助修改', at: fareEvPriv.lastEditedAt || null }];
+          }
+          const nextFareEditHistory = [...prevFareEditHistory, { by: actorName, at: nowEditIso }].slice(-15);
           patch = {
             fareMode: cleanFareMode,
             estimatedFare: nextEstimatedFare,
@@ -6704,6 +6728,7 @@ exports.handler = async function (event) {
             ...(newBkTgMsgId ? { telegramMessageId: newBkTgMsgId } : {}),
             lastEditedBy: actorName,
             lastEditedAt: nowEditIso,
+            editHistory: JSON.stringify(nextFareEditHistory),
             _updatedDescription: nextDesc
           };
         } else if (subAction === 'shipped') {
@@ -7090,7 +7115,7 @@ exports.handler = async function (event) {
         const actorName = String(adminAuth.adminUser?.display_name || adminAuth.adminUser?.login_code || '管理員').trim();
         const nowEditIso = new Date().toISOString();
         const cleanFareMode = isFixed ? '一口價' : rawFareMode;
-        const nextEstimatedFare = isFixed ? Math.round(parsedFareNum) : (currentOrder.estimated_fare || null);
+        const nextEstimatedFare = isFixed ? Math.round(parsedFareNum) : (Number(currentOrder.estimated_fare) || 0);
         const fareLine = isFixed
           ? `💰 一口價：HK$${Math.round(parsedFareNum)}`
           : `💎 收費模式：${cleanFareMode}`;
@@ -7148,7 +7173,7 @@ exports.handler = async function (event) {
         const nextEditHistory = [...prevEditHistory, { by: actorName, at: nowEditIso }];
         const updatePayload = {
           fare_mode: cleanFareMode,
-          estimated_fare: isFixed ? Math.round(parsedFareNum) : (cleanFareMode === '85折' || cleanFareMode === '9折' || cleanFareMode === '正價' || /^正價\+/.test(cleanFareMode) ? null : nextEstimatedFare),
+          estimated_fare: isFixed ? Math.round(parsedFareNum) : (cleanFareMode === '85折' || cleanFareMode === '9折' || cleanFareMode === '正價' || /^正價\+/.test(cleanFareMode) ? 0 : nextEstimatedFare),
           customer_message: nextMsg,
           ...(newInstTgMsgId ? { telegram_message_id: newInstTgMsgId } : {}),
           last_edited_by: actorName,
