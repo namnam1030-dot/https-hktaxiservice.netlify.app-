@@ -2366,7 +2366,7 @@ function buildFareUpdateTelegramHtml({ orderType, bookingId, isTest, actorName, 
     '<b>最新訂單內容：</b>'
   ];
 
-  return [...headerLines, ...bodyLines, '', '🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴'].join('\n');
+  return [...headerLines, ...bodyLines].join('\n');
 }
 
 async function resendTelegramOnFareUpdate(meta = {}, channelType = 'booking', htmlText = '', options = {}) {
@@ -2437,6 +2437,10 @@ function convertTgHtmlToWhatsAppText(htmlText) {
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
+    .replace(/\s*\|\s*WhatsApp\s*[：:]\s*https?:\/\/wa\.me\/\d+/gi, '')
+    .replace(/\n*[🔴🔸]+\s*$/g, '')
+    .replace(/^\s*[🔴🔸]+\s*$/gm, '')
+    .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
 

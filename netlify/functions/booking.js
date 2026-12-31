@@ -2385,7 +2385,7 @@ function buildDiscordMessage(data, bookingId, isUpdate, changedFields, platform 
     body = header + body;
   }
 
-  body = body.replace(/🔸/g, '🔴');
+  body = body.replace(/\n*[🔴🔸]+\s*$/g, '').replace(/^\s*[🔴🔸]+\s*$/gm, '').replace(/\n{3,}/g, '\n\n').trim();
   body = insertBookingIdAfterFare(body, bookingId);
   body = formatPhoneLinksForPlatform(body, platform);
 
@@ -2607,6 +2607,9 @@ function convertToWhatsAppText(text) {
   result = result.replace(/\*\*(.+?)\*\*/g, '*$1*');
   result = result.replace(/`([^`]+)`/g, '$1');
   result = result.replace(/<tel:([^>]+)>/g, '$1');
+  // 僅針對 WhatsApp：移除冗長嘅 wa.me 連結（直接撳電話號碼即可對話）同最底紅點分隔線
+  result = result.replace(/\s*\|\s*WhatsApp\s*[：:]\s*https?:\/\/wa\.me\/\d+/gi, '');
+  result = result.replace(/\n*[🔴🔸]+\s*$/g, '').replace(/^\s*[🔴🔸]+\s*$/gm, '').replace(/\n{3,}/g, '\n\n');
   return result.trim();
 }
 
