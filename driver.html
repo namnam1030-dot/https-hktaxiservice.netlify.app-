@@ -1548,6 +1548,9 @@
               class="form-input"
               placeholder="例：由中環去機場 / 旺角經九龍塘去屯門"
               autocomplete="off"
+              onfocus="stopInternalRouteVoiceInput()"
+              oncompositionstart="window._ioRouteComposing=true"
+              oncompositionend="window._ioRouteComposing=false; onInternalRouteLineInput()"
               oninput="onInternalRouteLineInput()"
             >
             <div style="margin-top:8px;">
@@ -1653,7 +1656,7 @@
           </div>
 
           <button type="button" id="io-more-toggle-btn" class="io-more-toggle-btn" onclick="toggleInternalMoreOptions()">
-            <span id="io-more-summary-text"><i class="fa-solid fa-sliders"></i> 展開其他資料（預設：85折 · 混能以上任何車款）</span>
+            <span id="io-more-summary-text"><i class="fa-solid fa-sliders"></i> 更多選項（預設85折 · 混能以上）</span>
             <i class="fa-solid fa-chevron-down" id="io-more-chevron"></i>
           </button>
 
@@ -1752,7 +1755,7 @@
 
           <div id="io-error-msg" class="login-error-text"></div>
           <button type="submit" id="io-submit-btn" class="btn-primary">
-            <i class="fa-solid fa-paper-plane"></i> 確認送出內部落單
+            <i class="fa-solid fa-paper-plane"></i> 確認送出
           </button>
         </form>
       </section>
