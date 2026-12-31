@@ -1635,12 +1635,16 @@ function formatCalendarBookingEvent(ev) {
 
   const fareMode = String(priv.feeMode || priv.fareMode || priv.selectedFareMode || '').trim();
   const descFareMatch = desc.match(/預計(?:參考)?車費(?:總額)?[：:\s]*HK\$\s*(\d+)/i);
-  const estimatedFare =
-    (priv.estimatedFare && Number(priv.estimatedFare) > 0 ? Number(priv.estimatedFare) : null) ||
-    (priv.totalFare && Number(priv.totalFare) > 0 ? Number(priv.totalFare) : null) ||
-    (descFareMatch && Number(descFareMatch[1]) > 0 ? Number(descFareMatch[1]) : null) ||
-    (Number(priv.baseFare || 0) + Number(priv.tunnelFee || 0) + Number(priv.surcharge || 0)) ||
-    '';
+  const isPlusFareMode = /正價\s*\+/i.test(fareMode);
+  const estimatedFare = isPlusFareMode
+    ? ''
+    : (
+        (priv.estimatedFare && Number(priv.estimatedFare) > 0 ? Number(priv.estimatedFare) : null) ||
+        (priv.totalFare && Number(priv.totalFare) > 0 ? Number(priv.totalFare) : null) ||
+        (descFareMatch && Number(descFareMatch[1]) > 0 ? Number(descFareMatch[1]) : null) ||
+        (Number(priv.baseFare || 0) + Number(priv.tunnelFee || 0) + Number(priv.surcharge || 0)) ||
+        ''
+      );
   const descTunnelMatch = desc.match(/→[^\n]*?[（(]([^（）()]+)[）)]/);
   const resolvedTunnelNote =
     (priv.tunnelNote && priv.tunnelNote !== '無' ? priv.tunnelNote : '') ||
