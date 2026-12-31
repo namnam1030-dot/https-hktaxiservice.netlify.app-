@@ -582,23 +582,26 @@
     #calc-tips-toggle-btn {
         display: inline-flex;
     }
-    /* ⭐ 起點欄內「獲取目前位置」按鈕 */
+    /* ⭐ 起點欄內「獲取目前位置」按鈕（與「重設」掣同框同字大細） */
     #locate-pickup-btn {
         background-color: rgba(255, 242, 0, 0.14);
         border: 1px solid rgba(255, 242, 0, 0.5);
         color: #FFF200;
-        padding: 5px 11px;
-        border-radius: 8px;
-        font-size: 16px !important;
-        line-height: 1.25;
+        padding: 0.25rem 0.625rem;
+        border-radius: 0.5rem;
+        font-size: inherit !important;
+        line-height: 1.5;
         font-weight: 700;
         display: inline-flex;
         align-items: center;
-        gap: 5px;
+        gap: 0.25rem;
         cursor: pointer;
         transition: all 0.15s ease;
         white-space: nowrap;
         touch-action: manipulation;
+    }
+    #locate-pickup-btn span {
+        font-size: 16px !important;
     }
     #locate-pickup-btn.hidden {
         display: none !important;
