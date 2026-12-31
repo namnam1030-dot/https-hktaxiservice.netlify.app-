@@ -22,6 +22,13 @@ function isEnvFlagTrue(val) {
 const SKIP_EXTERNAL_NOTIFY = isEnvFlagTrue(process.env.SKIP_EXTERNAL_NOTIFY);
 const SKIP_DISCORD_NOTIFY = SKIP_EXTERNAL_NOTIFY || isEnvFlagTrue(process.env.SKIP_DISCORD_NOTIFY);
 const SKIP_TELEGRAM_NOTIFY = SKIP_EXTERNAL_NOTIFY || isEnvFlagTrue(process.env.SKIP_TELEGRAM_NOTIFY);
+const SKIP_WHATSAPP_NOTIFY = SKIP_EXTERNAL_NOTIFY || isEnvFlagTrue(process.env.SKIP_WHATSAPP_NOTIFY);
+
+const GREEN_API_URL = String(process.env.GREEN_API_URL || 'https://api.green-api.com').replace(/\/+$/, '');
+const GREEN_API_ID_INSTANCE = String(process.env.GREEN_API_ID_INSTANCE || '').trim();
+const GREEN_API_TOKEN = String(process.env.GREEN_API_TOKEN || '').trim();
+const WHATSAPP_CHAT_ID_INSTANT = String(process.env.WHATSAPP_CHAT_ID_INSTANT || '').trim();
+const WHATSAPP_CHAT_ID_BOOKING = String(process.env.WHATSAPP_CHAT_ID_BOOKING || '').trim();
 
 // ===== 測試模式自動分流 + ALLOW_TEST_TO_PROD 隨時發測試單俾正式版同事 =====
 const TEST_REMARK_MARKER_RE = /(?:^|[^a-zA-Z])test(?=$|[^a-zA-Z])|【測試】|\[測試\]|測試/i;
@@ -69,10 +76,17 @@ function ensureTestRemarksIfMissing(data) {
 
 function resolveExternalTargets(channelType, isTest, isTestSite, allowTestToProd, forceRoute = '') {
   const isBooking = String(channelType || '').trim().toLowerCase() === 'booking';
+  const waBase = {
+    waUrl: GREEN_API_URL,
+    waIdInstance: GREEN_API_ID_INSTANCE,
+    waToken: GREEN_API_TOKEN
+  };
   const prodTargets = {
     tgToken: TELEGRAM_BOT_TOKEN || '',
     tgChatId: isBooking ? (TELEGRAM_CHAT_ID_BOOKING || '') : (TELEGRAM_CHAT_ID_INSTANT || ''),
     dcWebhook: isBooking ? (DISCORD_WEBHOOK_BOOKING || '') : (DISCORD_WEBHOOK_INSTANT || ''),
+    ...waBase,
+    waChatId: isBooking ? WHATSAPP_CHAT_ID_BOOKING : WHATSAPP_CHAT_ID_INSTANT,
     routeLabel: 'prod'
   };
   const testOnlyTargets = {
@@ -83,6 +97,10 @@ function resolveExternalTargets(channelType, isTest, isTestSite, allowTestToProd
     dcWebhook: isBooking
       ? (process.env.TEST_DISCORD_WEBHOOK_BOOKING || '')
       : (process.env.TEST_DISCORD_WEBHOOK_INSTANT || ''),
+    ...waBase,
+    waChatId: isBooking
+      ? String(process.env.TEST_WHATSAPP_CHAT_ID_BOOKING || '').trim()
+      : String(process.env.TEST_WHATSAPP_CHAT_ID_INSTANT || '').trim(),
     routeLabel: 'test'
   };
   const testSiteOwnTargets = {
@@ -93,9 +111,13 @@ function resolveExternalTargets(channelType, isTest, isTestSite, allowTestToProd
     dcWebhook: isBooking
       ? (process.env.TEST_DISCORD_WEBHOOK_BOOKING || DISCORD_WEBHOOK_BOOKING || '')
       : (process.env.TEST_DISCORD_WEBHOOK_INSTANT || DISCORD_WEBHOOK_INSTANT || ''),
+    ...waBase,
+    waChatId: isBooking
+      ? String(process.env.TEST_WHATSAPP_CHAT_ID_BOOKING || WHATSAPP_CHAT_ID_BOOKING || '').trim()
+      : String(process.env.TEST_WHATSAPP_CHAT_ID_INSTANT || WHATSAPP_CHAT_ID_INSTANT || '').trim(),
     routeLabel: 'test'
   };
-  const emptyTargets = { tgToken: '', tgChatId: '', dcWebhook: '', routeLabel: 'none' };
+  const emptyTargets = { tgToken: '', tgChatId: '', dcWebhook: '', waUrl: '', waIdInstance: '', waToken: '', waChatId: '', routeLabel: 'none' };
 
   if (isTest) {
     if (isTestSite) {
@@ -320,7 +342,7 @@ function resolveInstantFareMode(data) {
   return '正價按錶收費';
 }
 
-async function syncInstantOrderToSupabase(data, bookingId, discordMessageId, telegramMessageId) {
+async function syncInstantOrderToSupabase(data, bookingId, discordMessageId, telegramMessageId, whatsappMessageId = null) {
   if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
     console.warn('[Supabase Sync] 缺少 SUPABASE_URL 或 SUPABASE_SERVICE_ROLE_KEY，已跳過');
     return null;
@@ -373,10 +395,11 @@ async function syncInstantOrderToSupabase(data, bookingId, discordMessageId, tel
       ? String(data.staffName || '管理員').trim()
       : null,
     discord_message_id: discordMessageId ? String(discordMessageId) : null,
-    telegram_message_id: telegramMessageId ? String(telegramMessageId) : null
+    telegram_message_id: telegramMessageId ? String(telegramMessageId) : null,
+    ...(whatsappMessageId ? { whatsapp_message_id: String(whatsappMessageId) } : {})
   };
 
-  const res = await fetch(`${cleanUrl}/rest/v1/instant_orders`, {
+  let res = await fetch(`${cleanUrl}/rest/v1/instant_orders`, {
     method: 'POST',
     headers: {
       apikey: SUPABASE_SERVICE_ROLE_KEY,
@@ -389,7 +412,26 @@ async function syncInstantOrderToSupabase(data, bookingId, discordMessageId, tel
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
-    throw new Error(`Supabase instant_orders 寫入失敗 (${res.status}): ${errText}`);
+    if (row.whatsapp_message_id && /whatsapp_message_id|schema cache|column/i.test(errText)) {
+      const fallbackRow = Object.assign({}, row);
+      delete fallbackRow.whatsapp_message_id;
+      res = await fetch(`${cleanUrl}/rest/v1/instant_orders`, {
+        method: 'POST',
+        headers: {
+          apikey: SUPABASE_SERVICE_ROLE_KEY,
+          Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+          'Content-Type': 'application/json',
+          Prefer: 'return=representation'
+        },
+        body: JSON.stringify(fallbackRow)
+      });
+      if (!res.ok) {
+        const errText2 = await res.text().catch(() => '');
+        throw new Error(`Supabase instant_orders 寫入失敗 (${res.status}): ${errText2}`);
+      }
+    } else {
+      throw new Error(`Supabase instant_orders 寫入失敗 (${res.status}): ${errText}`);
+    }
   }
 
   const inserted = await res.json().catch(() => null);
@@ -397,7 +439,7 @@ async function syncInstantOrderToSupabase(data, bookingId, discordMessageId, tel
   return Array.isArray(inserted) ? inserted[0] : inserted;
 }
 
-async function upsertBookingCalendarSync(data, bookingId, calendarEventId, discordMessageId, telegramMessageId, startIso = null) {
+async function upsertBookingCalendarSync(data, bookingId, calendarEventId, discordMessageId, telegramMessageId, startIso = null, whatsappMessageId = null) {
   if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY || !calendarEventId || !bookingId) {
     return null;
   }
@@ -447,10 +489,11 @@ async function upsertBookingCalendarSync(data, bookingId, calendarEventId, disco
       staff_name: isStaffBooking ? String(data.staffName || '管理員').trim() : null,
       discord_message_id: discordMessageId ? String(discordMessageId).trim() : null,
       telegram_message_id: telegramMessageId ? String(telegramMessageId).trim() : null,
+      ...(whatsappMessageId ? { whatsapp_message_id: String(whatsappMessageId).trim() } : {}),
       updated_at: new Date().toISOString()
     };
 
-    const res = await fetch(`${cleanUrl}/rest/v1/booking_calendar_sync?on_conflict=calendar_event_id`, {
+    let res = await fetch(`${cleanUrl}/rest/v1/booking_calendar_sync?on_conflict=calendar_event_id`, {
       method: 'POST',
       headers: {
         apikey: SUPABASE_SERVICE_ROLE_KEY,
@@ -462,8 +505,25 @@ async function upsertBookingCalendarSync(data, bookingId, calendarEventId, disco
     });
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
-      console.warn(`[BookingSync] 備份寫入失敗 (${res.status}):`, errText);
-      return null;
+      if (row.whatsapp_message_id && /whatsapp_message_id|schema cache|column/i.test(errText)) {
+        const fbRow = Object.assign({}, row);
+        delete fbRow.whatsapp_message_id;
+        res = await fetch(`${cleanUrl}/rest/v1/booking_calendar_sync?on_conflict=calendar_event_id`, {
+          method: 'POST',
+          headers: {
+            apikey: SUPABASE_SERVICE_ROLE_KEY,
+            Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+            'Content-Type': 'application/json',
+            Prefer: 'resolution=merge-duplicates,return=representation'
+          },
+          body: JSON.stringify([fbRow])
+        });
+      }
+      if (!res.ok) {
+        const errText2 = await res.text().catch(() => '');
+        console.warn(`[BookingSync] 備份寫入失敗 (${res.status}):`, errText2);
+        return null;
+      }
     }
     console.log('✅ 已同步預約單備份至 booking_calendar_sync，bookingId:', bookingId);
     return true;
@@ -473,7 +533,7 @@ async function upsertBookingCalendarSync(data, bookingId, calendarEventId, disco
   }
 }
 
-async function patchInstantOrderInSupabase(data, bookingId, discordMessageId, telegramMessageId) {
+async function patchInstantOrderInSupabase(data, bookingId, discordMessageId, telegramMessageId, whatsappMessageId = null) {
   if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY || !bookingId) return;
   const cleanUrl = SUPABASE_URL.replace(/\/+$/, '');
   const passengerLabel =
@@ -499,6 +559,7 @@ async function patchInstantOrderInSupabase(data, bookingId, discordMessageId, te
   if (data.phone) patchBody.customer_phone = String(data.phone).trim();
   if (discordMessageId) patchBody.discord_message_id = String(discordMessageId);
   if (telegramMessageId) patchBody.telegram_message_id = String(telegramMessageId);
+  const fullWaPatch = whatsappMessageId ? { whatsapp_message_id: String(whatsappMessageId) } : {};
 
   const isStaffEdit = Boolean(data.isStaffOrder || data.isInternalBooking);
   const editorName = isStaffEdit ? String(data.staffName || '管理員').trim() : '自助修改';
@@ -532,6 +593,7 @@ async function patchInstantOrderInSupabase(data, bookingId, discordMessageId, te
 
   const fullPatchBody = {
     ...patchBody,
+    ...fullWaPatch,
     last_edited_by: editorName,
     last_edited_at: editedAtIso,
     edit_history: nextEditHistory
@@ -734,9 +796,10 @@ async function cancelConvertedInstantOrder(instantBookingId, newBookingId, fallb
       }
     }
 
-    if (!SKIP_DISCORD_NOTIFY || !SKIP_TELEGRAM_NOTIFY) {
+    if (!SKIP_DISCORD_NOTIFY || !SKIP_TELEGRAM_NOTIFY || !SKIP_WHATSAPP_NOTIFY) {
       const dcMsgId = existingRow?.discord_message_id || fallbackMsgIds.discordMessageId || null;
       const tgMsgId = existingRow?.telegram_message_id || fallbackMsgIds.telegramMessageId || null;
+      const waMsgId = existingRow?.whatsapp_message_id || fallbackMsgIds.whatsappMessageId || null;
       const oldIsTest = Boolean(routingOpts.isTestOrder) || isTestBookingPayload(existingRow);
       const delTargets = resolveExternalTargets(
         'instant',
@@ -760,6 +823,9 @@ async function cancelConvertedInstantOrder(instantBookingId, newBookingId, fallb
         } else if (!tgMsgId) {
           console.warn(`[ConvertInstant] 即時單 #${cleanId} 冇 telegram_message_id，無法刪 Telegram 訊息`);
         }
+      }
+      if (!SKIP_WHATSAPP_NOTIFY && waMsgId && delTargets.waChatId) {
+        tasks.push(deleteWhatsAppMessage(waMsgId, 'instant', delTargets));
       }
 
       if (tasks.length > 0) {
@@ -832,6 +898,9 @@ function formatPhoneLinksForPlatform(body, platform = 'discord') {
 
     if (platform === 'telegram') {
       return '📞 **' + (intlPhone || String(labelText || '').replace(/\s+/g, '')) + '**';
+    }
+    if (platform === 'whatsapp') {
+      return '📞 ' + (intlPhone || String(labelText || '').replace(/\s+/g, ''));
     }
 
     if (!p.tel) return labelText;
@@ -1294,6 +1363,7 @@ exports.handler = async (event) => {
         }
         const oldDiscordId = existing.discordMessageId || (bookingData.oldDiscordMessageId ? String(bookingData.oldDiscordMessageId) : null);
         const oldTelegramId = existing.telegramMessageId || (bookingData.oldTelegramMessageId ? String(bookingData.oldTelegramMessageId) : null);
+        const oldWhatsappId = existing.whatsappMessageId || (bookingData.oldWhatsappMessageId ? String(bookingData.oldWhatsappMessageId) : null);
         const effectiveIsTestEdit = isTestOrder || existingBookingIsTest;
         bookingData.isTestOrder = effectiveIsTestEdit;
         if (effectiveIsTestEdit) {
@@ -1313,7 +1383,8 @@ exports.handler = async (event) => {
         });
         let latestDiscordId = oldDiscordId;
         let latestTelegramId = oldTelegramId;
-        if (!SKIP_DISCORD_NOTIFY || !SKIP_TELEGRAM_NOTIFY) {
+        let latestWhatsappId = oldWhatsappId;
+        if (!SKIP_DISCORD_NOTIFY || !SKIP_TELEGRAM_NOTIFY || !SKIP_WHATSAPP_NOTIFY) {
           const editNotifyOpts = {
             sendTargets: editSendTargets,
             delTargets: editDelTargets,
@@ -1325,7 +1396,7 @@ exports.handler = async (event) => {
             origStaffName: origStaffCreatorName,
             skipCalendarPatch: true
           };
-          const [nextDiscordRes, nextTelegramRes] = await Promise.all([
+          const [nextDiscordRes, nextTelegramRes, nextWhatsappRes] = await Promise.all([
             !SKIP_DISCORD_NOTIFY
               ? updateDiscordNotification(
                   { ...existing, discordMessageId: oldDiscordId },
@@ -1343,22 +1414,34 @@ exports.handler = async (event) => {
                   channelType,
                   editNotifyOpts
                 )
-              : Promise.resolve(oldTelegramId)
+              : Promise.resolve(oldTelegramId),
+            !SKIP_WHATSAPP_NOTIFY
+              ? updateWhatsAppNotification(
+                  { ...existing, whatsappMessageId: oldWhatsappId },
+                  bookingData,
+                  changedFields,
+                  channelType,
+                  editNotifyOpts
+                )
+              : Promise.resolve(oldWhatsappId)
           ]);
           latestDiscordId = nextDiscordRes || oldDiscordId;
           latestTelegramId = nextTelegramRes || oldTelegramId;
+          latestWhatsappId = nextWhatsappRes || oldWhatsappId;
           const dcChanged = Boolean(!SKIP_DISCORD_NOTIFY && latestDiscordId && String(latestDiscordId) !== String(oldDiscordId || ''));
           const tgChanged = Boolean(!SKIP_TELEGRAM_NOTIFY && latestTelegramId && String(latestTelegramId) !== String(oldTelegramId || ''));
-          if (dcChanged || tgChanged) {
+          const waChanged = Boolean(!SKIP_WHATSAPP_NOTIFY && latestWhatsappId && String(latestWhatsappId) !== String(oldWhatsappId || ''));
+          if (dcChanged || tgChanged || waChanged) {
             await patchCalendarMessageIds(
               existing.eventId,
               dcChanged ? latestDiscordId : null,
               tgChanged ? latestTelegramId : null,
-              editNotifyOpts.testRoute
+              editNotifyOpts.testRoute,
+              waChanged ? latestWhatsappId : null
             );
           }
         } else {
-          console.log('[Notify Skip] 已跳過更新 Discord 及 Telegram 通知');
+          console.log('[Notify Skip] 已跳過更新 Discord、Telegram 及 WhatsApp 通知');
         }
         const origPriv = existing.existingPrivateProps || {};
         const syncBookingData = Object.assign({}, bookingData, origPriv.isStaffOrder !== undefined ? {
@@ -1372,7 +1455,8 @@ exports.handler = async (event) => {
           existing.eventId,
           latestDiscordId,
           latestTelegramId,
-          updatedCalEvent && updatedCalEvent.start ? updatedCalEvent.start.dateTime : null
+          updatedCalEvent && updatedCalEvent.start ? updatedCalEvent.start.dateTime : null,
+          latestWhatsappId
         );
         const latestCalPriv = (updatedCalEvent && updatedCalEvent.extendedProperties && updatedCalEvent.extendedProperties.private) || origPriv;
         await notifyDispatchNewOrder(event, bookingData, incomingBookingId, null, {
@@ -1422,12 +1506,14 @@ exports.handler = async (event) => {
 
       let discordMsgId = null;
       let tgResult = null;
+      let waResult = null;
 
-      if (!SKIP_DISCORD_NOTIFY || !SKIP_TELEGRAM_NOTIFY) {
+      if (!SKIP_DISCORD_NOTIFY || !SKIP_TELEGRAM_NOTIFY || !SKIP_WHATSAPP_NOTIFY) {
         const oldDiscordMsgId = dbIds.discordMessageId || (bookingData.oldDiscordMessageId ? String(bookingData.oldDiscordMessageId) : null);
         const oldTelegramMsgId = dbIds.telegramMessageId || (bookingData.oldTelegramMessageId ? String(bookingData.oldTelegramMessageId) : null);
+        const oldWhatsappMsgId = dbIds.whatsappMessageId || (bookingData.oldWhatsappMessageId ? String(bookingData.oldWhatsappMessageId) : null);
 
-        const [dcRes, tgRes] = await Promise.all([
+        const [dcRes, tgRes, waRes] = await Promise.all([
           !SKIP_DISCORD_NOTIFY
             ? sendDiscordNotification(bookingData, instantBookingId, true, isEdit, changedFields, channelType, { targets: instantSendTargets, editBaseUrl: instantEditBaseUrl, isTestOrder: effectiveInstantIsTest })
             : Promise.resolve(null),
@@ -1436,10 +1522,17 @@ exports.handler = async (event) => {
                 const tgMsg = buildDiscordMessage(bookingData, instantBookingId, isEdit === true, changedFields || null, 'telegram', { editBaseUrl: instantEditBaseUrl, isTestOrder: effectiveInstantIsTest });
                 return sendTelegramNotification(tgMsg, channelType, instantSendTargets);
               })()
+            : Promise.resolve(null),
+          !SKIP_WHATSAPP_NOTIFY
+            ? (() => {
+                const waMsg = buildDiscordMessage(bookingData, instantBookingId, isEdit === true, changedFields || null, 'whatsapp', { editBaseUrl: instantEditBaseUrl, isTestOrder: effectiveInstantIsTest });
+                return sendWhatsAppNotification(waMsg, channelType, instantSendTargets);
+              })()
             : Promise.resolve(null)
         ]);
         discordMsgId = dcRes;
         tgResult = tgRes;
+        waResult = waRes;
 
         if (isEdit) {
           const delTasks = [];
@@ -1449,12 +1542,15 @@ exports.handler = async (event) => {
           if (!SKIP_TELEGRAM_NOTIFY && tgResult && tgResult.success && oldTelegramMsgId && String(tgResult.messageId) !== String(oldTelegramMsgId)) {
             delTasks.push(deleteTelegramMessage(oldTelegramMsgId, channelType, instantSendTargets));
           }
+          if (!SKIP_WHATSAPP_NOTIFY && waResult && waResult.success && oldWhatsappMsgId && String(waResult.messageId) !== String(oldWhatsappMsgId)) {
+            delTasks.push(deleteWhatsAppMessage(oldWhatsappMsgId, channelType, instantSendTargets));
+          }
           if (delTasks.length > 0) {
             await Promise.allSettled(delTasks);
           }
         }
       } else {
-        console.log('[Notify Skip] 已跳過發送即時單 Discord 及 Telegram 通知');
+        console.log('[Notify Skip] 已跳過發送即時單 Discord、Telegram 及 WhatsApp 通知');
       }
 
       let insertedInstantRow = null;
@@ -1464,7 +1560,8 @@ exports.handler = async (event) => {
             bookingData,
             instantBookingId,
             discordMsgId || null,
-            (tgResult && tgResult.messageId) || null
+            (tgResult && tgResult.messageId) || null,
+            (waResult && waResult.messageId) || null
           );
           await notifyNewInstantOrderDispatch(event, bookingData, instantBookingId, insertedInstantRow, effectiveInstantIsTest);
         } else {
@@ -1472,7 +1569,8 @@ exports.handler = async (event) => {
             bookingData,
             instantBookingId,
             discordMsgId || null,
-            (tgResult && tgResult.messageId) || null
+            (tgResult && tgResult.messageId) || null,
+            (waResult && waResult.messageId) || null
           );
           await notifyDispatchNewOrder(event, bookingData, instantBookingId, patchedInstantRow || null, {
             orderType: 'instant',
@@ -1494,9 +1592,10 @@ exports.handler = async (event) => {
 
     let discordMessageId = null;
     let tgResult = null;
+    let waResult = null;
 
-    if (!SKIP_DISCORD_NOTIFY || !SKIP_TELEGRAM_NOTIFY) {
-      const [dcRes, tgRes] = await Promise.all([
+    if (!SKIP_DISCORD_NOTIFY || !SKIP_TELEGRAM_NOTIFY || !SKIP_WHATSAPP_NOTIFY) {
+      const [dcRes, tgRes, waRes] = await Promise.all([
         !SKIP_DISCORD_NOTIFY
           ? sendDiscordNotification(bookingData, newBookingId, true, isEdit, changedFields, channelType, { targets: sendTargets, editBaseUrl, isTestOrder })
           : Promise.resolve(null),
@@ -1505,16 +1604,24 @@ exports.handler = async (event) => {
               const tgMsg = buildDiscordMessage(bookingData, newBookingId, isEdit === true, changedFields || null, 'telegram', { editBaseUrl, isTestOrder });
               return sendTelegramNotification(tgMsg, channelType, sendTargets);
             })()
+          : Promise.resolve(null),
+        !SKIP_WHATSAPP_NOTIFY
+          ? (() => {
+              const waMsg = buildDiscordMessage(bookingData, newBookingId, isEdit === true, changedFields || null, 'whatsapp', { editBaseUrl, isTestOrder });
+              return sendWhatsAppNotification(waMsg, channelType, sendTargets);
+            })()
           : Promise.resolve(null)
       ]);
       discordMessageId = dcRes;
       tgResult = tgRes;
+      waResult = waRes;
     } else {
-      console.log('[Notify Skip] 已跳過發送預約單 Discord 及 Telegram 通知');
+      console.log('[Notify Skip] 已跳過發送預約單 Discord、Telegram 及 WhatsApp 通知');
     }
 
     if (calendarEvent && calendarEvent.id) {
       const tgMsgIdToSave = (tgResult && tgResult.messageId) || null;
+      const waMsgIdToSave = (waResult && waResult.messageId) || null;
       const syncTasks = [
         upsertBookingCalendarSync(
           bookingData,
@@ -1522,15 +1629,18 @@ exports.handler = async (event) => {
           calendarEvent.id,
           discordMessageId || null,
           tgMsgIdToSave,
-          calendarEvent.start ? calendarEvent.start.dateTime : null
+          calendarEvent.start ? calendarEvent.start.dateTime : null,
+          waMsgIdToSave
         )
       ];
-      if (discordMessageId || tgMsgIdToSave) {
+      if (discordMessageId || tgMsgIdToSave || waMsgIdToSave) {
         syncTasks.push(
           patchCalendarMessageIds(
             calendarEvent.id,
             discordMessageId || null,
-            tgMsgIdToSave
+            tgMsgIdToSave,
+            undefined,
+            waMsgIdToSave
           )
         );
       }
@@ -1827,6 +1937,7 @@ async function findExistingBooking(bookingId) {
     bookingId: cleanId,
     discordMessageId: priv.discordMessageId || null,
     telegramMessageId: priv.telegramMessageId || null,
+    whatsappMessageId: priv.whatsappMessageId || null,
     existingPrivateProps: priv,
     existingStartDateTime: (ev.start && (ev.start.dateTime || ev.start.date)) || '',
     existingSummary: String(ev.summary || ''),
@@ -1897,8 +2008,8 @@ async function getInstantOrderMessageIds(bookingId) {
   const cleanId = String(bookingId).trim().replace(/^#/, '');
   const cleanUrl = SUPABASE_URL.replace(/\/+$/, '');
   try {
-    const res = await fetch(
-      `${cleanUrl}/rest/v1/instant_orders?booking_id=eq.${encodeURIComponent(cleanId)}&select=discord_message_id,telegram_message_id,remarks,pickup,customer_message&limit=1`,
+    let res = await fetch(
+      `${cleanUrl}/rest/v1/instant_orders?booking_id=eq.${encodeURIComponent(cleanId)}&select=discord_message_id,telegram_message_id,whatsapp_message_id,remarks,pickup,customer_message&limit=1`,
       {
         headers: {
           apikey: SUPABASE_SERVICE_ROLE_KEY,
@@ -1906,13 +2017,25 @@ async function getInstantOrderMessageIds(bookingId) {
         }
       }
     );
+    if (!res.ok) {
+      res = await fetch(
+        `${cleanUrl}/rest/v1/instant_orders?booking_id=eq.${encodeURIComponent(cleanId)}&select=discord_message_id,telegram_message_id,remarks,pickup,customer_message&limit=1`,
+        {
+          headers: {
+            apikey: SUPABASE_SERVICE_ROLE_KEY,
+            Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`
+          }
+        }
+      );
+    }
     const rows = res.ok ? await res.json().catch(() => []) : [];
     const row = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
     return {
       found: Boolean(row),
       isTestRow: row ? isTestBookingPayload({ remarks: row.remarks, pickup: row.pickup, customerMessage: row.customer_message }) : false,
       discordMessageId: row && row.discord_message_id ? String(row.discord_message_id) : null,
-      telegramMessageId: row && row.telegram_message_id ? String(row.telegram_message_id) : null
+      telegramMessageId: row && row.telegram_message_id ? String(row.telegram_message_id) : null,
+      whatsappMessageId: row && row.whatsapp_message_id ? String(row.whatsapp_message_id) : null
     };
   } catch (e) {
     console.warn('[InstantMsgIds] 讀取舊訊息 ID 失敗：', e.message || e);
@@ -2054,6 +2177,9 @@ async function updateGoogleCalendar(existing, data, routingOpts = {}) {
   if (existing.telegramMessageId) {
     resource.extendedProperties.private.telegramMessageId = String(existing.telegramMessageId);
   }
+  if (existing.whatsappMessageId) {
+    resource.extendedProperties.private.whatsappMessageId = String(existing.whatsappMessageId);
+  }
   const preserveKeys = [
     'dispatchStatus', 'claimedByAdmin', 'followedByName', 'followedAt',
     'assignedDriverId', 'assignedDriverLoginCode', 'assignedDriverName',
@@ -2109,11 +2235,12 @@ async function updateGoogleCalendar(existing, data, routingOpts = {}) {
   return result.data;
 }
 
-async function patchCalendarMessageIds(eventId, discordMessageId, telegramMessageId, testRoute = undefined) {
+async function patchCalendarMessageIds(eventId, discordMessageId, telegramMessageId, testRoute = undefined, whatsappMessageId = null) {
   const hasDc = discordMessageId !== null && discordMessageId !== undefined && String(discordMessageId).trim() !== '';
   const hasTg = telegramMessageId !== null && telegramMessageId !== undefined && String(telegramMessageId).trim() !== '';
+  const hasWa = whatsappMessageId !== null && whatsappMessageId !== undefined && String(whatsappMessageId).trim() !== '';
   const hasRoute = testRoute !== undefined && testRoute !== null && String(testRoute).trim() !== '';
-  if (!eventId || (!hasDc && !hasTg && !hasRoute)) return;
+  if (!eventId || (!hasDc && !hasTg && !hasWa && !hasRoute)) return;
   try {
     const calendar = getCalendarClient();
     const ev = await calendar.events.get({
@@ -2128,6 +2255,9 @@ async function patchCalendarMessageIds(eventId, discordMessageId, telegramMessag
     }
     if (telegramMessageId !== null && telegramMessageId !== undefined) {
       merged.telegramMessageId = String(telegramMessageId);
+    }
+    if (whatsappMessageId !== null && whatsappMessageId !== undefined) {
+      merged.whatsappMessageId = String(whatsappMessageId);
     }
     if (testRoute !== undefined && testRoute !== null && String(testRoute).trim() !== '') {
       merged.testRoute = String(testRoute).trim();
@@ -2381,4 +2511,132 @@ async function updateDiscordNotification(existing, data, changedFields, channelT
     await patchCalendarMessageIds(existing.eventId, newMessageId, null, opts.testRoute);
   }
   return String(newMessageId);
+}
+
+
+function convertToWhatsAppText(text) {
+  if (!text) return '';
+  let result = String(text);
+
+  result = result.replace(/```(\w*)\n?([\s\S]*?)```/g, function(_, lang, code) {
+    return String(code).trim();
+  });
+  result = result.replace(/\*\*\[([^\]]+)\]\(<([^>]+)>\)\*\*/g, function(_, label, url) {
+    return url.startsWith('tel:') ? ('*' + label + '*') : (label + '：' + url);
+  });
+  result = result.replace(/\*\*\[([^\]]+)\]\(([^)]+)\)\*\*/g, function(_, label, url) {
+    return url.startsWith('tel:') ? ('*' + label + '*') : (label + '：' + url);
+  });
+  result = result.replace(/\[([^\]]+)\]\(<([^>]+)>\)/g, function(_, label, url) {
+    return url.startsWith('tel:') ? label : (label + '：' + url);
+  });
+  result = result.replace(/\[([^\]]+)\]\(([^)]+)\)/g, function(_, label, url) {
+    return url.startsWith('tel:') ? label : (label + '：' + url);
+  });
+  result = result.replace(/\*\*(.+?)\*\*/g, '*$1*');
+  result = result.replace(/`([^`]+)`/g, '$1');
+  result = result.replace(/<tel:([^>]+)>/g, '$1');
+  return result.trim();
+}
+
+async function sendWhatsAppNotification(message, channelType = 'booking', targetsOverride = null) {
+  if (SKIP_WHATSAPP_NOTIFY) {
+    console.log('[WhatsApp] SKIP_WHATSAPP_NOTIFY 已啟用，跳過發送 (' + channelType + ')');
+    return { success: false, messageId: null, skipped: true };
+  }
+  const waUrl = (targetsOverride && targetsOverride.waUrl) || GREEN_API_URL;
+  const waIdInstance = (targetsOverride && targetsOverride.waIdInstance) || GREEN_API_ID_INSTANCE;
+  const waToken = (targetsOverride && targetsOverride.waToken) || GREEN_API_TOKEN;
+  const chatId = targetsOverride
+    ? targetsOverride.waChatId
+    : (channelType === 'instant' ? WHATSAPP_CHAT_ID_INSTANT : WHATSAPP_CHAT_ID_BOOKING);
+
+  if (!waUrl || !waIdInstance || !waToken || !chatId) {
+    console.log('[WhatsApp] 未設定 GREEN-API 或依測試分流跳過 (' + channelType + ')');
+    return { success: false, messageId: null };
+  }
+
+  const endpoint = `${String(waUrl).replace(/\/+$/, '')}/waInstance${encodeURIComponent(waIdInstance)}/sendMessage/${encodeURIComponent(waToken)}`;
+  const waText = convertToWhatsAppText(dedupeRouteTunnelSuffixes(message));
+
+  try {
+    const res = await fetchWithRetry(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chatId: String(chatId),
+        message: waText
+      })
+    }, 2);
+    const data = res ? await res.json().catch(() => ({})) : {};
+    if (res && res.ok && data && data.idMessage) {
+      console.log('✅ WhatsApp 發送成功 (' + channelType + ')，idMessage:', data.idMessage);
+      return { success: true, messageId: String(data.idMessage) };
+    }
+    console.error('❌ WhatsApp 發送失敗 (' + channelType + '):', res ? res.status : '無回應', data);
+    return { success: false, messageId: null };
+  } catch (e) {
+    console.error('❌ WhatsApp 發送拋錯：', e.message);
+    return { success: false, messageId: null };
+  }
+}
+
+async function deleteWhatsAppMessage(messageId, channelType = 'booking', targetsOverride = null) {
+  if (SKIP_WHATSAPP_NOTIFY) return false;
+  const cleanMsgId = String(messageId || '').trim();
+  const waUrl = (targetsOverride && targetsOverride.waUrl) || GREEN_API_URL;
+  const waIdInstance = (targetsOverride && targetsOverride.waIdInstance) || GREEN_API_ID_INSTANCE;
+  const waToken = (targetsOverride && targetsOverride.waToken) || GREEN_API_TOKEN;
+  const chatId = targetsOverride
+    ? targetsOverride.waChatId
+    : (channelType === 'instant' ? WHATSAPP_CHAT_ID_INSTANT : WHATSAPP_CHAT_ID_BOOKING);
+
+  if (!cleanMsgId || !waUrl || !waIdInstance || !waToken || !chatId) return false;
+
+  const endpoint = `${String(waUrl).replace(/\/+$/, '')}/waInstance${encodeURIComponent(waIdInstance)}/deleteMessage/${encodeURIComponent(waToken)}`;
+  try {
+    const res = await fetchWithRetry(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chatId: String(chatId),
+        idMessage: cleanMsgId
+      })
+    }, 2);
+    if (res && (res.ok || res.status === 404)) {
+      console.log('✅ WhatsApp 舊訊息已刪除 (' + channelType + ')：', cleanMsgId);
+      return true;
+    }
+    const errText = res ? await res.text().catch(() => '') : '';
+    console.warn('❌ WhatsApp 刪除失敗 (' + channelType + '):', res ? res.status : '無回應', errText);
+    return false;
+  } catch (e) {
+    console.warn('❌ WhatsApp 刪除拋錯：', e.message);
+    return false;
+  }
+}
+
+async function updateWhatsAppNotification(existing, data, changedFields, channelType, opts = {}) {
+  console.log('WhatsApp：發新訊息 + 刪舊訊息 (' + channelType + ')');
+  const oldMessageId = existing.whatsappMessageId;
+
+  const message = buildDiscordMessage(data, existing.bookingId, true, changedFields || null, 'whatsapp', opts);
+  const result = await sendWhatsAppNotification(message, channelType, opts.sendTargets || null);
+
+  if (!result.success) {
+    if (opts.sendTargets && !opts.sendTargets.waChatId) {
+      return oldMessageId || null;
+    }
+    console.error('WhatsApp 新訊息發送失敗，保留舊訊息唔刪');
+    return oldMessageId || null;
+  }
+
+  if (oldMessageId && String(oldMessageId) !== String(result.messageId)) {
+    await deleteWhatsAppMessage(oldMessageId, channelType, opts.delTargets || opts.sendTargets || null);
+  }
+
+  if (!opts.skipCalendarPatch && result.messageId) {
+    await patchCalendarMessageIds(existing.eventId, null, null, opts.testRoute, result.messageId);
+  }
+  return result.messageId ? String(result.messageId) : (oldMessageId || null);
 }

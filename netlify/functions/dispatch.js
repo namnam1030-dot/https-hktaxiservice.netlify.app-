@@ -496,6 +496,11 @@ function isTestSyncRow(syncRow) {
 
 function resolveExternalTargets(channelType, isTest, isTestSite, allowTestToProd = false, forceRoute = '') {
   const isBooking = String(channelType || '').trim().toLowerCase() === 'booking';
+  const waBase = {
+    waUrl: String(process.env.GREEN_API_URL || 'https://api.green-api.com').replace(/\/+$/, ''),
+    waIdInstance: String(process.env.GREEN_API_ID_INSTANCE || '').trim(),
+    waToken: String(process.env.GREEN_API_TOKEN || '').trim()
+  };
   const prodTargets = {
     tgToken: process.env.TELEGRAM_BOT_TOKEN || '',
     tgChatId: isBooking
@@ -504,7 +509,11 @@ function resolveExternalTargets(channelType, isTest, isTestSite, allowTestToProd
     dcWebhook: isBooking
       ? (process.env.DISCORD_WEBHOOK_BOOKING || '')
       : (process.env.DISCORD_WEBHOOK_INSTANT || ''),
-    dcBotToken: process.env.DISCORD_BOT_TOKEN || ''
+    dcBotToken: process.env.DISCORD_BOT_TOKEN || '',
+    ...waBase,
+    waChatId: isBooking
+      ? String(process.env.WHATSAPP_CHAT_ID_BOOKING || '').trim()
+      : String(process.env.WHATSAPP_CHAT_ID_INSTANT || '').trim()
   };
   const testOnlyTargets = {
     tgToken: process.env.TEST_TELEGRAM_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '',
@@ -514,7 +523,11 @@ function resolveExternalTargets(channelType, isTest, isTestSite, allowTestToProd
     dcWebhook: isBooking
       ? (process.env.TEST_DISCORD_WEBHOOK_BOOKING || '')
       : (process.env.TEST_DISCORD_WEBHOOK_INSTANT || ''),
-    dcBotToken: process.env.TEST_DISCORD_BOT_TOKEN || process.env.DISCORD_BOT_TOKEN || ''
+    dcBotToken: process.env.TEST_DISCORD_BOT_TOKEN || process.env.DISCORD_BOT_TOKEN || '',
+    ...waBase,
+    waChatId: isBooking
+      ? String(process.env.TEST_WHATSAPP_CHAT_ID_BOOKING || '').trim()
+      : String(process.env.TEST_WHATSAPP_CHAT_ID_INSTANT || '').trim()
   };
   const testSiteOwnTargets = {
     tgToken: process.env.TEST_TELEGRAM_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '',
@@ -524,9 +537,13 @@ function resolveExternalTargets(channelType, isTest, isTestSite, allowTestToProd
     dcWebhook: isBooking
       ? (process.env.TEST_DISCORD_WEBHOOK_BOOKING || process.env.DISCORD_WEBHOOK_BOOKING || '')
       : (process.env.TEST_DISCORD_WEBHOOK_INSTANT || process.env.DISCORD_WEBHOOK_INSTANT || ''),
-    dcBotToken: process.env.TEST_DISCORD_BOT_TOKEN || process.env.DISCORD_BOT_TOKEN || ''
+    dcBotToken: process.env.TEST_DISCORD_BOT_TOKEN || process.env.DISCORD_BOT_TOKEN || '',
+    ...waBase,
+    waChatId: isBooking
+      ? String(process.env.TEST_WHATSAPP_CHAT_ID_BOOKING || process.env.WHATSAPP_CHAT_ID_BOOKING || '').trim()
+      : String(process.env.TEST_WHATSAPP_CHAT_ID_INSTANT || process.env.WHATSAPP_CHAT_ID_INSTANT || '').trim()
   };
-  const emptyTargets = { tgToken: '', tgChatId: '', dcWebhook: '', dcBotToken: '' };
+  const emptyTargets = { tgToken: '', tgChatId: '', dcWebhook: '', dcBotToken: '', waUrl: '', waIdInstance: '', waToken: '', waChatId: '' };
 
   if (isTest) {
     if (isTestSite) {
@@ -1800,6 +1817,7 @@ function formatCalendarBookingEvent(ev) {
     releasedAtIso: String(priv.releasedAt || '').trim() || null,
     discordMessageId: String(priv.discordMessageId || '').trim(),
     telegramMessageId: String(priv.telegramMessageId || '').trim(),
+    whatsappMessageId: String(priv.whatsappMessageId || '').trim(),
     dispatchLogs: parseBookingDispatchLogs(priv),
     reassignmentLogs: parseBookingDispatchLogs(priv),
     reminder30Sent: priv.reminder30Sent === 'true',
@@ -2126,6 +2144,7 @@ async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {}, r
         ...(patch.isFixedFare !== undefined ? { isFixedFare: patch.isFixedFare === null ? null : String(patch.isFixedFare) } : {}),
         ...(patch.fixedFareAmount !== undefined ? { fixedFareAmount: patch.fixedFareAmount === null ? null : String(patch.fixedFareAmount) } : {}),
         ...(patch.telegramMessageId !== undefined ? { telegramMessageId: patch.telegramMessageId === null ? null : String(patch.telegramMessageId) } : {}),
+        ...(patch.whatsappMessageId !== undefined ? { whatsappMessageId: patch.whatsappMessageId === null ? null : String(patch.whatsappMessageId) } : {}),
         ...(patch.lastEditedBy !== undefined ? { lastEditedBy: patch.lastEditedBy === null ? null : String(patch.lastEditedBy) } : {}),
         ...(patch.lastEditedAt !== undefined ? { lastEditedAt: patch.lastEditedAt === null ? null : String(patch.lastEditedAt) } : {}),
         ...(patch.editHistory !== undefined ? { editHistory: patch.editHistory === null ? null : String(patch.editHistory) } : {}),
@@ -2349,11 +2368,84 @@ async function resendTelegramOnFareUpdate(meta = {}, channelType = 'booking', ht
   return newMsgId;
 }
 
+function convertTgHtmlToWhatsAppText(htmlText) {
+  return String(htmlText || '')
+    .replace(/<a\s+href="([^"]+)">([\s\S]*?)<\/a>/gi, (_, url, label) => `${String(label).replace(/<[^>]+>/g, '')}：${url}`)
+    .replace(/<b>([\s\S]*?)<\/b>/gi, '*$1*')
+    .replace(/<code>([\s\S]*?)<\/code>/gi, '$1')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .trim();
+}
+
+async function resendWhatsAppOnFareUpdate(meta = {}, channelType = 'booking', htmlOrText = '', options = {}) {
+  const skipAll = isEnvFlagTrue(process.env.SKIP_EXTERNAL_NOTIFY);
+  const skipWhatsapp = skipAll || isEnvFlagTrue(process.env.SKIP_WHATSAPP_NOTIFY);
+  if (skipWhatsapp || !htmlOrText) return null;
+
+  const isBooking = String(channelType || '').trim().toLowerCase() === 'booking';
+  const isTest = options.isTest !== undefined ? Boolean(options.isTest) : isTestOrderEntity(meta);
+  const isTestSite = options.isTestSite !== undefined ? Boolean(options.isTestSite) : isTestSiteRuntime();
+  const allowTestToProd = options.allowTestToProd !== undefined ? Boolean(options.allowTestToProd) : isAllowTestToProdEnabled();
+  const metaRoute = String(options.testRoute || meta.testRoute || meta.test_route || '').trim().toLowerCase();
+  const targets = resolveExternalTargets(isBooking ? 'booking' : 'instant', isTest, isTestSite, allowTestToProd, metaRoute);
+
+  const { waUrl, waIdInstance, waToken, waChatId } = targets;
+  if (!waUrl || !waIdInstance || !waToken || !waChatId) return null;
+
+  const oldWaMsgId = meta.whatsapp_message_id || meta.wa_message_id || meta.whatsappMessageId || meta.waMessageId || '';
+  const waText = convertTgHtmlToWhatsAppText(htmlOrText);
+  let newMsgId = null;
+
+  try {
+    const sendRes = await fetch(
+      `${waUrl}/waInstance${encodeURIComponent(waIdInstance)}/sendMessage/${encodeURIComponent(waToken)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chatId: String(waChatId),
+          message: waText
+        })
+      }
+    );
+    const sendData = await sendRes.json().catch(() => ({}));
+    if (sendRes.ok && sendData && sendData.idMessage) {
+      newMsgId = String(sendData.idMessage);
+    } else {
+      console.warn('[WA FARE UPDATE SEND FAIL]', { channelType, status: sendRes.status, sendData });
+      return null;
+    }
+  } catch (e) {
+    console.warn('[WA FARE UPDATE SEND ERR]', e?.message || e);
+    return null;
+  }
+
+  if (oldWaMsgId && String(oldWaMsgId).trim() !== newMsgId) {
+    await fetch(
+      `${waUrl}/waInstance${encodeURIComponent(waIdInstance)}/deleteMessage/${encodeURIComponent(waToken)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chatId: String(waChatId),
+          idMessage: String(oldWaMsgId).trim()
+        })
+      }
+    ).catch((e) => console.warn('[WA FARE UPDATE DEL ERR]', e?.message || e));
+  }
+
+  return newMsgId;
+}
+
 async function cleanupExternalMessagesOnCancel(meta = {}, channelType = '', options = {}) {
   const skipAll = isEnvFlagTrue(process.env.SKIP_EXTERNAL_NOTIFY);
   const skipDiscord = skipAll || isEnvFlagTrue(process.env.SKIP_DISCORD_NOTIFY);
   const skipTelegram = skipAll || isEnvFlagTrue(process.env.SKIP_TELEGRAM_NOTIFY);
-  if ((skipDiscord && skipTelegram) || !meta) return;
+  const skipWhatsapp = skipAll || isEnvFlagTrue(process.env.SKIP_WHATSAPP_NOTIFY);
+  if ((skipDiscord && skipTelegram && skipWhatsapp) || !meta) return;
 
   const resolvedChannel = String(
     channelType || meta.orderType || meta.order_type || (meta.isBookingOrder ? 'booking' : '')
@@ -2461,6 +2553,36 @@ async function cleanupExternalMessagesOnCancel(meta = {}, channelType = '', opti
         console.warn('[DC CANCEL DELETE SKIP] 無法解析 webhook', { resolvedChannel, isBooking });
       }
     }
+  }
+
+  const waMsgId =
+    meta.whatsapp_message_id ||
+    meta.wa_message_id ||
+    meta.whatsappMessageId ||
+    meta.waMessageId ||
+    '';
+  if (!skipWhatsapp && waMsgId && targets.waUrl && targets.waIdInstance && targets.waToken && targets.waChatId) {
+    const cleanWaMsgId = String(waMsgId).trim();
+    tasks.push(
+      fetch(
+        `${targets.waUrl}/waInstance${encodeURIComponent(targets.waIdInstance)}/deleteMessage/${encodeURIComponent(targets.waToken)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chatId: String(targets.waChatId),
+            idMessage: cleanWaMsgId
+          })
+        }
+      )
+        .then(async (res) => {
+          if (!res.ok && res.status !== 404) {
+            const txt = await res.text().catch(() => '');
+            console.warn('[WA CANCEL DELETE FAIL]', { resolvedChannel, cleanWaMsgId, status: res.status, txt });
+          }
+        })
+        .catch((e) => console.warn('[WA CANCEL DELETE ERR]', e?.message || e))
+    );
   }
 
   if (tasks.length > 0) {
@@ -3157,6 +3279,7 @@ exports.handler = async function (event) {
         {
           discord_message_id: syncRow.discord_message_id,
           telegram_message_id: syncRow.telegram_message_id,
+          whatsapp_message_id: syncRow.whatsapp_message_id,
           remarks: syncRow.remarks,
           pickup: syncRow.pickup
         },
@@ -6714,12 +6837,20 @@ exports.handler = async function (event) {
             isStaffOrder: fareEvPriv.isStaffOrder === 'true',
             staffName: fareEvPriv.staffName || ''
           });
-          const newBkTgMsgId = await resendTelegramOnFareUpdate(
-            fareEvPriv,
-            'booking',
-            tgHtmlBk,
-            { isTest: isTestOrderEntity(fareEvCheck), isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD, testRoute: String(fareEvPriv.testRoute || '').trim().toLowerCase() }
-          ).catch(() => null);
+          const [newBkTgMsgId, newBkWaMsgId] = await Promise.all([
+            resendTelegramOnFareUpdate(
+              fareEvPriv,
+              'booking',
+              tgHtmlBk,
+              { isTest: isTestOrderEntity(fareEvCheck), isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD, testRoute: String(fareEvPriv.testRoute || '').trim().toLowerCase() }
+            ).catch(() => null),
+            resendWhatsAppOnFareUpdate(
+              fareEvPriv,
+              'booking',
+              tgHtmlBk,
+              { isTest: isTestOrderEntity(fareEvCheck), isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD, testRoute: String(fareEvPriv.testRoute || '').trim().toLowerCase() }
+            ).catch(() => null)
+          ]);
           let prevFareEditHistory = [];
           if (fareEvPriv.editHistory) {
             try {
@@ -6736,6 +6867,7 @@ exports.handler = async function (event) {
             isFixedFare: isFixed ? 'true' : 'false',
             fixedFareAmount: isFixed ? nextEstimatedFare : '',
             ...(newBkTgMsgId ? { telegramMessageId: newBkTgMsgId } : {}),
+            ...(newBkWaMsgId ? { whatsappMessageId: newBkWaMsgId } : {}),
             lastEditedBy: actorName,
             lastEditedAt: nowEditIso,
             editHistory: JSON.stringify(nextFareEditHistory),
@@ -7162,12 +7294,20 @@ exports.handler = async function (event) {
           isStaffOrder: Boolean(currentOrder.is_staff_order),
           staffName: currentOrder.staff_name || ''
         });
-        const newInstTgMsgId = await resendTelegramOnFareUpdate(
-          currentOrder,
-          'instant',
-          tgHtmlInst,
-          { isTest: isTestOrderEntity(currentOrder), isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD }
-        ).catch(() => null);
+        const [newInstTgMsgId, newInstWaMsgId] = await Promise.all([
+          resendTelegramOnFareUpdate(
+            currentOrder,
+            'instant',
+            tgHtmlInst,
+            { isTest: isTestOrderEntity(currentOrder), isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD }
+          ).catch(() => null),
+          resendWhatsAppOnFareUpdate(
+            currentOrder,
+            'instant',
+            tgHtmlInst,
+            { isTest: isTestOrderEntity(currentOrder), isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD }
+          ).catch(() => null)
+        ]);
         const prevLogs = Array.isArray(currentOrder.reassignment_logs) ? currentOrder.reassignment_logs : [];
         const editLog = {
           kind: 'edit',
@@ -7186,6 +7326,7 @@ exports.handler = async function (event) {
           estimated_fare: isFixed ? Math.round(parsedFareNum) : (cleanFareMode === '85折' || cleanFareMode === '9折' || cleanFareMode === '正價' || /^正價\+/.test(cleanFareMode) ? 0 : nextEstimatedFare),
           customer_message: nextMsg,
           ...(newInstTgMsgId ? { telegram_message_id: newInstTgMsgId } : {}),
+          ...(newInstWaMsgId ? { whatsapp_message_id: newInstWaMsgId } : {}),
           last_edited_by: actorName,
           last_edited_at: nowEditIso,
           edit_history: nextEditHistory,
