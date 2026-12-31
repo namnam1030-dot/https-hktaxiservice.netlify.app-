@@ -2228,11 +2228,21 @@ function locateCurrentPickup() {
     var btn = document.getElementById('locate-pickup-btn');
     var icon = document.getElementById('locate-pickup-icon');
     var textEl = document.getElementById('locate-pickup-text');
+    var finished = false;
+    var hardTimer = null;
 
     function resetBtn() {
+        if (hardTimer) { clearTimeout(hardTimer); hardTimer = null; }
         if (btn) btn.disabled = false;
         if (icon) icon.className = 'fa-solid fa-location-crosshairs';
         if (textEl) textEl.textContent = (translations[currentLang] && translations[currentLang].btn_locate_me) || '定位';
+    }
+
+    function finishWithError(msg) {
+        if (finished) return;
+        finished = true;
+        resetBtn();
+        if (msg) alert(msg);
     }
 
     function cleanGoogleAddr(raw) {
@@ -2290,58 +2300,129 @@ function locateCurrentPickup() {
 
     function lookupViaNearbyPlaces(latLng) {
         return new Promise(function(resolve) {
+            var done = false;
+            var safeResolve = function(v) { if (!done) { done = true; resolve(v); } };
+            var t = setTimeout(function() { safeResolve(null); }, 4500);
+
             if (!window.google || !google.maps || !google.maps.places || !google.maps.places.PlacesService) {
-                return resolve(null);
+                clearTimeout(t);
+                return safeResolve(null);
             }
             try {
                 var svc = new google.maps.places.PlacesService(document.createElement('div'));
                 svc.nearbySearch(
-                    { location: latLng, rankBy: google.maps.places.RankBy.DISTANCE },
+                    { location: latLng, radius: 120 },
                     function(results, status) {
+                        clearTimeout(t);
                         if (status !== google.maps.places.PlacesServiceStatus.OK || !Array.isArray(results) || results.length === 0) {
-                            return resolve(null);
+                            return safeResolve(null);
                         }
                         var skipTypes = ['locality', 'political', 'administrative_area_level_1', 'country'];
-                        var best = results.find(function(p) {
+                        var candidates = results.filter(function(p) {
                             if (!p || !p.name) return false;
                             var types = Array.isArray(p.types) ? p.types : [];
-                            var isOnlyGeneric = types.length > 0 && types.every(function(t) { return skipTypes.indexOf(t) >= 0; });
-                            if (isOnlyGeneric) return false;
-                            if (p.geometry && p.geometry.location && google.maps.geometry && google.maps.geometry.spherical) {
-                                var dist = google.maps.geometry.spherical.computeDistanceBetween(latLng, p.geometry.location);
-                                if (dist > 150) return false;
-                            }
-                            return true;
-                        }) || results[0];
+                            return !(types.length > 0 && types.every(function(tp) { return skipTypes.indexOf(tp) >= 0; }));
+                        });
+                        if (candidates.length === 0) candidates = results;
 
+                        if (google.maps.geometry && google.maps.geometry.spherical) {
+                            candidates.sort(function(a, b) {
+                                var da = (a.geometry && a.geometry.location) ? google.maps.geometry.spherical.computeDistanceBetween(latLng, a.geometry.location) : 9999;
+                                var db = (b.geometry && b.geometry.location) ? google.maps.geometry.spherical.computeDistanceBetween(latLng, b.geometry.location) : 9999;
+                                return da - db;
+                            });
+                        }
+
+                        var best = candidates[0];
                         var name = best && best.name ? cleanGoogleAddr(best.name) : '';
-                        if (!name || /^[\d.,\s-]+$/.test(name)) return resolve(null);
-                        resolve({ label: name, placeId: best.place_id || '' });
+                        if (!name || /^[\d.,\s-]+$/.test(name)) return safeResolve(null);
+                        safeResolve({ label: name, placeId: best.place_id || '' });
                     }
                 );
             } catch (e) {
-                resolve(null);
+                clearTimeout(t);
+                safeResolve(null);
             }
         });
     }
 
     function lookupViaGeocoder(latLng) {
         return new Promise(function(resolve) {
-            if (!_sharedGeocoder && window.google && google.maps && google.maps.Geocoder) {
-                _sharedGeocoder = new google.maps.Geocoder();
+            var done = false;
+            var safeResolve = function(v) { if (!done) { done = true; resolve(v); } };
+            var t = setTimeout(function() { safeResolve({ picked: null, status: 'TIMEOUT' }); }, 4500);
+
+            try {
+                if (!_sharedGeocoder && window.google && google.maps && google.maps.Geocoder) {
+                    _sharedGeocoder = new google.maps.Geocoder();
+                }
+                if (!_sharedGeocoder) {
+                    clearTimeout(t);
+                    return safeResolve({ picked: null, status: 'NO_GEOCODER' });
+                }
+                _sharedGeocoder.geocode(
+                    { location: latLng },
+                    function(results, status) {
+                        clearTimeout(t);
+                        if (status === 'OK') {
+                            safeResolve({ picked: pickBestPlaceLabel(results), status: status });
+                        } else {
+                            console.warn('[Locate] Geocoder status:', status);
+                            safeResolve({ picked: null, status: status });
+                        }
+                    }
+                );
+            } catch (e) {
+                clearTimeout(t);
+                safeResolve({ picked: null, status: 'ERROR' });
             }
-            if (!_sharedGeocoder) return resolve({ picked: null, status: 'NO_GEOCODER' });
-            _sharedGeocoder.geocode(
-                { location: latLng },
-                function(results, status) {
-                    if (status === 'OK') {
-                        resolve({ picked: pickBestPlaceLabel(results), status: status });
-                    } else {
-                        console.warn('[Locate] Geocoder status:', status);
-                        resolve({ picked: null, status: status });
+        });
+    }
+
+    function handleCoords(lat, lng) {
+        if (finished) return;
+        loadGoogleMaps().then(function() {
+            if (finished) return;
+            var latLng = new google.maps.LatLng(lat, lng);
+
+            return Promise.all([
+                lookupViaGeocoder(latLng),
+                lookupViaNearbyPlaces(latLng)
+            ]).then(function(resArr) {
+                if (finished) return;
+                finished = true;
+                resetBtn();
+                var input = document.getElementById('calc-pickup');
+                if (!input) return;
+
+                var geoRes = resArr[0] || {};
+                var nearbyPicked = resArr[1] || null;
+                var picked = (geoRes.picked && geoRes.picked.label) ? geoRes.picked : nearbyPicked;
+
+                if (nearbyPicked && nearbyPicked.label && geoRes.picked && geoRes.picked.label) {
+                    var geoIsBuilding = /(?:樓|大廈|中心|廣場|邨|苑|花園|商場|酒店|醫院|站|口岸|機場|House|Tower|Building|Centre|Plaza|Estate|Court|Station|Mall)/i.test(geoRes.picked.label);
+                    var nearbyIsBuilding = /(?:樓|大廈|中心|廣場|邨|苑|花園|商場|酒店|醫院|站|口岸|機場|House|Tower|Building|Centre|Plaza|Estate|Court|Station|Mall)/i.test(nearbyPicked.label);
+                    if (!geoIsBuilding && nearbyIsBuilding) {
+                        picked = nearbyPicked;
                     }
                 }
-            );
+
+                if (!picked || !picked.label) {
+                    alert(currentLang === 'en'
+                        ? 'Unable to identify the street or building name. Please enter pickup manually.'
+                        : '未能識別附近街道或大廈名稱，請手動輸入起點。');
+                    return;
+                }
+
+                input.value = picked.label;
+                input.dataset.lat = lat;
+                input.dataset.lng = lng;
+                if (picked.placeId) input.dataset.placeId = picked.placeId;
+                else delete input.dataset.placeId;
+                toggleClearBtn('calc-pickup', 'clear-pickup-btn');
+            });
+        }).catch(function() {
+            finishWithError(currentLang === 'en' ? 'Failed to load map service.' : '載入地圖服務失敗，請檢查網絡後重試。');
         });
     }
 
@@ -2349,69 +2430,48 @@ function locateCurrentPickup() {
     if (icon) icon.className = 'fa-solid fa-spinner fa-spin';
     if (textEl) textEl.textContent = currentLang === 'en' ? 'Locating...' : '定位中...';
 
+    // 硬性逾時保護：最多 12 秒一定停止轉圈，絕唔會無限卡死
+    hardTimer = setTimeout(function() {
+        finishWithError(currentLang === 'en'
+            ? 'Location request timed out. Please try again or enter pickup manually.'
+            : '定位逾時，請檢查手機定位設定或手動輸入起點。');
+    }, 12000);
+
+    // 室內 Wi-Fi / 基站定位較快；先試快速定位，失敗先轉高精度或報錯
     navigator.geolocation.getCurrentPosition(
         function(pos) {
-            var lat = pos.coords.latitude;
-            var lng = pos.coords.longitude;
-
-            loadGoogleMaps().then(function() {
-                var latLng = new google.maps.LatLng(lat, lng);
-
-                Promise.all([
-                    lookupViaGeocoder(latLng),
-                    lookupViaNearbyPlaces(latLng)
-                ]).then(function(resArr) {
-                    resetBtn();
-                    var input = document.getElementById('calc-pickup');
-                    if (!input) return;
-
-                    var geoRes = resArr[0] || {};
-                    var nearbyPicked = resArr[1] || null;
-                    var picked = (geoRes.picked && geoRes.picked.label) ? geoRes.picked : nearbyPicked;
-
-                    // 如果 Geocoder 只回傳到街道／區域，而 NearbySearch 搵到更精準嘅大廈／屋苑名，優先用大廈名
-                    if (nearbyPicked && nearbyPicked.label && geoRes.picked && geoRes.picked.label) {
-                        var geoIsBuilding = /(?:樓|大廈|中心|廣場|邨|苑|花園|商場|酒店|醫院|站|口岸|機場|House|Tower|Building|Centre|Plaza|Estate|Court|Station|Mall)/i.test(geoRes.picked.label);
-                        var nearbyIsBuilding = /(?:樓|大廈|中心|廣場|邨|苑|花園|商場|酒店|醫院|站|口岸|機場|House|Tower|Building|Centre|Plaza|Estate|Court|Station|Mall)/i.test(nearbyPicked.label);
-                        if (!geoIsBuilding && nearbyIsBuilding) {
-                            picked = nearbyPicked;
-                        }
-                    }
-
-                    if (!picked || !picked.label) {
-                        alert(currentLang === 'en'
-                            ? 'Unable to identify the street or building name. Please enter pickup manually.'
-                            : '未能識別附近街道或大廈名稱，請手動輸入起點。');
-                        return;
-                    }
-
-                    input.value = picked.label;
-                    input.dataset.lat = lat;
-                    input.dataset.lng = lng;
-                    if (picked.placeId) input.dataset.placeId = picked.placeId;
-                    else delete input.dataset.placeId;
-                    toggleClearBtn('calc-pickup', 'clear-pickup-btn');
-                });
-            }).catch(function() {
-                resetBtn();
-                alert(currentLang === 'en' ? 'Failed to load map service.' : '載入地圖服務失敗，請檢查網絡後重試。');
-            });
+            handleCoords(pos.coords.latitude, pos.coords.longitude);
         },
         function(geoErr) {
-            resetBtn();
-            var msg = currentLang === 'en' ? 'Unable to get your current location.' : '未能獲取目前位置，請手動輸入起點。';
+            if (finished) return;
             if (geoErr && geoErr.code === 1) {
-                msg = currentLang === 'en'
+                finishWithError(currentLang === 'en'
                     ? 'Location permission denied. Please allow location access in your browser settings.'
-                    : '定位權限被拒絕，請到手機或瀏覽器設定允許存取位置。';
-            } else if (geoErr && geoErr.code === 3) {
-                msg = currentLang === 'en'
-                    ? 'Location request timed out. Please try again.'
-                    : '定位逾時，請稍後再試或手動輸入起點。';
+                    : '定位權限被拒絕，請到手機或瀏覽器設定允許存取位置。');
+                return;
             }
-            alert(msg);
+            // 後備再試一次低精度快速定位
+            navigator.geolocation.getCurrentPosition(
+                function(pos2) {
+                    handleCoords(pos2.coords.latitude, pos2.coords.longitude);
+                },
+                function(geoErr2) {
+                    var msg = currentLang === 'en' ? 'Unable to get your current location.' : '未能獲取目前位置，請手動輸入起點。';
+                    if (geoErr2 && geoErr2.code === 1) {
+                        msg = currentLang === 'en'
+                            ? 'Location permission denied. Please allow location access in your browser settings.'
+                            : '定位權限被拒絕，請到手機或瀏覽器設定允許存取位置。';
+                    } else if (geoErr2 && geoErr2.code === 3) {
+                        msg = currentLang === 'en'
+                            ? 'Location request timed out. Please try again.'
+                            : '定位逾時，請稍後再試或手動輸入起點。';
+                    }
+                    finishWithError(msg);
+                },
+                { enableHighAccuracy: false, timeout: 5000, maximumAge: 60000 }
+            );
         },
-        { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
+        { enableHighAccuracy: true, timeout: 5000, maximumAge: 30000 }
     );
 }
 
