@@ -1147,6 +1147,7 @@ function saveRouteDataToLocalStorage() {
         pickupPlaceId: pickupEl ? (pickupEl.dataset.placeId || '') : '',
         pickupLat: pickupEl && pickupEl.dataset.lat ? parseFloat(pickupEl.dataset.lat) : null,
         pickupLng: pickupEl && pickupEl.dataset.lng ? parseFloat(pickupEl.dataset.lng) : null,
+        pickupIsGps: !!(pickupEl && pickupEl.dataset.isGps === '1'),
         dropoff: dropoffEl ? dropoffEl.value.trim() : '',
         dropoffPlaceId: dropoffEl ? (dropoffEl.dataset.placeId || '') : '',
         dropoffLat: dropoffEl && dropoffEl.dataset.lat ? parseFloat(dropoffEl.dataset.lat) : null,
@@ -1187,6 +1188,8 @@ function loadRouteDataFromLocalStorage() {
                 pickupEl.dataset.lat = data.pickupLat;
                 pickupEl.dataset.lng = data.pickupLng;
             }
+            if (data.pickupIsGps) pickupEl.dataset.isGps = '1';
+            else delete pickupEl.dataset.isGps;
             toggleClearBtn('calc-pickup', 'clear-pickup-btn');
         }
 
@@ -1250,6 +1253,7 @@ function clearAllInputs() {
             // ⭐ 同步清除經緯度
             delete el.dataset.lat;
             delete el.dataset.lng;
+            delete el.dataset.isGps;
         }
     });
 
@@ -2126,6 +2130,7 @@ function _attachAutocompletes() {
             if (place && place.geometry && place.geometry.location) {
                 el.dataset.lat = place.geometry.location.lat();
                 el.dataset.lng = place.geometry.location.lng();
+                delete el.dataset.isGps;
             } else {
                 delete el.dataset.lat;
                 delete el.dataset.lng;
@@ -2418,6 +2423,7 @@ function locateCurrentPickup() {
                 input.value = picked.label;
                 input.dataset.lat = lat;
                 input.dataset.lng = lng;
+                input.dataset.isGps = '1';
                 if (picked.placeId) input.dataset.placeId = picked.placeId;
                 else delete input.dataset.placeId;
                 toggleClearBtn('calc-pickup', 'clear-pickup-btn');
@@ -2483,6 +2489,7 @@ function selectQuickPort(inputId, btnId, zhName, enName) {
     delete input.dataset.placeId;
     delete input.dataset.lat;
     delete input.dataset.lng;
+    delete input.dataset.isGps;
     toggleClearBtn(inputId, btnId);
 }
 
@@ -2494,6 +2501,7 @@ function clearInput(inputId, btnId) {
         // ⭐ 同步清除經緯度
         delete input.dataset.lat;
         delete input.dataset.lng;
+        delete input.dataset.isGps;
         toggleClearBtn(inputId, btnId);
         input.focus();
     }
@@ -2530,6 +2538,8 @@ function swapLocations() {
 
         if (tempLng) dropoffEl.dataset.lng = tempLng;
         else delete dropoffEl.dataset.lng;
+        delete pickupEl.dataset.isGps;
+        delete dropoffEl.dataset.isGps;
 
         toggleClearBtn('calc-pickup', 'clear-pickup-btn');
         toggleClearBtn('calc-dropoff', 'clear-dropoff-btn');
@@ -3670,6 +3680,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 delete el.dataset.placeId;
                 delete el.dataset.lat;
                 delete el.dataset.lng;
+                delete el.dataset.isGps;
             });
         }
     });
