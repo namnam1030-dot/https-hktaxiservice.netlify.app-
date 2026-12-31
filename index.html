@@ -582,6 +582,42 @@
     #calc-tips-toggle-btn {
         display: inline-flex;
     }
+    /* ⭐ 常用關口快捷鍵 */
+    .quick-port-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 8px;
+    }
+    .quick-port-chip {
+        background-color: rgba(255, 242, 0, 0.1);
+        border: 1px solid rgba(255, 242, 0, 0.4);
+        color: #FFF200;
+        padding: 4px 10px;
+        border-radius: 9999px;
+        font-size: 14px !important;
+        line-height: 1.3;
+        font-weight: 700;
+        cursor: pointer;
+        transition: all 0.15s ease;
+        white-space: nowrap;
+        touch-action: manipulation;
+    }
+    .quick-port-chip:hover,
+    .quick-port-chip:active {
+        background-color: #FFF200;
+        color: #000000;
+        border-color: #FFF200;
+    }
+    html.light-theme body .quick-port-chip {
+        background-color: #FFF200 !important;
+        color: #000000 !important;
+        border: 1px solid #000000 !important;
+    }
+    html.light-theme body .quick-port-chip:active {
+        opacity: 0.8;
+    }
+
     html.light-theme body #calc-tips-toggle-btn {
         background-color: #FFF200 !important;
         color: #000000 !important;
@@ -707,6 +743,14 @@
                                 <i class="fa-solid fa-xmark"></i>
                             </button>
                         </div>
+                        <div class="quick-port-row" data-target="calc-pickup">
+                            <button type="button" class="quick-port-chip" onclick="selectQuickPort('calc-pickup','clear-pickup-btn','香港國際機場','Hong Kong International Airport')" data-i18n="port_airport">機場</button>
+                            <button type="button" class="quick-port-chip" onclick="selectQuickPort('calc-pickup','clear-pickup-btn','深圳灣口岸','Shenzhen Bay Port')" data-i18n="port_szb">深圳灣</button>
+                            <button type="button" class="quick-port-chip" onclick="selectQuickPort('calc-pickup','clear-pickup-btn','港珠澳大橋香港口岸','HZMB Hong Kong Port')" data-i18n="port_hzmb">港珠澳</button>
+                            <button type="button" class="quick-port-chip" onclick="selectQuickPort('calc-pickup','clear-pickup-btn','落馬洲口岸','Lok Ma Chau Control Point')" data-i18n="port_lmc">落馬洲</button>
+                            <button type="button" class="quick-port-chip" onclick="selectQuickPort('calc-pickup','clear-pickup-btn','皇崗口岸','Huanggang Port')" data-i18n="port_hg">皇崗</button>
+                            <button type="button" class="quick-port-chip" onclick="selectQuickPort('calc-pickup','clear-pickup-btn','香園圍口岸','Heung Yuen Wai Control Point')" data-i18n="port_hyw">香園圍</button>
+                        </div>
                     </div>
 
                     <div class="flex justify-between items-center pt-1">
@@ -768,6 +812,14 @@
                             <button type="button" id="clear-dropoff-btn" onclick="clearInput('calc-dropoff', 'clear-dropoff-btn')" class="hidden absolute right-2.5 text-gray-400 hover:text-white text-xs cursor-pointer p-1">
                                 <i class="fa-solid fa-xmark"></i>
                             </button>
+                        </div>
+                        <div class="quick-port-row" data-target="calc-dropoff">
+                            <button type="button" class="quick-port-chip" onclick="selectQuickPort('calc-dropoff','clear-dropoff-btn','香港國際機場','Hong Kong International Airport')" data-i18n="port_airport">機場</button>
+                            <button type="button" class="quick-port-chip" onclick="selectQuickPort('calc-dropoff','clear-dropoff-btn','深圳灣口岸','Shenzhen Bay Port')" data-i18n="port_szb">深圳灣</button>
+                            <button type="button" class="quick-port-chip" onclick="selectQuickPort('calc-dropoff','clear-dropoff-btn','港珠澳大橋香港口岸','HZMB Hong Kong Port')" data-i18n="port_hzmb">港珠澳</button>
+                            <button type="button" class="quick-port-chip" onclick="selectQuickPort('calc-dropoff','clear-dropoff-btn','落馬洲口岸','Lok Ma Chau Control Point')" data-i18n="port_lmc">落馬洲</button>
+                            <button type="button" class="quick-port-chip" onclick="selectQuickPort('calc-dropoff','clear-dropoff-btn','皇崗口岸','Huanggang Port')" data-i18n="port_hg">皇崗</button>
+                            <button type="button" class="quick-port-chip" onclick="selectQuickPort('calc-dropoff','clear-dropoff-btn','香園圍口岸','Heung Yuen Wai Control Point')" data-i18n="port_hyw">香園圍</button>
                         </div>
                     </div>
                 </div>
@@ -1815,6 +1867,12 @@ var translations = {
         mifa_banner_title: "恭喜你獲得升級優惠！\n乘坐MIFA 7 豪華六座的士，",
         mifa_banner_sub: "滿 HK$250 即減 HK$50！",
         btn_quick_query_note: "預設豐田混能的士",
+        port_airport: "機場",
+        port_szb: "深圳灣",
+        port_hzmb: "港珠澳",
+        port_lmc: "落馬洲",
+        port_hg: "皇崗",
+        port_hyw: "香園圍",
         lookup_btn: "查詢預約"
     },
     en: {
@@ -1905,6 +1963,12 @@ var translations = {
         mifa_banner_title: "Congratulations! You've got an upgrade offer!\nRide MAXUS MIFA 7 Luxury 6-Seater Taxi,",
         mifa_banner_sub: "Spend HK$250, save HK$50!",
         btn_quick_query_note: "Default: Toyota Hybrid Taxi",
+        port_airport: "Airport",
+        port_szb: "Shenzhen Bay",
+        port_hzmb: "HZMB",
+        port_lmc: "Lok Ma Chau",
+        port_hg: "Huanggang",
+        port_hyw: "Heung Yuen Wai",
         lookup_btn: "Search Booking"
     }
 };
@@ -2100,6 +2164,16 @@ function toggleClearBtn(inputId, btnId) {
             btn.classList.add('hidden');
         }
     }
+}
+
+function selectQuickPort(inputId, btnId, zhName, enName) {
+    var input = document.getElementById(inputId);
+    if (!input) return;
+    input.value = (currentLang === 'en' && enName) ? enName : zhName;
+    delete input.dataset.placeId;
+    delete input.dataset.lat;
+    delete input.dataset.lng;
+    toggleClearBtn(inputId, btnId);
 }
 
 function clearInput(inputId, btnId) {
