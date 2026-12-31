@@ -3224,9 +3224,44 @@ function isTooLateToEdit(orderData) {
     return diffMin < 45;
 }
 
-function showEditTooLateModal() {
+function isFixedFareLockedToEdit(orderData) {
+    if (isAdminEditAllowed()) return false;
+    var checkObj = function(obj) {
+        if (!obj || typeof obj !== 'object') return false;
+        if (obj.isFixedFare === true || obj.isFixedFare === 'true') return true;
+        if (/(?:一口價|正價\s*\+)/i.test(String(obj.feeMode || obj.fareMode || ''))) return true;
+        return false;
+    };
+    if (orderData) return checkObj(orderData);
+    var sources = [
+        function() { return sessionStorage.getItem('taxiOriginalOrderData'); },
+        function() { return sessionStorage.getItem('taxiLookupResult'); },
+        function() { return localStorage.getItem('taxiEditPrefillData'); }
+    ];
+    for (var i = 0; i < sources.length; i++) {
+        try {
+            var raw = sources[i]();
+            if (raw && checkObj(JSON.parse(raw))) return true;
+        } catch(e) {}
+    }
+    return false;
+}
+
+function showEditTooLateModal(reason) {
     var modal = document.getElementById('edit-too-late-modal');
-    if (modal) { modal.classList.remove('hidden'); document.body.style.overflow = 'hidden'; }
+    if (modal) {
+        var titleEl = modal.querySelector('h3');
+        var descEl = modal.querySelector('p');
+        if (reason === 'fixedFare') {
+            if (titleEl) titleEl.textContent = currentLang === 'en' ? 'Unable to Modify Online' : '此訂單未能自助修改';
+            if (descEl) descEl.textContent = currentLang === 'en' ? 'Please contact us to modify or cancel this booking.' : '如需修改或取消訂單請與我們聯絡。';
+        } else {
+            if (titleEl) titleEl.textContent = currentLang === 'en' ? 'Less Than 45 Mins to Departure' : '距離出發時間不足 45 分鐘';
+            if (descEl) descEl.textContent = currentLang === 'en' ? 'Please contact us to modify this booking.' : '如需更改訂單請與我們聯絡。';
+        }
+        modal.classList.remove('hidden');
+        document.body.style.overflow = 'hidden';
+    }
     var banner = document.getElementById('edit-mode-banner');
     if (banner) banner.classList.add('hidden');
     var submitBtn = document.getElementById('booking-submit-btn');
@@ -3566,12 +3601,14 @@ function initEditMode() {
                 editingOriginalOrderType = 'booking';
                 showEditCancelOrderButton(true);
                 syncEditOrderCancelPermission();
-                if (isTooLateToEdit(orderData)) {
-                    showEditTooLateModal();
+                if (isFixedFareLockedToEdit(orderData)) {
+                    showEditTooLateModal('fixedFare');
+                } else if (isTooLateToEdit(orderData)) {
+                    showEditTooLateModal('tooLate');
                 }
-            } else if (data && data.tooLate === true) {
+            } else if (data && (data.tooLate === true || data.fixedFareLocked === true)) {
                 window._needsLookupAfterAdminUnlock = true;
-                showEditTooLateModal();
+                showEditTooLateModal(data.fixedFareLocked === true ? 'fixedFare' : 'tooLate');
             } else {
                 showAppAlert(data.error || (currentLang === 'en' ? 'Booking ID or phone number is incorrect.' : '預約編號或電話唔正確。'), function() {
                     goHomeFromBooking();
@@ -3612,15 +3649,19 @@ function initEditMode() {
 
     if (hasLookupResult2) {
         applyLookupResultIfAny();
-        if (isTooLateToEdit()) {
-            showEditTooLateModal();
+        if (isFixedFareLockedToEdit()) {
+            showEditTooLateModal('fixedFare');
+        } else if (isTooLateToEdit()) {
+            showEditTooLateModal('tooLate');
         }
         return;
     }
     if (hasSnapshot) {
         restoreFormSnapshot();
-        if (isTooLateToEdit()) {
-            showEditTooLateModal();
+        if (isFixedFareLockedToEdit()) {
+            showEditTooLateModal('fixedFare');
+        } else if (isTooLateToEdit()) {
+            showEditTooLateModal('tooLate');
         }
         return;
     }
