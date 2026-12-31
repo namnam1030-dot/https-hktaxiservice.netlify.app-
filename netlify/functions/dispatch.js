@@ -2121,6 +2121,7 @@ async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {}, r
         ...(patch.telegramMessageId !== undefined ? { telegramMessageId: patch.telegramMessageId === null ? null : String(patch.telegramMessageId) } : {}),
         ...(patch.lastEditedBy !== undefined ? { lastEditedBy: patch.lastEditedBy === null ? null : String(patch.lastEditedBy) } : {}),
         ...(patch.lastEditedAt !== undefined ? { lastEditedAt: patch.lastEditedAt === null ? null : String(patch.lastEditedAt) } : {}),
+        ...(patch.editHistory !== undefined ? { editHistory: patch.editHistory === null ? null : String(patch.editHistory) } : {}),
         ...(serializedLogs ? { dispatchLogs: serializedLogs } : {})
       };
 
@@ -6696,6 +6697,16 @@ exports.handler = async function (event) {
             tgHtmlBk,
             { isTest: isTestOrderEntity(fareEvCheck), isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD, testRoute: String(fareEvPriv.testRoute || '').trim().toLowerCase() }
           ).catch(() => null);
+          let prevFareEditHistory = [];
+          if (fareEvPriv.editHistory) {
+            try {
+              const parsedEh = JSON.parse(fareEvPriv.editHistory);
+              if (Array.isArray(parsedEh)) prevFareEditHistory = parsedEh;
+            } catch {}
+          } else if (fareEvPriv.lastEditedBy || fareEvPriv.lastEditedAt) {
+            prevFareEditHistory = [{ by: fareEvPriv.lastEditedBy || '自助修改', at: fareEvPriv.lastEditedAt || null }];
+          }
+          const nextFareEditHistory = [...prevFareEditHistory, { by: actorName, at: nowEditIso }].slice(-15);
           patch = {
             fareMode: cleanFareMode,
             estimatedFare: nextEstimatedFare,
@@ -6704,6 +6715,7 @@ exports.handler = async function (event) {
             ...(newBkTgMsgId ? { telegramMessageId: newBkTgMsgId } : {}),
             lastEditedBy: actorName,
             lastEditedAt: nowEditIso,
+            editHistory: JSON.stringify(nextFareEditHistory),
             _updatedDescription: nextDesc
           };
         } else if (subAction === 'shipped') {
