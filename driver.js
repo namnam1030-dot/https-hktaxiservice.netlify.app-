@@ -10541,8 +10541,6 @@ async function submitInternalOrder(event) {
   }
   if (remarks) dcLines.push(`📝 備注：${remarks}`);
   if (isWechat) dcLines.push('💚 備注：微訊客戶');
-  const ioStaffName = String(currentUser.name || '管理員').trim();
-  if (ioStaffName) dcLines.push(`🧑‍💼 由 ${ioStaffName} 落單`);
   dcLines.push('');
   dcLines.push('🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴');
   const fullMessage = dcLines.join('\n');
@@ -11793,8 +11791,6 @@ async function submitConvertToBooking() {
   }
   if (remarks) dcLines.push(`📝 備注：${remarks}`);
   if (isWechat) dcLines.push('💚 備注：微訊客戶');
-  const cbStaffName = String(currentUser.name || '管理員').trim();
-  if (cbStaffName) dcLines.push(`🧑‍💼 由 ${cbStaffName} 轉預約單`);
   dcLines.push('');
   dcLines.push('🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴');
   const fullMessage = dcLines.join('\n');
