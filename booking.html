@@ -2545,7 +2545,7 @@ function submitBookingAfterUpgrade() {
     var tunnelNoteForDb = finalTunnelsForDb.length > 0 ? finalTunnelsForDb.join(' + ') : '無';
 
     var bookingData = {
-        pickup: cleanPickup, stopover: data.stopoverTexts.join(' / '), stopoverTexts: data.stopoverTexts,
+        pickup: cleanPickup, pickupLat: data.pickupLat, pickupLng: data.pickupLng, pickupIsGps: Boolean(data.pickupIsGps), stopover: data.stopoverTexts.join(' / '), stopoverTexts: data.stopoverTexts,
         dropoff: cleanDropoff, date: data.date || '', time: data.time || '',
         timeFormatted: data.timeStringFormatted || '', passengers: data.passengers, luggages: data.luggages,
         hasPet: data.hasPet, hasWheelchair: data.hasWheelchair, remarks: data.remarks || '',
@@ -2904,7 +2904,7 @@ function submitBooking(event) {
     }
 
     pendingBookingData = {
-        pickup: stripTunnelSuffix(routeData.pickup), dropoff: stripTunnelSuffix(routeData.dropoff), stopoverTexts: stopoverTexts,
+        pickup: stripTunnelSuffix(routeData.pickup), pickupLat: routeData.pickupLat, pickupLng: routeData.pickupLng, pickupIsGps: Boolean(routeData.pickupIsGps), dropoff: stripTunnelSuffix(routeData.dropoff), stopoverTexts: stopoverTexts,
         flightNo: flightNo, date: date, time: time, timeStringFormatted: timeStringFormatted,
         passengers: passengers, passengerCount: passengerCount, luggages: luggages,
         hasPet: hasPet, hasWheelchair: hasWheelchair, remarks: remarks, surname: surname, title: title,

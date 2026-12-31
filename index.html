@@ -582,6 +582,79 @@
     #calc-tips-toggle-btn {
         display: inline-flex;
     }
+    /* ⭐ 起點欄內「獲取目前位置」按鈕 */
+    #locate-pickup-btn {
+        background-color: rgba(255, 242, 0, 0.14);
+        border: 1px solid rgba(255, 242, 0, 0.5);
+        color: #FFF200;
+        padding: 5px 11px;
+        border-radius: 8px;
+        font-size: 16px !important;
+        line-height: 1.25;
+        font-weight: 700;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        cursor: pointer;
+        transition: all 0.15s ease;
+        white-space: nowrap;
+        touch-action: manipulation;
+    }
+    #locate-pickup-btn.hidden {
+        display: none !important;
+    }
+    #locate-pickup-btn:hover,
+    #locate-pickup-btn:active {
+        background-color: #FFF200;
+        color: #000000;
+        border-color: #FFF200;
+    }
+    #locate-pickup-btn:disabled {
+        opacity: 0.7;
+        cursor: wait;
+    }
+    html.light-theme body #locate-pickup-btn {
+        background-color: #FFF200 !important;
+        color: #000000 !important;
+        border: 1px solid #000000 !important;
+    }
+
+    /* ⭐ 常用關口快捷鍵 */
+    .quick-port-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 8px;
+    }
+    .quick-port-chip {
+        background-color: rgba(255, 242, 0, 0.1);
+        border: 1px solid rgba(255, 242, 0, 0.4);
+        color: #FFF200;
+        padding: 4px 10px;
+        border-radius: 9999px;
+        font-size: 14px !important;
+        line-height: 1.3;
+        font-weight: 700;
+        cursor: pointer;
+        transition: all 0.15s ease;
+        white-space: nowrap;
+        touch-action: manipulation;
+    }
+    .quick-port-chip:hover,
+    .quick-port-chip:active {
+        background-color: #FFF200;
+        color: #000000;
+        border-color: #FFF200;
+    }
+    html.light-theme body .quick-port-chip {
+        background-color: #FFF200 !important;
+        color: #000000 !important;
+        border: 1px solid #000000 !important;
+    }
+    html.light-theme body .quick-port-chip:active {
+        opacity: 0.8;
+    }
+
     html.light-theme body #calc-tips-toggle-btn {
         background-color: #FFF200 !important;
         color: #000000 !important;
@@ -703,9 +776,21 @@
                         </div>
                         <div class="relative flex items-center">
                             <input type="text" id="calc-pickup" autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" data-i18n-placeholder="ph_pickup" placeholder="輸入起點..." class="w-full bg-brand-dark border border-gray-800 rounded-lg p-2.5 pr-9 text-white text-xs focus:outline-none focus:border-brand-yellow transition" oninput="toggleClearBtn('calc-pickup', 'clear-pickup-btn')">
+                            <button type="button" id="locate-pickup-btn" onclick="locateCurrentPickup()" class="absolute right-2" title="定位" aria-label="定位">
+                                <i class="fa-solid fa-location-crosshairs" id="locate-pickup-icon"></i>
+                                <span id="locate-pickup-text" data-i18n="btn_locate_me">定位</span>
+                            </button>
                             <button type="button" id="clear-pickup-btn" onclick="clearInput('calc-pickup', 'clear-pickup-btn')" class="hidden absolute right-2.5 text-gray-400 hover:text-white text-xs cursor-pointer p-1">
                                 <i class="fa-solid fa-xmark"></i>
                             </button>
+                        </div>
+                        <div class="quick-port-row" data-target="calc-pickup">
+                            <button type="button" class="quick-port-chip" onclick="selectQuickPort('calc-pickup','clear-pickup-btn','香港國際機場','Hong Kong International Airport')" data-i18n="port_airport">機場</button>
+                            <button type="button" class="quick-port-chip" onclick="selectQuickPort('calc-pickup','clear-pickup-btn','深圳灣口岸','Shenzhen Bay Port')" data-i18n="port_szb">深圳灣</button>
+                            <button type="button" class="quick-port-chip" onclick="selectQuickPort('calc-pickup','clear-pickup-btn','港珠澳大橋香港口岸','HZMB Hong Kong Port')" data-i18n="port_hzmb">港珠澳</button>
+                            <button type="button" class="quick-port-chip" onclick="selectQuickPort('calc-pickup','clear-pickup-btn','落馬洲口岸','Lok Ma Chau Control Point')" data-i18n="port_lmc">落馬洲</button>
+                            <button type="button" class="quick-port-chip" onclick="selectQuickPort('calc-pickup','clear-pickup-btn','皇崗口岸','Huanggang Port')" data-i18n="port_hg">皇崗</button>
+                            <button type="button" class="quick-port-chip" onclick="selectQuickPort('calc-pickup','clear-pickup-btn','香園圍口岸','Heung Yuen Wai Control Point')" data-i18n="port_hyw">香園圍</button>
                         </div>
                     </div>
 
@@ -768,6 +853,14 @@
                             <button type="button" id="clear-dropoff-btn" onclick="clearInput('calc-dropoff', 'clear-dropoff-btn')" class="hidden absolute right-2.5 text-gray-400 hover:text-white text-xs cursor-pointer p-1">
                                 <i class="fa-solid fa-xmark"></i>
                             </button>
+                        </div>
+                        <div class="quick-port-row" data-target="calc-dropoff">
+                            <button type="button" class="quick-port-chip" onclick="selectQuickPort('calc-dropoff','clear-dropoff-btn','香港國際機場','Hong Kong International Airport')" data-i18n="port_airport">機場</button>
+                            <button type="button" class="quick-port-chip" onclick="selectQuickPort('calc-dropoff','clear-dropoff-btn','深圳灣口岸','Shenzhen Bay Port')" data-i18n="port_szb">深圳灣</button>
+                            <button type="button" class="quick-port-chip" onclick="selectQuickPort('calc-dropoff','clear-dropoff-btn','港珠澳大橋香港口岸','HZMB Hong Kong Port')" data-i18n="port_hzmb">港珠澳</button>
+                            <button type="button" class="quick-port-chip" onclick="selectQuickPort('calc-dropoff','clear-dropoff-btn','落馬洲口岸','Lok Ma Chau Control Point')" data-i18n="port_lmc">落馬洲</button>
+                            <button type="button" class="quick-port-chip" onclick="selectQuickPort('calc-dropoff','clear-dropoff-btn','皇崗口岸','Huanggang Port')" data-i18n="port_hg">皇崗</button>
+                            <button type="button" class="quick-port-chip" onclick="selectQuickPort('calc-dropoff','clear-dropoff-btn','香園圍口岸','Heung Yuen Wai Control Point')" data-i18n="port_hyw">香園圍</button>
                         </div>
                     </div>
                 </div>
@@ -1054,6 +1147,7 @@ function saveRouteDataToLocalStorage() {
         pickupPlaceId: pickupEl ? (pickupEl.dataset.placeId || '') : '',
         pickupLat: pickupEl && pickupEl.dataset.lat ? parseFloat(pickupEl.dataset.lat) : null,
         pickupLng: pickupEl && pickupEl.dataset.lng ? parseFloat(pickupEl.dataset.lng) : null,
+        pickupIsGps: !!(pickupEl && pickupEl.dataset.isGps === '1'),
         dropoff: dropoffEl ? dropoffEl.value.trim() : '',
         dropoffPlaceId: dropoffEl ? (dropoffEl.dataset.placeId || '') : '',
         dropoffLat: dropoffEl && dropoffEl.dataset.lat ? parseFloat(dropoffEl.dataset.lat) : null,
@@ -1094,6 +1188,8 @@ function loadRouteDataFromLocalStorage() {
                 pickupEl.dataset.lat = data.pickupLat;
                 pickupEl.dataset.lng = data.pickupLng;
             }
+            if (data.pickupIsGps) pickupEl.dataset.isGps = '1';
+            else delete pickupEl.dataset.isGps;
             toggleClearBtn('calc-pickup', 'clear-pickup-btn');
         }
 
@@ -1157,6 +1253,7 @@ function clearAllInputs() {
             // ⭐ 同步清除經緯度
             delete el.dataset.lat;
             delete el.dataset.lng;
+            delete el.dataset.isGps;
         }
     });
 
@@ -1815,6 +1912,13 @@ var translations = {
         mifa_banner_title: "恭喜你獲得升級優惠！\n乘坐MIFA 7 豪華六座的士，",
         mifa_banner_sub: "滿 HK$250 即減 HK$50！",
         btn_quick_query_note: "預設豐田混能的士",
+        btn_locate_me: "定位",
+        port_airport: "機場",
+        port_szb: "深圳灣",
+        port_hzmb: "港珠澳",
+        port_lmc: "落馬洲",
+        port_hg: "皇崗",
+        port_hyw: "香園圍",
         lookup_btn: "查詢預約"
     },
     en: {
@@ -1905,6 +2009,13 @@ var translations = {
         mifa_banner_title: "Congratulations! You've got an upgrade offer!\nRide MAXUS MIFA 7 Luxury 6-Seater Taxi,",
         mifa_banner_sub: "Spend HK$250, save HK$50!",
         btn_quick_query_note: "Default: Toyota Hybrid Taxi",
+        btn_locate_me: "Locate",
+        port_airport: "Airport",
+        port_szb: "Shenzhen Bay",
+        port_hzmb: "HZMB",
+        port_lmc: "Lok Ma Chau",
+        port_hg: "Huanggang",
+        port_hyw: "Heung Yuen Wai",
         lookup_btn: "Search Booking"
     }
 };
@@ -2019,6 +2130,7 @@ function _attachAutocompletes() {
             if (place && place.geometry && place.geometry.location) {
                 el.dataset.lat = place.geometry.location.lat();
                 el.dataset.lng = place.geometry.location.lng();
+                delete el.dataset.isGps;
             } else {
                 delete el.dataset.lat;
                 delete el.dataset.lng;
@@ -2093,13 +2205,292 @@ function removeStopoverField(index) {
 function toggleClearBtn(inputId, btnId) {
     var input = document.getElementById(inputId);
     var btn = document.getElementById(btnId);
+    var hasText = !!(input && input.value.trim().length > 0);
     if (input && btn) {
-        if (input.value.trim().length > 0) {
+        if (hasText) {
             btn.classList.remove('hidden');
         } else {
             btn.classList.add('hidden');
         }
     }
+    if (inputId === 'calc-pickup') {
+        var locateBtn = document.getElementById('locate-pickup-btn');
+        if (locateBtn) {
+            if (hasText) locateBtn.classList.add('hidden');
+            else locateBtn.classList.remove('hidden');
+        }
+    }
+}
+
+function locateCurrentPickup() {
+    if (!navigator.geolocation) {
+        alert(currentLang === 'en'
+            ? 'Your browser does not support GPS location.'
+            : '您的瀏覽器暫不支援定位功能，請直接輸入起點。');
+        return;
+    }
+
+    var btn = document.getElementById('locate-pickup-btn');
+    var icon = document.getElementById('locate-pickup-icon');
+    var textEl = document.getElementById('locate-pickup-text');
+    var finished = false;
+    var hardTimer = null;
+
+    function resetBtn() {
+        if (hardTimer) { clearTimeout(hardTimer); hardTimer = null; }
+        if (btn) btn.disabled = false;
+        if (icon) icon.className = 'fa-solid fa-location-crosshairs';
+        if (textEl) textEl.textContent = (translations[currentLang] && translations[currentLang].btn_locate_me) || '定位';
+    }
+
+    function finishWithError(msg) {
+        if (finished) return;
+        finished = true;
+        resetBtn();
+        if (msg) alert(msg);
+    }
+
+    function cleanGoogleAddr(raw) {
+        var s = String(raw || '').trim();
+        s = s.replace(/^[A-Z0-9]{4}\+[A-Z0-9]{2,3}\s*/i, '').trim();
+        if (currentLang !== 'en') {
+            s = s.replace(/^香港/, '').trim() || s;
+        } else {
+            s = s.replace(/,\s*Hong Kong$/i, '').trim() || s;
+        }
+        return s;
+    }
+
+    function pickBestPlaceLabel(results) {
+        if (!Array.isArray(results) || results.length === 0) return null;
+        var isPlusCode = function(r) {
+            var types = Array.isArray(r.types) ? r.types : [];
+            var addr = String(r.formatted_address || '').trim();
+            return types.indexOf('plus_code') >= 0 || /^[A-Z0-9]{4}\+[A-Z0-9]{2,3}(?:\s|$|,)/i.test(addr);
+        };
+        var valid = results.filter(function(r) { return r && !isPlusCode(r); });
+        var pool = valid.length > 0 ? valid : results;
+
+        var priorityGroups = [
+            ['premise', 'subpremise', 'point_of_interest', 'establishment'],
+            ['street_address'],
+            ['route'],
+            ['neighborhood', 'sublocality', 'sublocality_level_1']
+        ];
+        var best = null;
+        for (var g = 0; g < priorityGroups.length && !best; g++) {
+            best = pool.find(function(r) {
+                var types = Array.isArray(r.types) ? r.types : [];
+                return priorityGroups[g].some(function(t) { return types.indexOf(t) >= 0; });
+            }) || null;
+        }
+        if (!best) best = pool[0];
+        if (!best) return null;
+
+        var comps = Array.isArray(best.address_components) ? best.address_components : [];
+        var getComp = function(type) {
+            var c = comps.find(function(x) { return Array.isArray(x.types) && x.types.indexOf(type) >= 0; });
+            return c ? String(c.long_name || '').trim() : '';
+        };
+
+        var building = getComp('premise') || getComp('point_of_interest') || getComp('establishment') || getComp('subpremise');
+        var streetNum = getComp('street_number');
+        var route = getComp('route');
+        var streetNumZh = streetNum ? (/[號号]$/.test(streetNum) ? streetNum : (streetNum + '號')) : '';
+        var streetFull = route ? (currentLang === 'en' ? [streetNum, route].filter(Boolean).join(' ') : (route + streetNumZh)) : '';
+        var label = building || streetFull || cleanGoogleAddr(best.formatted_address);
+
+        if (!label || /^[\d.,\s-]+$/.test(label)) return null;
+        return { label: label, placeId: best.place_id || '' };
+    }
+
+    function lookupViaNearbyPlaces(latLng) {
+        return new Promise(function(resolve) {
+            var done = false;
+            var safeResolve = function(v) { if (!done) { done = true; resolve(v); } };
+            var t = setTimeout(function() { safeResolve(null); }, 4500);
+
+            if (!window.google || !google.maps || !google.maps.places || !google.maps.places.PlacesService) {
+                clearTimeout(t);
+                return safeResolve(null);
+            }
+            try {
+                var svc = new google.maps.places.PlacesService(document.createElement('div'));
+                svc.nearbySearch(
+                    { location: latLng, radius: 120 },
+                    function(results, status) {
+                        clearTimeout(t);
+                        if (status !== google.maps.places.PlacesServiceStatus.OK || !Array.isArray(results) || results.length === 0) {
+                            return safeResolve(null);
+                        }
+                        var skipTypes = ['locality', 'political', 'administrative_area_level_1', 'country'];
+                        var candidates = results.filter(function(p) {
+                            if (!p || !p.name) return false;
+                            var types = Array.isArray(p.types) ? p.types : [];
+                            return !(types.length > 0 && types.every(function(tp) { return skipTypes.indexOf(tp) >= 0; }));
+                        });
+                        if (candidates.length === 0) candidates = results;
+
+                        if (google.maps.geometry && google.maps.geometry.spherical) {
+                            candidates.sort(function(a, b) {
+                                var da = (a.geometry && a.geometry.location) ? google.maps.geometry.spherical.computeDistanceBetween(latLng, a.geometry.location) : 9999;
+                                var db = (b.geometry && b.geometry.location) ? google.maps.geometry.spherical.computeDistanceBetween(latLng, b.geometry.location) : 9999;
+                                return da - db;
+                            });
+                        }
+
+                        var best = candidates[0];
+                        var name = best && best.name ? cleanGoogleAddr(best.name) : '';
+                        if (!name || /^[\d.,\s-]+$/.test(name)) return safeResolve(null);
+                        safeResolve({ label: name, placeId: best.place_id || '' });
+                    }
+                );
+            } catch (e) {
+                clearTimeout(t);
+                safeResolve(null);
+            }
+        });
+    }
+
+    function lookupViaGeocoder(latLng) {
+        return new Promise(function(resolve) {
+            var done = false;
+            var safeResolve = function(v) { if (!done) { done = true; resolve(v); } };
+            var t = setTimeout(function() { safeResolve({ picked: null, status: 'TIMEOUT' }); }, 4500);
+
+            try {
+                if (!_sharedGeocoder && window.google && google.maps && google.maps.Geocoder) {
+                    _sharedGeocoder = new google.maps.Geocoder();
+                }
+                if (!_sharedGeocoder) {
+                    clearTimeout(t);
+                    return safeResolve({ picked: null, status: 'NO_GEOCODER' });
+                }
+                _sharedGeocoder.geocode(
+                    { location: latLng },
+                    function(results, status) {
+                        clearTimeout(t);
+                        if (status === 'OK') {
+                            safeResolve({ picked: pickBestPlaceLabel(results), status: status });
+                        } else {
+                            console.warn('[Locate] Geocoder status:', status);
+                            safeResolve({ picked: null, status: status });
+                        }
+                    }
+                );
+            } catch (e) {
+                clearTimeout(t);
+                safeResolve({ picked: null, status: 'ERROR' });
+            }
+        });
+    }
+
+    function handleCoords(lat, lng) {
+        if (finished) return;
+        loadGoogleMaps().then(function() {
+            if (finished) return;
+            var latLng = new google.maps.LatLng(lat, lng);
+
+            return Promise.all([
+                lookupViaGeocoder(latLng),
+                lookupViaNearbyPlaces(latLng)
+            ]).then(function(resArr) {
+                if (finished) return;
+                finished = true;
+                resetBtn();
+                var input = document.getElementById('calc-pickup');
+                if (!input) return;
+
+                var geoRes = resArr[0] || {};
+                var nearbyPicked = resArr[1] || null;
+                var picked = (geoRes.picked && geoRes.picked.label) ? geoRes.picked : nearbyPicked;
+
+                if (nearbyPicked && nearbyPicked.label && geoRes.picked && geoRes.picked.label) {
+                    var geoIsBuilding = /(?:樓|大廈|中心|廣場|邨|苑|花園|商場|酒店|醫院|站|口岸|機場|House|Tower|Building|Centre|Plaza|Estate|Court|Station|Mall)/i.test(geoRes.picked.label);
+                    var nearbyIsBuilding = /(?:樓|大廈|中心|廣場|邨|苑|花園|商場|酒店|醫院|站|口岸|機場|House|Tower|Building|Centre|Plaza|Estate|Court|Station|Mall)/i.test(nearbyPicked.label);
+                    if (!geoIsBuilding && nearbyIsBuilding) {
+                        picked = nearbyPicked;
+                    }
+                }
+
+                if (!picked || !picked.label) {
+                    alert(currentLang === 'en'
+                        ? 'Unable to identify the street or building name. Please enter pickup manually.'
+                        : '未能識別附近街道或大廈名稱，請手動輸入起點。');
+                    return;
+                }
+
+                input.value = picked.label;
+                input.dataset.lat = lat;
+                input.dataset.lng = lng;
+                input.dataset.isGps = '1';
+                if (picked.placeId) input.dataset.placeId = picked.placeId;
+                else delete input.dataset.placeId;
+                toggleClearBtn('calc-pickup', 'clear-pickup-btn');
+            });
+        }).catch(function() {
+            finishWithError(currentLang === 'en' ? 'Failed to load map service.' : '載入地圖服務失敗，請檢查網絡後重試。');
+        });
+    }
+
+    if (btn) btn.disabled = true;
+    if (icon) icon.className = 'fa-solid fa-spinner fa-spin';
+    if (textEl) textEl.textContent = currentLang === 'en' ? 'Locating...' : '定位中...';
+
+    // 硬性逾時保護：最多 12 秒一定停止轉圈，絕唔會無限卡死
+    hardTimer = setTimeout(function() {
+        finishWithError(currentLang === 'en'
+            ? 'Location request timed out. Please try again or enter pickup manually.'
+            : '定位逾時，請檢查手機定位設定或手動輸入起點。');
+    }, 12000);
+
+    // 室內 Wi-Fi / 基站定位較快；先試快速定位，失敗先轉高精度或報錯
+    navigator.geolocation.getCurrentPosition(
+        function(pos) {
+            handleCoords(pos.coords.latitude, pos.coords.longitude);
+        },
+        function(geoErr) {
+            if (finished) return;
+            if (geoErr && geoErr.code === 1) {
+                finishWithError(currentLang === 'en'
+                    ? 'Location permission denied. Please allow location access in your browser settings.'
+                    : '定位權限被拒絕，請到手機或瀏覽器設定允許存取位置。');
+                return;
+            }
+            // 後備再試一次低精度快速定位
+            navigator.geolocation.getCurrentPosition(
+                function(pos2) {
+                    handleCoords(pos2.coords.latitude, pos2.coords.longitude);
+                },
+                function(geoErr2) {
+                    var msg = currentLang === 'en' ? 'Unable to get your current location.' : '未能獲取目前位置，請手動輸入起點。';
+                    if (geoErr2 && geoErr2.code === 1) {
+                        msg = currentLang === 'en'
+                            ? 'Location permission denied. Please allow location access in your browser settings.'
+                            : '定位權限被拒絕，請到手機或瀏覽器設定允許存取位置。';
+                    } else if (geoErr2 && geoErr2.code === 3) {
+                        msg = currentLang === 'en'
+                            ? 'Location request timed out. Please try again.'
+                            : '定位逾時，請稍後再試或手動輸入起點。';
+                    }
+                    finishWithError(msg);
+                },
+                { enableHighAccuracy: false, timeout: 5000, maximumAge: 60000 }
+            );
+        },
+        { enableHighAccuracy: true, timeout: 5000, maximumAge: 30000 }
+    );
+}
+
+function selectQuickPort(inputId, btnId, zhName, enName) {
+    var input = document.getElementById(inputId);
+    if (!input) return;
+    input.value = (currentLang === 'en' && enName) ? enName : zhName;
+    delete input.dataset.placeId;
+    delete input.dataset.lat;
+    delete input.dataset.lng;
+    delete input.dataset.isGps;
+    toggleClearBtn(inputId, btnId);
 }
 
 function clearInput(inputId, btnId) {
@@ -2110,6 +2501,7 @@ function clearInput(inputId, btnId) {
         // ⭐ 同步清除經緯度
         delete input.dataset.lat;
         delete input.dataset.lng;
+        delete input.dataset.isGps;
         toggleClearBtn(inputId, btnId);
         input.focus();
     }
@@ -2146,6 +2538,8 @@ function swapLocations() {
 
         if (tempLng) dropoffEl.dataset.lng = tempLng;
         else delete dropoffEl.dataset.lng;
+        delete pickupEl.dataset.isGps;
+        delete dropoffEl.dataset.isGps;
 
         toggleClearBtn('calc-pickup', 'clear-pickup-btn');
         toggleClearBtn('calc-dropoff', 'clear-dropoff-btn');
@@ -2745,7 +3139,7 @@ function renderRouteResult(result, isShenzhenBayRoute, isHuanggangRoute) {
             legs.forEach(leg => { distMeters += leg.distance.value; durSeconds += leg.duration.value; });
             let distKm = distMeters / 1000;
             if (isShenzhenBayRoute) distKm += 2.8;
-            if (isHuanggangRoute) distKm += 2;
+            if (isHuanggangRoute) distKm += 1;
             let routeLabel = route.customLabel || (index === 0 ? (currentLang === 'en' ? "Fastest Route" : "最快路線") : (currentLang === 'en' ? "Shortest Route" : "最短路線"));
 
             const btn = document.createElement('button');
@@ -3286,6 +3680,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 delete el.dataset.placeId;
                 delete el.dataset.lat;
                 delete el.dataset.lng;
+                delete el.dataset.isGps;
             });
         }
     });

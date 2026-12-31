@@ -8897,7 +8897,7 @@ function buildBookingCardHtml(bk) {
                : ''}
            </div>`
         : `<div class="route-box">
-             <div class="route-row"><span class="dot-start">起</span><span>${escapeDriverHtml(pickupText)}</span></div>
+             <div class="route-row"><span class="dot-start">起</span><span>${escapeDriverHtml(pickupText)}</span>${renderPickupGpsMapBtn(bk, pickupText)}</div>
              ${stopsHtml}
              <div class="route-row"><span class="dot-end">終</span><span>${escapeDriverHtml(dropoffDisplay)}</span></div>
            </div>
@@ -9474,7 +9474,7 @@ function buildOrderCardHtml(order, isAdmin) {
                : ''}
            </div>`
         : `<div class="route-box">
-             <div class="route-row"><span class="dot-start">起</span><span>${escapeDriverHtml(order.pickup)}</span></div>
+             <div class="route-row"><span class="dot-start">起</span><span>${escapeDriverHtml(order.pickup)}</span>${renderPickupGpsMapBtn(order, order.pickup)}</div>
              ${stopsHtml}
              <div class="route-row"><span class="dot-end">終</span><span>${escapeDriverHtml(dropoffDisplay)}</span></div>
            </div>
@@ -11912,3 +11912,55 @@ window.closeConvertBookingModal = closeConvertBookingModal;
 window.handleConvertBookingBackdropClick = handleConvertBookingBackdropClick;
 window.lookupConvertFlightArrival = lookupConvertFlightArrival;
 window.submitConvertToBooking = submitConvertToBooking;
+
+
+function renderPickupGpsMapBtn(item, fallbackLabel) {
+  if (!item || !item.pickupIsGps) return '';
+  const lat = Number(item.pickupLat);
+  const lng = Number(item.pickupLng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return '';
+  const labelEnc = encodeURIComponent(String(fallbackLabel || item.pickup || '乘客定位位置'));
+  return `<button type="button" onclick="event.stopPropagation(); window.openPickupGpsMapModal(${lat.toFixed(6)}, ${lng.toFixed(6)}, decodeURIComponent('${labelEnc}'))" style="margin-left:6px; padding:3px 10px; border-radius:9999px; background:#FFF200; border:1.5px solid #000000; color:#000000; font-size:13px; font-weight:900; line-height:1.3; cursor:pointer; white-space:nowrap; flex-shrink:0; box-shadow:0 1px 4px rgba(0,0,0,0.25);">📍 地圖</button>`;
+}
+
+window.openPickupGpsMapModal = function(lat, lng, label) {
+  const latNum = Number(lat);
+  const lngNum = Number(lng);
+  if (!Number.isFinite(latNum) || !Number.isFinite(lngNum)) return;
+  const latStr = latNum.toFixed(6);
+  const lngStr = lngNum.toFixed(6);
+  const embedUrl = `https://maps.google.com/maps?q=${latStr},${lngStr}&hl=zh-HK&z=17&output=embed`;
+  const openUrl = `https://www.google.com/maps/search/?api=1&query=${latStr},${lngStr}`;
+
+  let modal = document.getElementById('pickup-gps-map-modal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'pickup-gps-map-modal';
+    modal.style.cssText = 'position:fixed; inset:0; z-index:99999; background:rgba(0,0,0,0.82); display:flex; align-items:center; justify-content:center; padding:14px;';
+    modal.addEventListener('click', function(e) {
+      if (e.target === modal) modal.style.display = 'none';
+    });
+    document.body.appendChild(modal);
+  }
+
+  modal.innerHTML = `
+    <div style="background:#161616; border:2px solid #FFF200; border-radius:16px; width:100%; max-width:440px; overflow:hidden; box-shadow:0 20px 50px rgba(0,0,0,0.6); color:#fff;">
+      <div style="display:flex; align-items:center; justify-content:space-between; padding:12px 14px; border-bottom:1px solid #2b2b2b;">
+        <div style="font-weight:800; font-size:16px; color:#FFF200;">📍 乘客定位實際位置</div>
+        <button type="button" onclick="document.getElementById('pickup-gps-map-modal').style.display='none'" style="background:transparent; border:none; color:#9CA3AF; font-size:22px; line-height:1; cursor:pointer; padding:2px 6px;">✕</button>
+      </div>
+      <div style="padding:10px 14px; font-size:13px; color:#E5E7EB; line-height:1.5; border-bottom:1px solid #262626;">
+        <div style="font-weight:700; color:#FFFFFF;">${escapeDriverHtml(label || '乘客定位位置')}</div>
+        <div style="color:#9CA3AF; margin-top:2px;">座標：${latStr}, ${lngStr}</div>
+      </div>
+      <div style="width:100%; height:300px; background:#0B0B0B;">
+        <iframe src="${embedUrl}" style="width:100%; height:100%; border:0;" loading="lazy" referrerpolicy="no-referrer-when-downgrade" allowfullscreen></iframe>
+      </div>
+      <div style="display:flex; gap:8px; padding:12px 14px;">
+        <a href="${openUrl}" target="_blank" rel="noopener noreferrer" style="flex:1; text-align:center; background:#FFF200; color:#000; font-weight:800; font-size:14px; padding:10px 12px; border-radius:10px; text-decoration:none;">🗺️ 用 Google Maps 打開</a>
+        <button type="button" onclick="document.getElementById('pickup-gps-map-modal').style.display='none'" style="padding:10px 16px; border-radius:10px; background:#2B2B2B; color:#fff; border:1px solid #444; font-weight:700; font-size:14px; cursor:pointer;">關閉</button>
+      </div>
+    </div>
+  `;
+  modal.style.display = 'flex';
+};

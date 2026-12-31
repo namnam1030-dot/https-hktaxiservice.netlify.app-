@@ -188,7 +188,7 @@
         };
         var isShenzhenBayRoute = hasSZB(p) || hasSZB(d) || stops.some(hasSZB);
         var isHuanggangRoute = hasHGB(p) || hasHGB(d) || stops.some(hasHGB);
-        var bonusKm = (isShenzhenBayRoute ? 2.8 : 0) + (isHuanggangRoute ? 2 : 0);
+        var bonusKm = (isShenzhenBayRoute ? 2.8 : 0) + (isHuanggangRoute ? 1 : 0);
         return {
             isShenzhenBayRoute: isShenzhenBayRoute,
             isHuanggangRoute: isHuanggangRoute,
