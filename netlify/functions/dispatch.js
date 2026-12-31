@@ -2114,9 +2114,11 @@ async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {}, r
         ...(patch.driverContactRemSent !== undefined ? { driverContactRemSent: patch.driverContactRemSent === null ? null : String(patch.driverContactRemSent) } : {}),
         ...(patch.driverContactRemLastSentAt !== undefined ? { driverContactRemLastSentAt: patch.driverContactRemLastSentAt === null ? null : String(patch.driverContactRemLastSentAt) } : {}),
         ...(patch.driverContactRemCount !== undefined ? { driverContactRemCount: patch.driverContactRemCount === null ? null : String(patch.driverContactRemCount) } : {}),
-        ...(patch.fareMode !== undefined ? { fareMode: patch.fareMode === null ? null : String(patch.fareMode) } : {}),
+        ...(patch.fareMode !== undefined ? { fareMode: patch.fareMode === null ? null : String(patch.fareMode), feeMode: patch.fareMode === null ? null : String(patch.fareMode) } : {}),
         ...(patch.estimatedFare !== undefined ? { estimatedFare: patch.estimatedFare === null ? null : String(patch.estimatedFare) } : {}),
         ...(patch.isFixedFare !== undefined ? { isFixedFare: patch.isFixedFare === null ? null : String(patch.isFixedFare) } : {}),
+        ...(patch.fixedFareAmount !== undefined ? { fixedFareAmount: patch.fixedFareAmount === null ? null : String(patch.fixedFareAmount) } : {}),
+        ...(patch.telegramMessageId !== undefined ? { telegramMessageId: patch.telegramMessageId === null ? null : String(patch.telegramMessageId) } : {}),
         ...(patch.lastEditedBy !== undefined ? { lastEditedBy: patch.lastEditedBy === null ? null : String(patch.lastEditedBy) } : {}),
         ...(patch.lastEditedAt !== undefined ? { lastEditedAt: patch.lastEditedAt === null ? null : String(patch.lastEditedAt) } : {}),
         ...(serializedLogs ? { dispatchLogs: serializedLogs } : {})
@@ -2196,6 +2198,138 @@ function parseDiscordWebhook(url) {
 function isEnvFlagTrue(val) {
   const s = String(val || '').trim().toLowerCase();
   return s === 'true' || s === '1' || s === 'yes';
+}
+
+function escapeTgHtmlServer(str) {
+  return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function buildFareUpdateTelegramHtml({ orderType, bookingId, isTest, actorName, prevFareLabel, nextFareLabel, baseText, isStaffOrder, staffName }) {
+  const isBooking = orderType === 'booking';
+  const nowHk = new Date().toLocaleString('zh-HK', {
+    timeZone: 'Asia/Hong_Kong',
+    hour12: false,
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit'
+  });
+  const testPrefix = isTest ? '【測試】' : '';
+  const cleanId = String(bookingId || '').trim().replace(/^#/, '');
+  const cleanBase = String(baseText || '')
+    .replace(/\n?\[[網站預約|已接手跟進|已指派|已出貨|已聯絡|已完成][^\]]*\][^\n]*/g, '')
+    .replace(/\n*\[網站預約\][^\n]*/g, '')
+    .replace(/\n*[🔴🔸]+\s*$/g, '')
+    .trim();
+
+  const bodyLines = cleanBase.split(/\r?\n/).map((line) => {
+    let l = line.trim();
+    if (!l) return '';
+    // Convert plain WhatsApp URL back to clickable link for Telegram
+    l = l.replace(/WhatsApp[：:]\s*(https?:\/\/wa\.me\/\d+)/i, (_, url) => `<a href="${url}">WhatsApp</a>`);
+    // Highlight phone number
+    l = l.replace(/^📞\s*(\+?\d{8,15})\s*\|/, (_, num) => {
+      const intl = num.startsWith('+') ? num : (num.length === 8 ? '+852' + num : '+' + num);
+      return `📞 <b>${intl}</b> |`;
+    });
+    // Upgrade 🆔 line to include edit link for booking
+    if (/^🆔\s*`?\d+`?$/.test(l) && isBooking && cleanId) {
+      const editUrl = `https://hktaxiservice.netlify.app/booking.html?edit=${encodeURIComponent(cleanId)}`;
+      return `🆔 <code>${escapeTgHtmlServer(cleanId)}</code> | <a href="${editUrl}">📋 查看/修改訂單</a>`;
+    }
+    if (/^🆔\s*`([^`]+)`$/.test(l)) {
+      return l.replace(/^🆔\s*`([^`]+)`$/, (_, id) => `🆔 <code>${escapeTgHtmlServer(id)}</code>`);
+    }
+    // Escape non-tag text safely (lines without <a / <b> / <code>)
+    if (!/<(?:a |b>|code>)/.test(l)) {
+      return escapeTgHtmlServer(l);
+    }
+    return l;
+  }).filter(Boolean);
+
+  if (cleanId && !bodyLines.some((l) => l.startsWith('🆔'))) {
+    if (isBooking) {
+      const editUrl = `https://hktaxiservice.netlify.app/booking.html?edit=${encodeURIComponent(cleanId)}`;
+      bodyLines.push(`🆔 <code>${escapeTgHtmlServer(cleanId)}</code> | <a href="${editUrl}">📋 查看/修改訂單</a>`);
+    } else {
+      bodyLines.push(`🆔 <code>${escapeTgHtmlServer(cleanId)}</code>`);
+    }
+  }
+  if (isStaffOrder && staffName && !bodyLines.some((l) => /由\s*.*落單/.test(l))) {
+    bodyLines.push(`👤 由 <b>${escapeTgHtmlServer(staffName)}</b> 落單`);
+  }
+
+  const diffLine = prevFareLabel
+    ? `· 收費模式：${escapeTgHtmlServer(prevFareLabel)} → ${escapeTgHtmlServer(nextFareLabel)}`
+    : `· 收費模式：${escapeTgHtmlServer(nextFareLabel)}`;
+
+  const headerLines = [
+    `${testPrefix}🔄 <b>【訂單已修改】</b> (${escapeTgHtmlServer(nowHk)}) · 由 <b>${escapeTgHtmlServer(actorName || '管理員')}</b> 修改`,
+    '',
+    '<b>修改內容：</b>',
+    diffLine,
+    '',
+    '<b>最新訂單內容：</b>'
+  ];
+
+  return [...headerLines, ...bodyLines, '', '🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴🔴'].join('\n');
+}
+
+async function resendTelegramOnFareUpdate(meta = {}, channelType = 'booking', htmlText = '', options = {}) {
+  const skipAll = isEnvFlagTrue(process.env.SKIP_EXTERNAL_NOTIFY);
+  const skipTelegram = skipAll || isEnvFlagTrue(process.env.SKIP_TELEGRAM_NOTIFY);
+  if (skipTelegram || !htmlText) return null;
+
+  const isBooking = String(channelType || '').trim().toLowerCase() === 'booking';
+  const isTest = options.isTest !== undefined ? Boolean(options.isTest) : isTestOrderEntity(meta);
+  const isTestSite = options.isTestSite !== undefined ? Boolean(options.isTestSite) : isTestSiteRuntime();
+  const allowTestToProd = options.allowTestToProd !== undefined ? Boolean(options.allowTestToProd) : isAllowTestToProdEnabled();
+  const metaRoute = String(options.testRoute || meta.testRoute || meta.test_route || '').trim().toLowerCase();
+  const targets = resolveExternalTargets(isBooking ? 'booking' : 'instant', isTest, isTestSite, allowTestToProd, metaRoute);
+
+  const tgToken = targets.tgToken;
+  const tgChatId = targets.tgChatId;
+  if (!tgToken || !tgChatId) return null;
+
+  const oldTgMsgId = meta.telegram_message_id || meta.tg_message_id || meta.telegramMessageId || meta.tgMessageId || '';
+  let newMsgId = null;
+
+  try {
+    const sendRes = await fetch(`https://api.telegram.org/bot${tgToken}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: String(tgChatId),
+        text: htmlText,
+        parse_mode: 'HTML',
+        disable_web_page_preview: true
+      })
+    });
+    const sendData = await sendRes.json().catch(() => ({}));
+    if (sendRes.ok && sendData.ok && sendData.result && sendData.result.message_id) {
+      newMsgId = String(sendData.result.message_id);
+    } else {
+      console.warn('[TG FARE UPDATE SEND FAIL]', { channelType, desc: sendData.description || sendRes.status });
+      return null;
+    }
+  } catch (e) {
+    console.warn('[TG FARE UPDATE SEND ERR]', e?.message || e);
+    return null;
+  }
+
+  if (oldTgMsgId && String(oldTgMsgId).trim() !== newMsgId) {
+    const parsedOldId = parseInt(String(oldTgMsgId).trim(), 10);
+    if (Number.isFinite(parsedOldId) && parsedOldId > 0) {
+      await fetch(`https://api.telegram.org/bot${tgToken}/deleteMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: String(tgChatId),
+          message_id: parsedOldId
+        })
+      }).catch((e) => console.warn('[TG FARE UPDATE DEL ERR]', e?.message || e));
+    }
+  }
+
+  return newMsgId;
 }
 
 async function cleanupExternalMessagesOnCancel(meta = {}, channelType = '', options = {}) {
@@ -6518,8 +6652,13 @@ exports.handler = async function (event) {
           const fareLine = isFixed
             ? `💰 一口價：HK$${nextEstimatedFare}`
             : `💎 ${cleanFareMode}`;
+          const fareEvPriv = (fareEvCheck.extendedProperties && fareEvCheck.extendedProperties.private) || {};
+          const prevFareLabelBk = fareEvPriv.isFixedFare === 'true'
+            ? `一口價 HK$${fareEvPriv.fixedFareAmount || fareEvPriv.estimatedFare || ''}`
+            : String(fareEvPriv.feeMode || fareEvPriv.fareMode || '').trim();
+          const nextFareLabelBk = isFixed ? `一口價 HK$${nextEstimatedFare}` : cleanFareMode;
           const prevDesc = String(fareEvCheck.description || '');
-          const isFareDescLine = (t) => /^(?:💰\s*(?:一口價|Fixed Fare|預計車費總額|Estimated Total|預計車費|收費模式[：:]?\s*最低消費|Pricing[：:]?\s*Minimum charge)|💎\s*.+)$/i.test(t);
+          const isFareDescLine = (t) => /^(?:💰\s*(?:一口價|Fixed Fare|預計車費總額|Estimated Total|預計車費|收費模式[：:]?\s*最低消費|Pricing[：:]?\s*Minimum charge).*|💎\s*.+|🔒\s*(?:如需修改或取消訂單|To modify or cancel).*)$/i.test(t);
           const rawDescLines = prevDesc.split(/\r?\n/);
           const descLines = [];
           let fareInserted = false;
@@ -6540,10 +6679,29 @@ exports.handler = async function (event) {
             else descLines.push(fareLine);
           }
           const nextDesc = descLines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+          const tgHtmlBk = buildFareUpdateTelegramHtml({
+            orderType: 'booking',
+            bookingId: bookingId || fareEvPriv.bookingId || '',
+            isTest: isTestOrderEntity(fareEvCheck),
+            actorName,
+            prevFareLabel: prevFareLabelBk,
+            nextFareLabel: nextFareLabelBk,
+            baseText: nextDesc,
+            isStaffOrder: fareEvPriv.isStaffOrder === 'true',
+            staffName: fareEvPriv.staffName || ''
+          });
+          const newBkTgMsgId = await resendTelegramOnFareUpdate(
+            fareEvPriv,
+            'booking',
+            tgHtmlBk,
+            { isTest: isTestOrderEntity(fareEvCheck), isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD, testRoute: String(fareEvPriv.testRoute || '').trim().toLowerCase() }
+          ).catch(() => null);
           patch = {
             fareMode: cleanFareMode,
             estimatedFare: nextEstimatedFare,
             isFixedFare: isFixed ? 'true' : 'false',
+            fixedFareAmount: isFixed ? nextEstimatedFare : '',
+            ...(newBkTgMsgId ? { telegramMessageId: newBkTgMsgId } : {}),
             lastEditedBy: actorName,
             lastEditedAt: nowEditIso,
             _updatedDescription: nextDesc
@@ -6936,8 +7094,10 @@ exports.handler = async function (event) {
         const fareLine = isFixed
           ? `💰 一口價：HK$${Math.round(parsedFareNum)}`
           : `💎 收費模式：${cleanFareMode}`;
+        const prevFareLabelInst = String(currentOrder.fare_mode || currentOrder.discount_mode || '').trim();
+        const nextFareLabelInst = isFixed ? `一口價 HK$${Math.round(parsedFareNum)}` : cleanFareMode;
         const prevMsg = String(currentOrder.customer_message || '');
-        const isFareMsgLine = (t) => /^(?:💰\s*(?:一口價|Fixed Fare|預計車費總額|Estimated Total|預計車費|收費模式[：:]?\s*最低消費|Pricing[：:]?\s*Minimum charge)|💎\s*.+)$/i.test(t);
+        const isFareMsgLine = (t) => /^(?:💰\s*(?:一口價|Fixed Fare|預計車費總額|Estimated Total|預計車費|收費模式[：:]?\s*最低消費|Pricing[：:]?\s*Minimum charge).*|💎\s*.+|🔒\s*(?:如需修改或取消訂單|To modify or cancel).*)$/i.test(t);
         const rawMsgLines = prevMsg ? prevMsg.split(/\r?\n/) : [];
         const msgLines = [];
         let instFareInserted = false;
@@ -6956,6 +7116,23 @@ exports.handler = async function (event) {
           msgLines.push(fareLine);
         }
         const nextMsg = msgLines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+        const tgHtmlInst = buildFareUpdateTelegramHtml({
+          orderType: 'instant',
+          bookingId: cleanBookingId,
+          isTest: isTestOrderEntity(currentOrder),
+          actorName,
+          prevFareLabel: prevFareLabelInst,
+          nextFareLabel: nextFareLabelInst,
+          baseText: nextMsg,
+          isStaffOrder: Boolean(currentOrder.is_staff_order),
+          staffName: currentOrder.staff_name || ''
+        });
+        const newInstTgMsgId = await resendTelegramOnFareUpdate(
+          currentOrder,
+          'instant',
+          tgHtmlInst,
+          { isTest: isTestOrderEntity(currentOrder), isTestSite: IS_TEST_SITE, allowTestToProd: ALLOW_TEST_TO_PROD }
+        ).catch(() => null);
         const prevLogs = Array.isArray(currentOrder.reassignment_logs) ? currentOrder.reassignment_logs : [];
         const editLog = {
           kind: 'edit',
@@ -6973,6 +7150,7 @@ exports.handler = async function (event) {
           fare_mode: cleanFareMode,
           estimated_fare: isFixed ? Math.round(parsedFareNum) : (cleanFareMode === '85折' || cleanFareMode === '9折' || cleanFareMode === '正價' || /^正價\+/.test(cleanFareMode) ? null : nextEstimatedFare),
           customer_message: nextMsg,
+          ...(newInstTgMsgId ? { telegram_message_id: newInstTgMsgId } : {}),
           last_edited_by: actorName,
           last_edited_at: nowEditIso,
           edit_history: nextEditHistory,
