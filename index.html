@@ -587,14 +587,14 @@
         background-color: rgba(255, 242, 0, 0.14);
         border: 1px solid rgba(255, 242, 0, 0.5);
         color: #FFF200;
-        padding: 4px 9px;
+        padding: 5px 11px;
         border-radius: 8px;
-        font-size: 13px !important;
+        font-size: 16px !important;
         line-height: 1.25;
         font-weight: 700;
         display: inline-flex;
         align-items: center;
-        gap: 4px;
+        gap: 5px;
         cursor: pointer;
         transition: all 0.15s ease;
         white-space: nowrap;
@@ -776,9 +776,9 @@
                         </div>
                         <div class="relative flex items-center">
                             <input type="text" id="calc-pickup" autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" data-i18n-placeholder="ph_pickup" placeholder="輸入起點..." class="w-full bg-brand-dark border border-gray-800 rounded-lg p-2.5 pr-9 text-white text-xs focus:outline-none focus:border-brand-yellow transition" oninput="toggleClearBtn('calc-pickup', 'clear-pickup-btn')">
-                            <button type="button" id="locate-pickup-btn" onclick="locateCurrentPickup()" class="absolute right-2" title="獲取目前位置" aria-label="獲取目前位置">
+                            <button type="button" id="locate-pickup-btn" onclick="locateCurrentPickup()" class="absolute right-2" title="定位" aria-label="定位">
                                 <i class="fa-solid fa-location-crosshairs" id="locate-pickup-icon"></i>
-                                <span id="locate-pickup-text" data-i18n="btn_locate_me">獲取目前位置</span>
+                                <span id="locate-pickup-text" data-i18n="btn_locate_me">定位</span>
                             </button>
                             <button type="button" id="clear-pickup-btn" onclick="clearInput('calc-pickup', 'clear-pickup-btn')" class="hidden absolute right-2.5 text-gray-400 hover:text-white text-xs cursor-pointer p-1">
                                 <i class="fa-solid fa-xmark"></i>
@@ -1908,7 +1908,7 @@ var translations = {
         mifa_banner_title: "恭喜你獲得升級優惠！\n乘坐MIFA 7 豪華六座的士，",
         mifa_banner_sub: "滿 HK$250 即減 HK$50！",
         btn_quick_query_note: "預設豐田混能的士",
-        btn_locate_me: "獲取目前位置",
+        btn_locate_me: "定位",
         port_airport: "機場",
         port_szb: "深圳灣",
         port_hzmb: "港珠澳",
@@ -2005,7 +2005,7 @@ var translations = {
         mifa_banner_title: "Congratulations! You've got an upgrade offer!\nRide MAXUS MIFA 7 Luxury 6-Seater Taxi,",
         mifa_banner_sub: "Spend HK$250, save HK$50!",
         btn_quick_query_note: "Default: Toyota Hybrid Taxi",
-        btn_locate_me: "Current Location",
+        btn_locate_me: "Locate",
         port_airport: "Airport",
         port_szb: "Shenzhen Bay",
         port_hzmb: "HZMB",
@@ -2232,7 +2232,59 @@ function locateCurrentPickup() {
     function resetBtn() {
         if (btn) btn.disabled = false;
         if (icon) icon.className = 'fa-solid fa-location-crosshairs';
-        if (textEl) textEl.textContent = (translations[currentLang] && translations[currentLang].btn_locate_me) || '獲取目前位置';
+        if (textEl) textEl.textContent = (translations[currentLang] && translations[currentLang].btn_locate_me) || '定位';
+    }
+
+    function cleanGoogleAddr(raw) {
+        var s = String(raw || '').trim();
+        s = s.replace(/^[A-Z0-9]{4}\+[A-Z0-9]{2,3}\s*/i, '').trim();
+        if (currentLang !== 'en') {
+            s = s.replace(/^香港/, '').trim() || s;
+        } else {
+            s = s.replace(/,\s*Hong Kong$/i, '').trim() || s;
+        }
+        return s;
+    }
+
+    function pickBestPlaceLabel(results) {
+        if (!Array.isArray(results) || results.length === 0) return null;
+        var isPlusCode = function(r) {
+            var types = Array.isArray(r.types) ? r.types : [];
+            var addr = String(r.formatted_address || '').trim();
+            return types.indexOf('plus_code') >= 0 || /^[A-Z0-9]{4}\+[A-Z0-9]{2,3}(?:\s|$|,)/i.test(addr);
+        };
+        var valid = results.filter(function(r) { return r && !isPlusCode(r); });
+        var pool = valid.length > 0 ? valid : results;
+
+        var priorityGroups = [
+            ['premise', 'subpremise', 'point_of_interest', 'establishment'],
+            ['street_address'],
+            ['route']
+        ];
+        var best = null;
+        for (var g = 0; g < priorityGroups.length && !best; g++) {
+            best = pool.find(function(r) {
+                var types = Array.isArray(r.types) ? r.types : [];
+                return priorityGroups[g].some(function(t) { return types.indexOf(t) >= 0; });
+            }) || null;
+        }
+        if (!best) best = pool[0];
+        if (!best) return null;
+
+        var comps = Array.isArray(best.address_components) ? best.address_components : [];
+        var getComp = function(type) {
+            var c = comps.find(function(x) { return Array.isArray(x.types) && x.types.indexOf(type) >= 0; });
+            return c ? String(c.long_name || '').trim() : '';
+        };
+
+        var building = getComp('premise') || getComp('point_of_interest') || getComp('establishment') || getComp('subpremise');
+        var streetNum = getComp('street_number');
+        var route = getComp('route');
+        var streetFull = route ? (currentLang === 'en' ? [streetNum, route].filter(Boolean).join(' ') : (route + (streetNum ? streetNum + '號' : ''))) : '';
+        var label = building || streetFull || cleanGoogleAddr(best.formatted_address);
+
+        if (!label || /^[\d.,\s-]+$/.test(label)) return null;
+        return { label: label, placeId: best.place_id || '' };
     }
 
     if (btn) btn.disabled = true;
@@ -2260,27 +2312,18 @@ function locateCurrentPickup() {
                         var input = document.getElementById('calc-pickup');
                         if (!input) return;
 
-                        var pickedAddr = '';
-                        var pickedPlaceId = '';
-                        if (status === 'OK' && results && results.length > 0) {
-                            var best = results.find(function(r) {
-                                return r.formatted_address && !/^[A-Z0-9]{4}\+[A-Z0-9]{2,3}/i.test(r.formatted_address.trim());
-                            }) || results[0];
-                            pickedAddr = String(best.formatted_address || '').trim();
-                            pickedPlaceId = best.place_id || '';
-                            if (currentLang !== 'en') {
-                                pickedAddr = pickedAddr.replace(/^香港/, '').trim() || pickedAddr;
-                            } else {
-                                pickedAddr = pickedAddr.replace(/,\s*Hong Kong$/i, '').trim() || pickedAddr;
-                            }
-                        } else {
-                            pickedAddr = lat.toFixed(5) + ', ' + lng.toFixed(5);
+                        var picked = (status === 'OK') ? pickBestPlaceLabel(results) : null;
+                        if (!picked || !picked.label) {
+                            alert(currentLang === 'en'
+                                ? 'Unable to identify the street or building name. Please enter pickup manually.'
+                                : '未能識別附近街道或大廈名稱，請手動輸入起點。');
+                            return;
                         }
 
-                        input.value = pickedAddr;
+                        input.value = picked.label;
                         input.dataset.lat = lat;
                         input.dataset.lng = lng;
-                        if (pickedPlaceId) input.dataset.placeId = pickedPlaceId;
+                        if (picked.placeId) input.dataset.placeId = picked.placeId;
                         else delete input.dataset.placeId;
                         toggleClearBtn('calc-pickup', 'clear-pickup-btn');
                     }
