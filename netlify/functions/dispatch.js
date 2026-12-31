@@ -4964,7 +4964,7 @@ exports.handler = async function (event) {
           };
         }
 
-        const isFixedFareBk = Boolean(formattedBk.isFixedFare || priv.isFixedFare === 'true' || /一口價/i.test(String(priv.feeMode || priv.fareMode || '')));
+        const isFixedFareBk = Boolean(formattedBk.isFixedFare || priv.isFixedFare === 'true' || /(?:一口價|正價\s*\+)/i.test(String(priv.feeMode || priv.fareMode || '')));
         if (isFixedFareBk) {
           return {
             statusCode: 409,
@@ -6141,7 +6141,7 @@ exports.handler = async function (event) {
         const existingRow = Array.isArray(existingRows) ? existingRows[0] : null;
         let wasInstantAdminFollow = false;
         if (existingRow) {
-          if (/一口價/i.test(String(existingRow.fare_mode || existingRow.discount_mode || ''))) {
+          if (/(?:一口價|正價\s*\+)/i.test(String(existingRow.fare_mode || existingRow.discount_mode || ''))) {
             return {
               statusCode: 409,
               headers,

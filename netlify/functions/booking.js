@@ -1191,8 +1191,8 @@ exports.handler = async (event) => {
           ? String(bookingData.staffName || '管理員').trim()
           : (hasPendingAdmin ? String(origPrivForTunnel.pendingAdminEditorName || '管理員').trim() : '');
 
-        if (!isVerifiedAdminEdit && isFixedFareOrder(origPrivForTunnel)) {
-          console.log('[EditLock FixedFare] 已攔截非管理員修改一口價預約：', incomingBookingId);
+        if (!isVerifiedAdminEdit && (isFixedFareOrder(origPrivForTunnel) || /正價\s*\+/i.test(String(origPrivForTunnel.feeMode || origPrivForTunnel.fareMode || '')))) {
+          console.log('[EditLock SpecialFare] 已攔截非管理員修改一口價/正價加錢預約：', incomingBookingId);
           return err(409, '如需修改或取消訂單，請直接聯絡客服', { fixedFareLocked: true });
         }
         if (!isVerifiedAdminEdit) {
@@ -1866,7 +1866,7 @@ async function checkInstantOrderEditableForCustomer(bookingId) {
     if (isCompleted) {
       return { allowed: false, error: '此訂單已完成，未能修改。' };
     }
-    if (/一口價/i.test(String(row.fare_mode || row.discount_mode || ''))) {
+    if (/(?:一口價|正價\s*\+)/i.test(String(row.fare_mode || row.discount_mode || ''))) {
       return { allowed: false, error: '如需修改或取消訂單，請直接聯絡客服' };
     }
     if (isShipped || isDriverMatchedOrAssigned) {
