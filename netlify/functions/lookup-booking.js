@@ -399,6 +399,18 @@ function getBookingGuardState(ev, ext) {
     )
   );
 
+  const isFixedFare = Boolean(
+    safeExt.isFixedFare === 'true' ||
+    safeExt.isFixedFare === true ||
+    /一口價/i.test(String(safeExt.feeMode || safeExt.fareMode || '')) ||
+    /💰\s*一口價/i.test(descStr)
+  );
+  const isPlusFare = Boolean(
+    /正價\s*\+/i.test(String(safeExt.feeMode || safeExt.fareMode || '')) ||
+    /💎\s*正價\s*\+/i.test(descStr)
+  );
+  const isSpecialFareLocked = isFixedFare || isPlusFare;
+
   const dtInfo = extractHktDateTimeFromCalendarEvent(ev, safeExt);
   const minutesUntilDeparture = Number.isFinite(dtInfo.departureMs)
     ? (dtInfo.departureMs - Date.now()) / (1000 * 60)
@@ -409,6 +421,9 @@ function getBookingGuardState(ev, ext) {
     isCancelled,
     isCompleted,
     isAssignedOrShipped,
+    isFixedFare,
+    isPlusFare,
+    isSpecialFareLocked,
     date: dtInfo.date,
     time: dtInfo.time,
     departureMs: dtInfo.departureMs,
@@ -610,6 +625,13 @@ exports.handler = async (event) => {
         return err(409, '此預約訂單已完成，無法取消。', { statusLocked: true, noPenalty: true });
       }
       if (!isInternalAccess) {
+        if (guardState.isSpecialFareLocked) {
+          const fareLabel = guardState.isFixedFare ? '一口價' : '正價加錢';
+          return err(403, `此訂單為${fareLabel}訂單，如需修改或取消請致電 6881 5441 或 WhatsApp 與我們聯絡。`, {
+            fixedFareLocked: true,
+            noPenalty: true
+          });
+        }
         if (guardState.isAssignedOrShipped) {
           return err(409, '此預約單已指派司機或已出貨，如需取消請致電 6881 5441 或 WhatsApp 聯絡我們。', { statusLocked: true, noPenalty: true });
         }
@@ -665,6 +687,14 @@ exports.handler = async (event) => {
     if (guardState.isCompleted) {
       return err(409, '此預約訂單已完成，無法修改。', { statusLocked: true, noPenalty: true });
     }
+    if (!isInternalAccess && guardState.isSpecialFareLocked) {
+      const fareLabel = guardState.isFixedFare ? '一口價' : '正價加錢';
+      return err(
+        403,
+        `此訂單為${fareLabel}訂單，只限管理員密碼修改。如需更改或取消請致電 6881 5441 或 WhatsApp 與我們聯絡。`,
+        { fixedFareLocked: true, noPenalty: true }
+      );
+    }
     if (!isInternalAccess && guardState.isTooLate) {
       return err(
         403,
@@ -700,7 +730,8 @@ exports.handler = async (event) => {
         phone: ext.phone || '',
         isWechatCustomer: ext.isWechatCustomer === 'true',
         carDisplayText: ext.carDisplayText || '',
-        feeMode: ext.feeMode || '',
+        feeMode: ext.feeMode || ext.fareMode || '',
+        isFixedFare: guardState.isFixedFare,
         baseFare: parseInt(ext.baseFare || '0', 10) || 0,
         tunnelFee: parseInt(ext.tunnelFee || '0', 10) || 0,
         tunnelNote: String(ext.tunnelNote || '').trim() || extractTunnelNoteFromDescription(ev.description),

@@ -2221,12 +2221,13 @@ function closeLookupModal() {
     document.body.style.overflow = '';
 }
 
-function openLookupTooLateModal(customMsg) {
+function openLookupTooLateModal(customMsg, mode) {
+    var isFixedFareMode = (mode === 'fixedFare');
     var modal = document.getElementById('lookup-too-late-modal');
     if (!modal) {
         alert(customMsg || (currentLang === 'en'
-            ? 'Less than 45 minutes before departure. Only admin password can edit. Please call 6881 5441 or WhatsApp us.'
-            : '距離出發時間不足 45 分鐘，只限管理員密碼修改。如需更改請致電 6881 5441 或 WhatsApp 與我們聯絡。'));
+            ? (isFixedFareMode ? 'Fixed fare booking can only be modified by admin. Please call 6881 5441 or WhatsApp us.' : 'Less than 45 minutes before departure. Only admin password can edit. Please call 6881 5441 or WhatsApp us.')
+            : (isFixedFareMode ? '此訂單為一口價訂單，只限管理員密碼修改。如需更改或取消請致電 6881 5441 或 WhatsApp 與我們聯絡。' : '距離出發時間不足 45 分鐘，只限管理員密碼修改。如需更改請致電 6881 5441 或 WhatsApp 與我們聯絡。')));
         return;
     }
     var titleEl = document.getElementById('lookup-too-late-title');
@@ -2235,14 +2236,18 @@ function openLookupTooLateModal(customMsg) {
     var callEl = document.getElementById('lookup-too-late-call');
     var okEl = document.getElementById('lookup-too-late-ok');
     if (currentLang === 'en') {
-        if (titleEl) titleEl.textContent = 'Less Than 45 Mins to Departure';
-        if (descEl) descEl.textContent = 'Only admin password can modify this booking. Please call 6881 5441 or WhatsApp us for changes.';
+        if (titleEl) titleEl.textContent = isFixedFareMode ? 'Unable to Modify Online' : 'Less Than 45 Mins to Departure';
+        if (descEl) descEl.textContent = isFixedFareMode
+            ? 'This is a fixed fare booking. Only admin password can modify it. Please call 6881 5441 or WhatsApp us for changes.'
+            : 'Only admin password can modify this booking. Please call 6881 5441 or WhatsApp us for changes.';
         if (waEl) waEl.textContent = 'WhatsApp Enquiry';
         if (callEl) callEl.textContent = 'Call 6881 5441';
         if (okEl) okEl.textContent = 'OK';
     } else {
-        if (titleEl) titleEl.textContent = '距離出發時間不足 45 分鐘';
-        if (descEl) descEl.textContent = customMsg || '只限管理員密碼修改。如需更改請致電 6881 5441 或 WhatsApp 與我們聯絡。';
+        if (titleEl) titleEl.textContent = isFixedFareMode ? '此訂單未能自助修改' : '距離出發時間不足 45 分鐘';
+        if (descEl) descEl.textContent = customMsg || (isFixedFareMode
+            ? '只限管理員密碼修改。如需更改或取消請致電 6881 5441 或 WhatsApp 與我們聯絡。'
+            : '只限管理員密碼修改。如需更改請致電 6881 5441 或 WhatsApp 與我們聯絡。');
         if (waEl) waEl.textContent = 'WhatsApp 查詢';
         if (callEl) callEl.textContent = '致電 6881 5441';
         if (okEl) okEl.textContent = '確定';
@@ -2323,14 +2328,14 @@ function submitLookup() {
             } catch(e) {}
 
             window.location.href = 'booking.html?edit=' + encodeURIComponent(bookingId);
-        } else if (data && data.tooLate === true) {
+        } else if (data && (data.tooLate === true || data.fixedFareLocked === true)) {
             resetLookupAttempts();
             if (errEl) errEl.textContent = '';
             if (submitBtn) {
                 submitBtn.disabled = false;
                 submitBtn.textContent = currentLang === 'en' ? 'Search Booking' : '查詢預約';
             }
-            openLookupTooLateModal(data.error);
+            openLookupTooLateModal(data.error, data.fixedFareLocked === true ? 'fixedFare' : 'tooLate');
         } else if (data && (data.noPenalty === true || data.statusLocked === true)) {
             resetLookupAttempts();
             if (errEl) errEl.textContent = data.error || (currentLang === 'en' ? 'This booking cannot be modified.' : '此預約訂單未能修改。');
