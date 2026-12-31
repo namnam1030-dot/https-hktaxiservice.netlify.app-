@@ -356,7 +356,16 @@ async function syncInstantOrderToSupabase(data, bookingId, discordMessageId, tel
     tunnel_note: String(data.tunnelNote || '無').trim(),
     passengers: String(data.passengers || '1 人').trim(),
     luggages: String(data.luggages || '0 件').trim(),
-    remarks: String(data.remarks || '').trim(),
+    remarks: (() => {
+      const baseRem = String(data.remarks || '').trim();
+      const latNum = Number(data.pickupLat);
+      const lngNum = Number(data.pickupLng);
+      if (data.pickupIsGps === true && Number.isFinite(latNum) && Number.isFinite(lngNum) && !/\[GPS:/i.test(baseRem)) {
+        const gpsTag = `[GPS:${latNum.toFixed(6)},${lngNum.toFixed(6)}]`;
+        return baseRem ? `${baseRem} ${gpsTag}` : gpsTag;
+      }
+      return baseRem;
+    })(),
     customer_name: passengerLabel,
     customer_phone: String(data.phone || '').trim(),
     is_staff_order: Boolean(data.isStaffOrder || data.isInternalBooking),
@@ -1953,6 +1962,13 @@ function buildCalendarEvent(data, bookingId, discordMessageId, routingOpts = {})
     bookingId: bookingId,
     phone: cleanPhone,
     pickup: cleanPickup,
+    ...(data.pickupIsGps === true && Number.isFinite(Number(data.pickupLat)) && Number.isFinite(Number(data.pickupLng))
+      ? {
+          pickupIsGps: 'true',
+          pickupLat: Number(data.pickupLat).toFixed(6),
+          pickupLng: Number(data.pickupLng).toFixed(6)
+        }
+      : {}),
     dropoff: cleanDropoff,
     stopovers: stopoversStr,
     date: data.date || '',

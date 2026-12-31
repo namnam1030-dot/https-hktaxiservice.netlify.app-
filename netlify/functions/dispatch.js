@@ -1680,6 +1680,9 @@ function formatCalendarBookingEvent(ev) {
     createdAt: createdAtIso ? formatTimeHK(createdAtIso) : '剛剛',
     createdAtIso: createdAtIso || null,
     pickup,
+    pickupIsGps: priv.pickupIsGps === 'true' && Number.isFinite(Number(priv.pickupLat)) && Number.isFinite(Number(priv.pickupLng)),
+    pickupLat: priv.pickupIsGps === 'true' && Number.isFinite(Number(priv.pickupLat)) ? Number(priv.pickupLat) : null,
+    pickupLng: priv.pickupIsGps === 'true' && Number.isFinite(Number(priv.pickupLng)) ? Number(priv.pickupLng) : null,
     dropoff,
     stopovers,
     carType: priv.carDisplayText || priv.carType || priv.selectedCarName || '',
@@ -4442,6 +4445,10 @@ exports.handler = async function (event) {
     const archivedFlightNo = flightFromRemarks && flightFromRemarks[1] ? flightFromRemarks[1].trim().toUpperCase() : '';
     const gateFromRemarks = rawRemarksStr.match(/\[埋閘\s+([^\]]+)\]/);
     const archivedAtGateTime = gateFromRemarks && gateFromRemarks[1] ? gateFromRemarks[1].trim() : '';
+    const gpsFromRemarks = rawRemarksStr.match(/\[GPS:(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)\]/i);
+    const pickupGpsLat = gpsFromRemarks ? Number(gpsFromRemarks[1]) : null;
+    const pickupGpsLng = gpsFromRemarks ? Number(gpsFromRemarks[2]) : null;
+    const pickupIsGps = Boolean(Number.isFinite(pickupGpsLat) && Number.isFinite(pickupGpsLng));
 
     return {
       id: row.id,
@@ -4473,6 +4480,9 @@ exports.handler = async function (event) {
       createdAt: formatTimeHK(row.created_at) || '剛剛',
       createdAtIso: row.created_at || null,
       pickup: row.pickup,
+      pickupIsGps,
+      pickupLat: pickupIsGps ? pickupGpsLat : null,
+      pickupLng: pickupIsGps ? pickupGpsLng : null,
       dropoff: row.dropoff,
       stopovers: row.stopovers || [],
       carType: row.car_type,
@@ -4487,7 +4497,7 @@ exports.handler = async function (event) {
       luggages: row.luggages || '-',
       ...(archivedFlightNo ? { flightNo: archivedFlightNo } : {}),
       ...(archivedAtGateTime ? { flightAtGateTime: archivedAtGateTime } : {}),
-      remarks: stripReassignmentTag(rawRemarksStr.replace(/\s*\[(?:航班|埋閘)\s+[^\]]*\]/g, '')),
+      remarks: stripReassignmentTag(rawRemarksStr.replace(/\s*\[(?:航班|埋閘)\s+[^\]]*\]/g, '').replace(/\s*\[GPS:[^\]]*\]/gi, '')),
       customerName: (!isAdmin && (statusBucket === 'completed' || statusBucket === 'cancelled')) ? '' : (row.customer_name || '客人'),
       customerPhone: (!isAdmin && (statusBucket === 'completed' || statusBucket === 'cancelled')) ? null : (isAdmin || row.status !== 'open' ? row.customer_phone : null),
       isTestOrder: isTestOrderEntity(row),
