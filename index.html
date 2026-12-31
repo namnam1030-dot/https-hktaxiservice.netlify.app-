@@ -2291,7 +2291,8 @@ function locateCurrentPickup() {
         var building = getComp('premise') || getComp('point_of_interest') || getComp('establishment') || getComp('subpremise');
         var streetNum = getComp('street_number');
         var route = getComp('route');
-        var streetFull = route ? (currentLang === 'en' ? [streetNum, route].filter(Boolean).join(' ') : (route + (streetNum ? streetNum + '號' : ''))) : '';
+        var streetNumZh = streetNum ? (/[號号]$/.test(streetNum) ? streetNum : (streetNum + '號')) : '';
+        var streetFull = route ? (currentLang === 'en' ? [streetNum, route].filter(Boolean).join(' ') : (route + streetNumZh)) : '';
         var label = building || streetFull || cleanGoogleAddr(best.formatted_address);
 
         if (!label || /^[\d.,\s-]+$/.test(label)) return null;
