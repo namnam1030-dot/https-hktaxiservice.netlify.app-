@@ -10620,7 +10620,7 @@ async function submitInternalOrder(event) {
     setGlobalBusy('internal_order', '');
     if (submitBtn) {
       submitBtn.disabled = false;
-      submitBtn.innerHTML = '<i class="fa-solid fa-paper-plane"></i> 確認送出內部落單';
+      submitBtn.innerHTML = '<i class="fa-solid fa-paper-plane"></i> 確認送出';
     }
   }
 }
@@ -10915,13 +10915,19 @@ function parseInternalRouteLine(rawText) {
   return { pickup, stopovers, dropoff };
 }
 
-function onInternalRouteLineInput() {
+let _ioRoutePreviewTimer = null;
+let _ioRouteLastPreviewHtml = '';
+
+function renderInternalRoutePreviewNow() {
   const inp = document.getElementById('io-route-line');
   const prevEl = document.getElementById('io-route-preview');
   if (!inp || !prevEl) return;
   const raw = String(inp.value || '').trim();
   if (!raw) {
-    prevEl.innerHTML = '';
+    if (_ioRouteLastPreviewHtml !== '') {
+      prevEl.innerHTML = '';
+      _ioRouteLastPreviewHtml = '';
+    }
     prevEl.classList.add('hidden');
     updateInternalFlightFieldVisibility();
     return;
@@ -10939,9 +10945,31 @@ function onInternalRouteLineInput() {
   } else {
     rows.push(`<div style="color:var(--text-muted); font-size:0.84rem;">未偵測到終點，請加上「去…」或「到…」（例：由中環去機場）</div>`);
   }
-  prevEl.innerHTML = rows.join('');
+  const nextHtml = rows.join('');
+  if (nextHtml !== _ioRouteLastPreviewHtml) {
+    prevEl.innerHTML = nextHtml;
+    _ioRouteLastPreviewHtml = nextHtml;
+  }
   prevEl.classList.remove('hidden');
   updateInternalFlightFieldVisibility(parsed);
+}
+
+function onInternalRouteLineInput(immediate = false) {
+  if (window._ioRouteComposing) return;
+  if (_ioRoutePreviewTimer) {
+    clearTimeout(_ioRoutePreviewTimer);
+    _ioRoutePreviewTimer = null;
+  }
+  if (immediate) {
+    renderInternalRoutePreviewNow();
+  } else {
+    _ioRoutePreviewTimer = setTimeout(() => {
+      _ioRoutePreviewTimer = null;
+      if (!window._ioRouteComposing) {
+        renderInternalRoutePreviewNow();
+      }
+    }, 180);
+  }
 }
 
 function setInternalRouteHelper(msg, isError = false) {
@@ -11079,9 +11107,11 @@ function startInternalRouteVoiceInput() {
     if (_ioRouteNoSpeechTimer) { clearTimeout(_ioRouteNoSpeechTimer); _ioRouteNoSpeechTimer = null; }
     if (_ioRouteSilenceTimer) { clearTimeout(_ioRouteSilenceTimer); _ioRouteSilenceTimer = null; }
     resetInternalRouteVoiceUI();
-    if (latestTranscript && routeInp) {
-      routeInp.value = latestTranscript;
-      onInternalRouteLineInput();
+    if (latestTranscript && routeInp && document.activeElement !== routeInp) {
+      if (routeInp.value !== latestTranscript) {
+        routeInp.value = latestTranscript;
+      }
+      onInternalRouteLineInput(true);
       setInternalRouteHelper(`✅ 已辨識路線：${latestTranscript}`);
     }
   };
@@ -11125,18 +11155,21 @@ function updateInternalMoreSummary() {
   const allowUpg = !upgRadio || upgRadio.value === 'upgrade';
   let carText = carVal;
   if (carVal === '豐田混能的士') {
-    carText = allowUpg ? '混能以上任何車款' : '只接受豐田混能';
+    carText = allowUpg ? '混能以上' : '只接受豐田混能';
   } else if (carVal === 'MAXUS MIFA 7') {
     carText = allowUpg ? '任何五/六人車款' : '只接受 MIFA 7';
   }
 
+  const isDefaultFare = (fareText === '85折');
+  const fareDisplay = isDefaultFare ? '預設85折' : fareText;
   const isOpen = wrap && !wrap.classList.contains('hidden');
-  const actionLabel = isOpen ? '收合其他資料' : '展開其他資料';
-  el.innerHTML = `<i class="fa-solid fa-sliders"></i> ${actionLabel}（${escapeDriverHtml(fareText)} · ${escapeDriverHtml(carText)}）`;
+  const actionLabel = isOpen ? '收合選項' : '更多選項';
+  el.innerHTML = `<i class="fa-solid fa-sliders"></i> ${actionLabel}（${escapeDriverHtml(fareDisplay)} · ${escapeDriverHtml(carText)}）`;
 }
 
 window.onInternalRouteLineInput = onInternalRouteLineInput;
 window.startInternalRouteVoiceInput = startInternalRouteVoiceInput;
+window.stopInternalRouteVoiceInput = stopInternalRouteVoiceInput;
 window.toggleInternalMoreOptions = toggleInternalMoreOptions;
 window.updateInternalMoreSummary = updateInternalMoreSummary;
 
