@@ -865,7 +865,11 @@ function insertBookingIdAfterFare(text, bookingId) {
   let insertIndex = -1;
 
   for (let i = lines.length - 1; i >= 0; i--) {
-    if (lines[i].indexOf('📝 備注：') >= 0 || lines[i].indexOf('📝 Remarks:') >= 0) {
+    if (
+      lines[i].indexOf('📝 備注：') >= 0 ||
+      lines[i].indexOf('📝 Remarks:') >= 0 ||
+      lines[i].indexOf('💚 備注：') >= 0
+    ) {
       insertIndex = i + 1;
       break;
     }
@@ -873,8 +877,19 @@ function insertBookingIdAfterFare(text, bookingId) {
 
   if (insertIndex === -1) {
     for (let i = lines.length - 1; i >= 0; i--) {
-      if (lines[i].indexOf('💰') >= 0) {
+      if (lines[i].indexOf('💰') >= 0 || lines[i].indexOf('💎') >= 0) {
         insertIndex = i + 1;
+        break;
+      }
+    }
+  }
+
+  if (insertIndex === -1) {
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (/^[🔴🔸]+$/.test(lines[i].trim())) {
+        let j = i;
+        while (j > 0 && lines[j - 1].trim() === '') j--;
+        insertIndex = j;
         break;
       }
     }
@@ -2169,7 +2184,8 @@ function buildDiscordMessage(data, bookingId, isUpdate, changedFields, platform 
   const isStaffBooking = hasOrigCreatorOverride
     ? opts.origIsStaffOrder
     : (data.isInternalBooking === true || data.isStaffOrder === true);
-  if (isStaffBooking && body.indexOf('落單') < 0) {
+  const hasStaffLine = /(?:👤|🧑‍💼)\s*由\s*[^\n]+\s*(?:落單|轉預約單)|⚡\s*即時訂單\s*⚡\s*\*\*[^\n]+\*\*\s*落單/.test(body);
+  if (isStaffBooking && !hasStaffLine) {
     const resolvedStaffName = hasOrigCreatorOverride
       ? String(opts.origStaffName || '管理員').trim()
       : String(data.staffName || '管理員').trim();
