@@ -1,7 +1,7 @@
 {
-  "versionCode": 8,
-  "versionName": "1.0.8",
-  "apkUrl": "https://hktaxiservice.netlify.app/hktaxi-driver.apk?v=8",
-  "notes": "修復開 App 自動申請麥克風權限；最近 10 個通話記錄自動去重並讀取通訊錄聯絡人姓名",
+  "versionCode": 9,
+  "versionName": "1.0.9",
+  "apkUrl": "https://hktaxiservice.netlify.app/hktaxi-driver.apk?v=9",
+  "notes": "修復在 Android App 內於路線文字中間插字／修改時游標跳去最尾的問題",
   "forceUpdate": false
 }
