@@ -4872,10 +4872,35 @@ function ensureLargeFontLayoutStyles() {
     .booking-time-box {
       flex-wrap: wrap !important;
       gap: 4px 8px !important;
+      background: linear-gradient(135deg, rgba(14, 165, 233, 0.24) 0%, rgba(2, 132, 199, 0.14) 100%) !important;
+      border: 2px solid #38BDF8 !important;
+      border-left: 5px solid #38BDF8 !important;
+      box-shadow: 0 3px 10px rgba(14, 165, 233, 0.2) !important;
+    }
+    .booking-time-label {
+      color: #7DD3FC !important;
+      font-weight: 800 !important;
     }
     .booking-time-val {
       margin-left: auto;
       text-align: right;
+      color: #FDE047 !important;
+      font-weight: 900 !important;
+    }
+    html.light-theme .booking-time-box,
+    html[data-theme="light"] .booking-time-box {
+      background: linear-gradient(135deg, #E0F2FE 0%, #BAE6FD 100%) !important;
+      border: 2px solid #0284C7 !important;
+      border-left: 5px solid #0284C7 !important;
+      box-shadow: 0 3px 10px rgba(2, 132, 199, 0.18) !important;
+    }
+    html.light-theme .booking-time-label,
+    html[data-theme="light"] .booking-time-label {
+      color: #0369A1 !important;
+    }
+    html.light-theme .booking-time-val,
+    html[data-theme="light"] .booking-time-val {
+      color: #0C4A6E !important;
     }
 
     .info-row {
