@@ -1241,6 +1241,7 @@ function isAirportFlightBookingClient(bk) {
 }
 
 const AIRPORT_FALLBACK_PAST_ETA_MS = 10 * 60 * 1000;
+const LANDED_FALLBACK_DELAY_MS = 15 * 60 * 1000;
 
 function formatFlightElapsedTextClient(diffMs) {
   if (!Number.isFinite(diffMs) || diffMs < 0) return '剛剛';
@@ -1310,12 +1311,16 @@ function getAirportFlightArrivedInfoClient(bk, nowMs = Date.now()) {
       (statusStr.match(/(\d{1,2}:\d{2})/) ? statusStr.match(/(\d{1,2}:\d{2})/)[1].padStart(5, '0') : '')
     ).trim();
     const displayTime = rawTimeCandidate ? normalize24HourTimeStr(rawTimeCandidate) : '';
-    const elapsedText = Number.isFinite(refMs) && nowMs >= refMs ? formatFlightElapsedTextClient(nowMs - refMs) : '';
+    const elapsedMs = Number.isFinite(refMs) && nowMs >= refMs ? (nowMs - refMs) : 0;
+    const elapsedText = Number.isFinite(refMs) && nowMs >= refMs ? formatFlightElapsedTextClient(elapsedMs) : '';
+    const isLandedTaxiing = mode === 'landed' && elapsedMs < LANDED_FALLBACK_DELAY_MS;
     const prefix = mode === 'at_gate' ? '已埋閘' : '已降落';
     const timePart = displayTime ? ` ${displayTime}` : '';
-    const elapsedPart = elapsedText ? (elapsedText === '剛剛' ? '（剛剛）' : `（已過 ${elapsedText}）`) : '';
+    const elapsedPart = isLandedTaxiing
+      ? '（滑行中）'
+      : (elapsedText ? (elapsedText === '剛剛' ? '（剛剛）' : `（已過 ${elapsedText}）`) : '');
     const shortLabel = `${prefix}${timePart}${elapsedPart}`;
-    return { mode, refMs, elapsedText, shortLabel };
+    return { mode: isLandedTaxiing ? 'landed_taxiing' : mode, isAlertDue: !isLandedTaxiing, refMs, elapsedText, shortLabel };
   }
 
   // 平時機管局實時資料正常連線時，停用 10 分鐘後備自動響；只喺 API 斷線／查無班次時先啟用後備提示
@@ -1336,7 +1341,9 @@ function getAirportFlightArrivedInfoClient(bk, nowMs = Date.now()) {
 }
 
 function getAirportFlightAlertModeClient(bk, nowMs = Date.now()) {
-  return getAirportFlightArrivedInfoClient(bk, nowMs).mode;
+  const info = getAirportFlightArrivedInfoClient(bk, nowMs);
+  if (!info.mode || info.mode === 'landed_taxiing' || info.isAlertDue === false) return '';
+  return info.mode;
 }
 
 function isFlightAtGateClient(bk, nowMs = Date.now()) {
