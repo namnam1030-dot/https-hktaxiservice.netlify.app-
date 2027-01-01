@@ -1,4 +1,4 @@
-const { google } = require('googleapis');
+const crypto = require('crypto');
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -154,12 +154,22 @@ function extractFourDigitPinFromProfile(profile) {
   return '';
 }
 
+let _cachedAdminProfiles = null;
+let _cachedAdminProfilesAtMs = 0;
+const ADMIN_PROFILES_CACHE_TTL_MS = 5 * 60 * 1000;
+
 async function findAdminByPersonalPin(pin4) {
   const cleanPin = String(pin4 || '').replace(/\D/g, '');
   if (!/^\d{4}$/.test(cleanPin)) return null;
   try {
-    const rows = await sbLookupRateRequest('profiles?is_active=eq.true&role=eq.admin&select=id,login_code,display_name,role,is_active,login_pin&limit=100');
-    const list = Array.isArray(rows) ? rows : [];
+    const nowMs = Date.now();
+    let list = _cachedAdminProfiles;
+    if (!Array.isArray(list) || (nowMs - _cachedAdminProfilesAtMs) >= ADMIN_PROFILES_CACHE_TTL_MS) {
+      const rows = await sbLookupRateRequest('profiles?is_active=eq.true&role=eq.admin&select=id,login_code,display_name,role,is_active,login_pin&limit=100');
+      list = Array.isArray(rows) ? rows : [];
+      _cachedAdminProfiles = list;
+      _cachedAdminProfilesAtMs = nowMs;
+    }
     const matched = list.find((p) => {
       if (!p || p.is_active === false) return false;
       if (String(p.role || '').toLowerCase() !== 'admin') return false;
@@ -177,16 +187,92 @@ async function findAdminByPersonalPin(pin4) {
   }
 }
 
+let _cachedGoogleAccessToken = '';
+let _cachedGoogleTokenExpMs = 0;
 let _cachedCalendarClient = null;
+
+function base64UrlEncode(input) {
+  const buf = Buffer.isBuffer(input) ? input : Buffer.from(String(input), 'utf8');
+  return buf.toString('base64').replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
+}
+
+async function getGoogleAccessToken() {
+  const nowMs = Date.now();
+  if (_cachedGoogleAccessToken && nowMs < _cachedGoogleTokenExpMs - 60 * 1000) {
+    return _cachedGoogleAccessToken;
+  }
+  if (!process.env.GOOGLE_SERVICE_ACCOUNT) throw new Error('缺少 GOOGLE_SERVICE_ACCOUNT 環境變數');
+  const creds = JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT);
+  const nowSec = Math.floor(nowMs / 1000);
+  const header = base64UrlEncode(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+  const claim = base64UrlEncode(JSON.stringify({
+    iss: creds.client_email,
+    scope: 'https://www.googleapis.com/auth/calendar',
+    aud: creds.token_uri || 'https://oauth2.googleapis.com/token',
+    iat: nowSec,
+    exp: nowSec + 3600
+  }));
+  const unsignedJwt = `${header}.${claim}`;
+  const signer = crypto.createSign('RSA-SHA256');
+  signer.update(unsignedJwt);
+  const signature = base64UrlEncode(signer.sign(String(creds.private_key || '').replace(/\\n/g, '\n')));
+  const assertion = `${unsignedJwt}.${signature}`;
+
+  const tokenRes = await fetch(creds.token_uri || 'https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: `grant_type=${encodeURIComponent('urn:ietf:params:oauth:grant-type:jwt-bearer')}&assertion=${encodeURIComponent(assertion)}`
+  });
+  const tokenData = await tokenRes.json().catch(() => ({}));
+  if (!tokenRes.ok || !tokenData.access_token) {
+    throw new Error('Google 驗證失敗：' + (tokenData.error_description || tokenData.error || tokenRes.status));
+  }
+  _cachedGoogleAccessToken = tokenData.access_token;
+  _cachedGoogleTokenExpMs = nowMs + (Number(tokenData.expires_in) || 3600) * 1000;
+  return _cachedGoogleAccessToken;
+}
+
 function getCalendarClient() {
   if (_cachedCalendarClient) return _cachedCalendarClient;
   if (!process.env.GOOGLE_SERVICE_ACCOUNT) throw new Error('缺少 GOOGLE_SERVICE_ACCOUNT 環境變數');
   if (!process.env.GOOGLE_CALENDAR_ID) throw new Error('缺少 GOOGLE_CALENDAR_ID 環境變數');
-  const auth = new google.auth.GoogleAuth({
-    credentials: JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT),
-    scopes: ['https://www.googleapis.com/auth/calendar']
-  });
-  _cachedCalendarClient = google.calendar({ version: 'v3', auth });
+  _cachedCalendarClient = {
+    events: {
+      list: async (params) => {
+        const token = await getGoogleAccessToken();
+        const qs = new URLSearchParams();
+        if (params.timeMin) qs.set('timeMin', params.timeMin);
+        if (params.singleEvents !== undefined) qs.set('singleEvents', String(params.singleEvents));
+        if (params.maxResults !== undefined) qs.set('maxResults', String(params.maxResults));
+        if (params.fields) qs.set('fields', params.fields);
+        const props = Array.isArray(params.privateExtendedProperty) ? params.privateExtendedProperty : [];
+        props.forEach((p) => qs.append('privateExtendedProperty', p));
+        const url = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(params.calendarId)}/events?${qs.toString()}`;
+        const r = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error((data.error && data.error.message) || `Calendar list failed (${r.status})`);
+        return { data };
+      },
+      patch: async (params) => {
+        const token = await getGoogleAccessToken();
+        const qs = new URLSearchParams();
+        if (params.sendUpdates) qs.set('sendUpdates', params.sendUpdates);
+        const qStr = qs.toString() ? `?${qs.toString()}` : '';
+        const url = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(params.calendarId)}/events/${encodeURIComponent(params.eventId)}${qStr}`;
+        const r = await fetch(url, {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify(params.requestBody || {})
+        });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error((data.error && data.error.message) || `Calendar patch failed (${r.status})`);
+        return { data };
+      }
+    }
+  };
   return _cachedCalendarClient;
 }
 
@@ -492,7 +578,8 @@ exports.handler = async (event) => {
       privateExtendedProperty: ['bookingId=' + inputBookingId],
       timeMin: timeMinIso,
       singleEvents: true,
-      maxResults: 10
+      maxResults: 10,
+      fields: 'items(id,status,summary,description,start,created,extendedProperties)'
     });
 
     if (!isStaticAdminKey) {
@@ -804,7 +891,16 @@ exports.handler = async (event) => {
 
     // 記錄／清除「即將修改此訂單嘅管理員身份」，等 booking.js 提交修改時自動寫入「由 XXX 修改」
     try {
-      if (isInternalAccess && adminEditorName) {
+      const prevPendingAtMs = ext.pendingAdminEditorAt ? Date.parse(ext.pendingAdminEditorAt) : NaN;
+      const isSamePendingFresh = Boolean(
+        isInternalAccess &&
+        adminEditorName &&
+        ext.pendingAdminEditorName === adminEditorName &&
+        ext.pendingAdminEditorIp === clientIp &&
+        Number.isFinite(prevPendingAtMs) &&
+        (Date.now() - prevPendingAtMs) < 10 * 60 * 1000
+      );
+      if (isInternalAccess && adminEditorName && !isSamePendingFresh) {
         await calendar.events.patch({
           calendarId: process.env.GOOGLE_CALENDAR_ID,
           eventId: ev.id,
