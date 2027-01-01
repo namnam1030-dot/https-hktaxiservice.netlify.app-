@@ -477,9 +477,85 @@
     html.light-theme body #custom-alert-title { color: #000000 !important; }
     html.light-theme body #custom-alert-msg { color: #374151 !important; }
     html.light-theme body #custom-alert-cancel { background: #E5E7EB !important; color: #000000 !important; }
+
+    #edit-loading-overlay {
+        position: fixed;
+        inset: 0;
+        z-index: 300;
+        background: rgba(11, 11, 11, 0.88);
+        backdrop-filter: blur(4px);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 20px;
+    }
+    #edit-loading-overlay.hidden {
+        display: none !important;
+    }
+    #edit-loading-overlay .edit-loading-card {
+        background: #161616;
+        border: 2px solid #FFF200;
+        border-radius: 18px;
+        padding: 28px 24px;
+        max-width: 320px;
+        width: 100%;
+        text-align: center;
+        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+    }
+    #edit-loading-overlay .edit-loading-spinner {
+        font-size: 40px;
+        color: #FFF200;
+        margin-bottom: 14px;
+    }
+    #edit-loading-overlay .edit-loading-title {
+        color: #FFFFFF;
+        font-size: 20px;
+        font-weight: 800;
+        margin-bottom: 6px;
+    }
+    #edit-loading-overlay .edit-loading-sub {
+        color: #9CA3AF;
+        font-size: 15px;
+        line-height: 1.45;
+    }
+    html.light-theme body #edit-loading-overlay {
+        background: rgba(255, 255, 255, 0.88) !important;
+    }
+    html.light-theme body #edit-loading-overlay .edit-loading-card {
+        background: #FFFFFF !important;
+        border-color: #000000 !important;
+    }
+    html.light-theme body #edit-loading-overlay .edit-loading-spinner {
+        color: #000000 !important;
+    }
+    html.light-theme body #edit-loading-overlay .edit-loading-title {
+        color: #000000 !important;
+    }
+    html.light-theme body #edit-loading-overlay .edit-loading-sub {
+        color: #4B5563 !important;
+    }
 </style>
 </head>
 <body class="antialiased">
+
+    <div id="edit-loading-overlay" class="hidden" role="status" aria-live="polite">
+        <div class="edit-loading-card">
+            <div class="edit-loading-spinner"><i class="fa-solid fa-spinner fa-spin"></i></div>
+            <div id="edit-loading-title" class="edit-loading-title">正在搜尋並載入訂單資料...</div>
+            <div id="edit-loading-sub" class="edit-loading-sub">請稍候，正在核對最新預約內容</div>
+        </div>
+    </div>
+    <script>
+    (function() {
+        try {
+            var sp = new URLSearchParams(window.location.search);
+            if (sp.get('edit') || sp.get('editInstant')) {
+                var ov = document.getElementById('edit-loading-overlay');
+                if (ov) ov.classList.remove('hidden');
+            }
+        } catch(e) {}
+    })();
+    </script>
 
     <header class="bg-brand-yellow text-black px-0 py-[1mm] fixed top-0 left-0 w-full z-50 shadow-md">
         <div class="w-full px-1 flex justify-between items-center">
@@ -3057,6 +3133,25 @@ function applyInstantOrderToForm(o) {
     if (phoneToFill) { var elPh = document.getElementById('phone'); if (elPh) elPh.value = phoneToFill; }
 }
 
+function showEditLoadingOverlay(titleZh, subZh) {
+    var ov = document.getElementById('edit-loading-overlay');
+    if (!ov) return;
+    var titleEl = document.getElementById('edit-loading-title');
+    var subEl = document.getElementById('edit-loading-sub');
+    if (titleEl) {
+        titleEl.textContent = titleZh || (currentLang === 'en' ? 'Loading booking details...' : '正在搜尋並載入訂單資料...');
+    }
+    if (subEl) {
+        subEl.textContent = subZh || (currentLang === 'en' ? 'Please wait while we fetch the latest order info' : '請稍候，正在核對最新預約內容');
+    }
+    ov.classList.remove('hidden');
+}
+
+function hideEditLoadingOverlay() {
+    var ov = document.getElementById('edit-loading-overlay');
+    if (ov) ov.classList.add('hidden');
+}
+
 function initInstantEditMode() {
     var params = new URLSearchParams(location.search);
     var editInstantId = params.get('editInstant');
@@ -3103,11 +3198,13 @@ function initInstantEditMode() {
 
     if (storedPayload) {
         applyInstantOrderToForm(storedPayload);
+        hideEditLoadingOverlay();
         return true;
     }
 
     var phoneToVerify = storedPhone;
     if (!phoneToVerify) {
+        hideEditLoadingOverlay();
         var entered = prompt('請輸入訂單 #' + editingInstantOrderId + ' 嘅落單電話（或最後 4 位）以載入資料：');
         if (!entered || !entered.trim()) {
             showAppAlert('必須輸入落單電話先可以修改訂單。', function() {
@@ -3120,6 +3217,7 @@ function initInstantEditMode() {
         try { sessionStorage.setItem('taxiEditingInstantPhone', phoneToVerify); } catch(e) {}
     }
 
+    showEditLoadingOverlay();
     fetch('/.netlify/functions/passenger-order', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -3131,6 +3229,7 @@ function initInstantEditMode() {
     })
     .then(function(r) { return r.json(); })
     .then(function(resData) {
+        hideEditLoadingOverlay();
         if (!resData.success || !resData.order) {
             showAppAlert(resData.error || '搵唔到訂單或電話唔正確。', function() {
                 window.location.href = 'booking-success.html';
@@ -3146,6 +3245,7 @@ function initInstantEditMode() {
         applyInstantOrderToForm(resData.order);
     })
     .catch(function() {
+        hideEditLoadingOverlay();
         showAppAlert('載入訂單失敗，請重試。');
     });
 
@@ -3248,6 +3348,7 @@ function isFixedFareLockedToEdit(orderData) {
 }
 
 function showEditTooLateModal(reason) {
+    hideEditLoadingOverlay();
     var modal = document.getElementById('edit-too-late-modal');
     if (modal) {
         var titleEl = modal.querySelector('h3');
@@ -3556,6 +3657,7 @@ function initEditMode() {
         }
         switchOrderType('booking');
 
+        hideEditLoadingOverlay();
         var userInput = prompt(
             currentLang === 'en'
                 ? 'Please enter the phone number or internal password for booking ' + editingBookingId + ':'
@@ -3572,6 +3674,7 @@ function initEditMode() {
         var trimmedInput = userInput.trim();
         var reqBody = { bookingId: editingBookingId, phone: trimmedInput, accessKey: trimmedInput };
 
+        showEditLoadingOverlay();
         fetch('/.netlify/functions/lookup-booking', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -3583,6 +3686,7 @@ function initEditMode() {
             });
         })
         .then(function(data) {
+            hideEditLoadingOverlay();
             if (data.success && data.orderData) {
                 var orderData = data.orderData;
                 try {
@@ -3616,6 +3720,7 @@ function initEditMode() {
             }
         })
         .catch(function() {
+            hideEditLoadingOverlay();
             showAppAlert(currentLang === 'en' ? 'Network error. Please try again.' : '網絡錯誤，請重試。', function() {
                 goHomeFromBooking();
             });
@@ -3649,6 +3754,7 @@ function initEditMode() {
 
     if (hasLookupResult2) {
         applyLookupResultIfAny();
+        hideEditLoadingOverlay();
         if (isFixedFareLockedToEdit()) {
             showEditTooLateModal('fixedFare');
         } else if (isTooLateToEdit()) {
@@ -3658,6 +3764,7 @@ function initEditMode() {
     }
     if (hasSnapshot) {
         restoreFormSnapshot();
+        hideEditLoadingOverlay();
         if (isFixedFareLockedToEdit()) {
             showEditTooLateModal('fixedFare');
         } else if (isTooLateToEdit()) {
@@ -3665,6 +3772,7 @@ function initEditMode() {
         }
         return;
     }
+    hideEditLoadingOverlay();
     goHomeFromBooking();
 }
 

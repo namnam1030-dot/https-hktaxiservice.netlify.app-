@@ -2826,7 +2826,17 @@ exports.handler = async function (event) {
     };
   }
 
-  await ensureAppSecretsLoaded();
+  let _preParsedPostAction = '';
+  if (event.httpMethod === 'POST' && event.body) {
+    try {
+      const _tmpBody = JSON.parse(event.body);
+      _preParsedPostAction = String((_tmpBody && _tmpBody.action) || '').trim();
+    } catch {}
+  }
+  const _skipSecretsActions = new Set(['verify_staff_pin', 'verify-staff-pin', 'verifyDriverAdminPin']);
+  if (!_skipSecretsActions.has(_preParsedPostAction)) {
+    await ensureAppSecretsLoaded();
+  }
 
   const dbHeaders = {
     apikey: serviceRoleKey,
@@ -5452,8 +5462,15 @@ exports.handler = async function (event) {
         const inputPin = normalizeDigits(body.pin ?? body.staffPin ?? body.password ?? '').slice(0, 4);
         const loginCodeHint = String(body.loginCode || body.staffCode || '').trim();
         const rateKey = `staff_pin:${clientIp}`;
+        const isPinFormatValid = /^\d{4}$/.test(inputPin);
 
-        const lockState = await checkRateLimit(rateKey);
+        const [lockState, profiles] = await Promise.all([
+          checkRateLimit(rateKey),
+          isPinFormatValid
+            ? sbRequest('profiles?role=eq.admin&is_active=eq.true&select=id,login_code,display_name,phone,role,is_active,login_pin&limit=100').catch(() => [])
+            : Promise.resolve([])
+        ]);
+
         if (lockState.locked) {
           const retryAfterSec = Math.max(1, Math.ceil(lockState.remainingMs / 1000));
           return {
@@ -5468,7 +5485,7 @@ exports.handler = async function (event) {
           };
         }
 
-        if (!/^\d{4}$/.test(inputPin)) {
+        if (!isPinFormatValid) {
           return {
             statusCode: 400,
             headers,
@@ -5476,7 +5493,6 @@ exports.handler = async function (event) {
           };
         }
 
-        const profiles = await sbRequest('profiles?is_active=eq.true&limit=300');
         const list = Array.isArray(profiles) ? profiles : [];
         const matchedAdmin = list.find((p) => {
           if (!p || p.is_active === false) return false;
@@ -5516,7 +5532,9 @@ exports.handler = async function (event) {
           };
         }
 
-        await clearRateLimit(rateKey);
+        if (lockState.failCount > 0) {
+          clearRateLimit(rateKey).catch(() => {});
+        }
         const staffName = matchedAdmin.display_name || matchedAdmin.login_code || '管理員';
 
         return {
@@ -5571,7 +5589,9 @@ exports.handler = async function (event) {
           };
         }
 
-        await clearRateLimit(rateKey);
+        if (lockState.failCount > 0) {
+          clearRateLimit(rateKey).catch(() => {});
+        }
         return {
           statusCode: 200,
           headers,
