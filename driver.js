@@ -6563,7 +6563,10 @@ function detectCancelledInProgressOrders(curOrders, curBookings, instantOnly = f
 
     if (matchedInOrders) {
       if (isOrderCancelled(matchedInOrders)) {
-        cancelledIds.push(displayId);
+        const cancelBy = String(matchedInOrders.cancelledBy || matchedInOrders.cancelled_by || '').trim();
+        if (cancelBy !== '即時單轉預約單') {
+          cancelledIds.push(displayId);
+        }
       }
     } else if (isAdmin && mapKey.startsWith('bk:') && !bookingsError) {
       cancelledIds.push(displayId);
@@ -7127,6 +7130,37 @@ function renderCurrentUserGreeting() {
   }
 }
 
+const ORDERS_CACHE_PREFIX = 'taxi_dispatch_cache_v1_';
+
+function saveOrdersCacheForCurrentUser() {
+  if (!currentUser || !currentUser.id) return;
+  try {
+    const payload = {
+      savedAt: Date.now(),
+      orders: Array.isArray(orders) ? orders.slice(0, 80) : [],
+      bookings: Array.isArray(bookings) ? bookings.slice(0, 80) : []
+    };
+    localStorage.setItem(ORDERS_CACHE_PREFIX + String(currentUser.id), JSON.stringify(payload));
+  } catch (e) {}
+}
+
+function hydrateOrdersCacheForCurrentUser() {
+  if (!currentUser || !currentUser.id) return false;
+  try {
+    const raw = localStorage.getItem(ORDERS_CACHE_PREFIX + String(currentUser.id));
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !parsed.savedAt || (Date.now() - Number(parsed.savedAt)) > 6 * 60 * 60 * 1000) {
+      return false;
+    }
+    if (Array.isArray(parsed.orders)) orders = parsed.orders;
+    if (Array.isArray(parsed.bookings)) bookings = parsed.bookings;
+    return (orders.length > 0 || bookings.length > 0);
+  } catch (e) {
+    return false;
+  }
+}
+
 function enterDashboard() {
   if (!currentUser) return;
   document.getElementById('login-section').classList.add('hidden');
@@ -7163,7 +7197,8 @@ function enterDashboard() {
       currentTab = urlTab;
     }
   }
-  if (!hasLoadedOrdersOnce) {
+  const hydratedFromCache = !hasLoadedOrdersOnce && hydrateOrdersCacheForCurrentUser();
+  if (!hasLoadedOrdersOnce && !hydratedFromCache) {
     isInitialDashboardLoading = true;
     setGlobalBusy('initial_load', '正在載入訂單資料…');
   }
@@ -7175,6 +7210,8 @@ function enterDashboard() {
     ensureNativeAppUpdateUI();
     setTimeout(() => checkNativeAppUpdate(false), 2500);
   }
+  // 兩段式秒開：先極速拉即時單（約 0.3 秒），同時背景拉完整預約單及司機名單
+  refreshInstantOrdersOnly();
   refreshOrders();
   resetOrderPollTimer();
   ensureSupabaseRealtimeConnected(realtimeConfigCache);
@@ -7272,6 +7309,11 @@ async function refreshInstantOrdersOnly() {
         playAlertEventsQueue(alertEvents, false);
         triggerNewOrderAlert();
       }
+      if (isInitialDashboardLoading) {
+        isInitialDashboardLoading = false;
+        setGlobalBusy('initial_load', '');
+      }
+      saveOrdersCacheForCurrentUser();
       renderOrders();
     }
   } catch (e) {
@@ -7411,6 +7453,11 @@ async function refreshOrders(options = {}) {
         playAlertEventsQueue(alertEvents, false);
         triggerNewOrderAlert();
       }
+      if (isInitialDashboardLoading) {
+        isInitialDashboardLoading = false;
+        setGlobalBusy('initial_load', '');
+      }
+      saveOrdersCacheForCurrentUser();
       renderOrders();
     }
   } catch (e) {
