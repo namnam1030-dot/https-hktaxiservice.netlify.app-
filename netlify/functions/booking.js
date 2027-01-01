@@ -2436,7 +2436,7 @@ function buildDiscordMessage(data, bookingId, isUpdate, changedFields, platform 
     body = header + body;
   }
 
-  body = body.replace(/\n*[🔴🔸]+\s*$/g, '').replace(/^\s*[🔴🔸]+\s*$/gm, '').replace(/\n{3,}/g, '\n\n').trim();
+  body = body.replace(/\n*[🔴🔸]+\s*$/g, '').replace(/^\s*[🔴🔸]+\s*$/gm, '').replace(/(📅[^\n]*?)\s*(⏰)/g, '$1\n$2').replace(/\n{3,}/g, '\n\n').trim();
   body = insertBookingIdAfterFare(body, bookingId);
   body = formatPhoneLinksForPlatform(body, platform);
 
