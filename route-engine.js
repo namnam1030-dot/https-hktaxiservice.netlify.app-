@@ -320,17 +320,21 @@
     }
 
     function isLocationInNTW(locationText, latLng) {
+        if (locationText) {
+            var text = String(locationText);
+            for (var i = 0; i < NTW_KEYWORDS.length; i++) {
+                if (text.indexOf(NTW_KEYWORDS[i]) >= 0) return true;
+            }
+        }
         if (latLng && typeof latLng.lat === 'function' && typeof latLng.lng === 'function') {
             try {
-                var tmPoint = new google.maps.LatLng(TUEN_MUN_ROAD_POINT.lat, TUEN_MUN_ROAD_POINT.lng);
-                var dist = google.maps.geometry.spherical.computeDistanceBetween(latLng, tmPoint);
-                return dist < 8000;
+                var lat = latLng.lat();
+                var lng = latLng.lng();
+                // 涵蓋屯門、元朗、天水圍、洪水橋、流浮山、龍鼓灘、小欖、深井、青龍頭等新界西區域
+                if (lat >= 22.355 && lat <= 22.52 && lng >= 113.90 && lng <= 114.09) {
+                    return true;
+                }
             } catch (e) {}
-        }
-        if (!locationText) return false;
-        var text = String(locationText);
-        for (var i = 0; i < NTW_KEYWORDS.length; i++) {
-            if (text.indexOf(NTW_KEYWORDS[i]) >= 0) return true;
         }
         return false;
     }
@@ -469,16 +473,10 @@
         if (!isFromSZ && !isToSZ && !stopoverHasSZ) return null;
         if (forcedTunnels.indexOf('城隧') >= 0) return TUEN_MUN_ROAD_POINT;
 
-        var NORTH_BOUNDARY_LAT = 22.404194;
-        var pLat = pLatLng ? pLatLng.lat() : 0;
-        var dLat = dLatLng ? dLatLng.lat() : 0;
-
-        if ((isToSZ && pLat > UNIVERSITY_STATION_LAT) || (isFromSZ && dLat > UNIVERSITY_STATION_LAT)) return null;
-        if ((isToSZ && pLat > NORTH_BOUNDARY_LAT) || (isFromSZ && dLat > NORTH_BOUNDARY_LAT)) return NORTH_NTW_WAYPOINT;
-
         var isFromHG = pickupStr.indexOf('皇崗') >= 0 || pickupStr.indexOf('皇岗') >= 0;
         if (isFromHG && (isToSZ || isFromSZ)) return null;
 
+        // 新界西（屯門、元朗、天水圍、洪水橋、深井等）及大嶼山／機場直接由 Google 規劃，絕不插入新田或屯門公路繞路點
         if (isLocationInNTW(pickupVal, pLatLng)) return null;
         if (isLocationInNTW(dropoffVal, dLatLng)) return null;
         for (var i = 0; i < stopoverTexts.length; i++) {
@@ -490,6 +488,13 @@
         for (var j = 0; j < stopoverTexts.length; j++) {
             if (isLocationInLantau(stopoverTexts[j], null)) return null;
         }
+
+        var NORTH_BOUNDARY_LAT = 22.404194;
+        var pLat = pLatLng ? pLatLng.lat() : 0;
+        var dLat = dLatLng ? dLatLng.lat() : 0;
+
+        if ((isToSZ && pLat > UNIVERSITY_STATION_LAT) || (isFromSZ && dLat > UNIVERSITY_STATION_LAT)) return null;
+        if ((isToSZ && pLat > NORTH_BOUNDARY_LAT) || (isFromSZ && dLat > NORTH_BOUNDARY_LAT)) return NORTH_NTW_WAYPOINT;
 
         return TUEN_MUN_ROAD_POINT;
     }
