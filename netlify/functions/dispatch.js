@@ -55,10 +55,48 @@ function resolveAirportAutoCompleteThresholdMs(startMs, priv = {}) {
   if (Number.isFinite(atGateAtMs)) {
     return atGateAtMs + 90 * 60 * 1000;
   }
-  if (/^Cancelled\b/i.test(String(priv.flightLastStatus || '').trim())) {
-    return startMs + 60 * 60 * 1000;
+  if (/^(?:Cancelled|Diverted)\b/i.test(String(priv.flightLastStatus || '').trim())) {
+    return Number.isFinite(startMs) ? startMs + 60 * 60 * 1000 : null;
   }
-  return startMs + 120 * 60 * 1000;
+  return null;
+}
+
+async function lookupHkiaFlightForCalendarEvent(ev, priv = {}, startMs = null) {
+  const fNo = normalizeFlightNoForHkia(priv.flightNo);
+  if (!fNo) return { found: false, ok: false, liveInfo: null };
+
+  let dateStr = String(priv.date || '').trim();
+  let timeStr = String(priv.time || '').trim();
+  if (Number.isFinite(startMs)) {
+    const hk = getHkDatePartsFromMsServer(startMs);
+    if (!dateStr) dateStr = hk.date;
+    if (!timeStr) timeStr = hk.time;
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    return { found: false, ok: false, liveInfo: null };
+  }
+
+  const datesToTry = [dateStr];
+  if (Number.isFinite(startMs) && /^0[0-5]:/.test(timeStr)) {
+    datesToTry.push(getHkDatePartsFromMsServer(startMs - 24 * 60 * 60 * 1000).date);
+  } else if (Number.isFinite(startMs) && /^(?:2[1-3]):/.test(timeStr)) {
+    datesToTry.push(getHkDatePartsFromMsServer(startMs + 24 * 60 * 60 * 1000).date);
+  }
+
+  let anyOk = false;
+  for (const dStr of datesToTry) {
+    const res = await fetchHkiaArrivalFlightsCached(dStr);
+    if (res && res.ok) anyOk = true;
+    const matched = (Array.isArray(res?.list) ? res.list : []).find((fItem) => {
+      const flightsArr = Array.isArray(fItem?.flight) ? fItem.flight : [];
+      return flightsArr.some((f) => normalizeFlightNoForHkia(f?.no) === fNo);
+    });
+    if (matched) {
+      const liveInfo = buildHkiaLiveInfoFromMatch(matched, res.fetchedAtIso, dStr);
+      return { found: true, ok: true, liveInfo };
+    }
+  }
+  return { found: false, ok: anyOk, liveInfo: null };
 }
 
 function getHkDatePartsFromMsServer(ms) {
@@ -321,53 +359,71 @@ async function enrichBookingsWithLiveHkia(bookings) {
     if (matched) {
       const liveInfo = buildHkiaLiveInfoFromMatch(matched, usedFetch.fetchedAtIso, usedDateStr);
       bk.flightLive = liveInfo;
-      if (liveInfo.state === 'at_gate') {
-        if (!bk.flightLastStatus) bk.flightLastStatus = liveInfo.rawStatus || 'At gate';
-        if (!bk.flightAtGateTime && liveInfo.estTime) bk.flightAtGateTime = liveInfo.estTime;
-        if (isValidBaggageBeltVal(liveInfo.baggage) && !bk.flightBaggageAt) {
+      if (liveInfo.state === 'at_gate' || liveInfo.state === 'landed') {
+        const isAtGate = liveInfo.state === 'at_gate';
+        const actualIso = Number.isFinite(liveInfo.arrivedAtMs)
+          ? new Date(liveInfo.arrivedAtMs).toISOString()
+          : '';
+        const needStatusUpgrade = !bk.flightLastStatus || (isAtGate && !/^At gate\b/i.test(String(bk.flightLastStatus || '')));
+        const patchFields = {};
+        if (needStatusUpgrade && liveInfo.rawStatus) {
+          bk.flightLastStatus = liveInfo.rawStatus;
+          patchFields.flightLastStatus = liveInfo.rawStatus;
+        }
+        if ((!bk.flightAtGateTime || needStatusUpgrade) && liveInfo.estTime) {
+          bk.flightAtGateTime = liveInfo.estTime;
+          patchFields.flightAtGateTime = liveInfo.estTime;
+        }
+        if ((!bk.flightAtGateAt || needStatusUpgrade) && actualIso) {
+          bk.flightAtGateAt = actualIso;
+          patchFields.flightAtGateAt = actualIso;
+        }
+        if (isAtGate && isValidBaggageBeltVal(liveInfo.baggage) && !bk.flightBaggageAt) {
           const nowBaggageIso = new Date(nowMs).toISOString();
-          let resolvedBaggageIso = nowBaggageIso;
-          if (!bk.flightAtGateAt && liveInfo.estTime && dateStr) {
-            const parsedGateMs = Date.parse(`${dateStr}T${liveInfo.estTime}:00+08:00`);
+          let resolvedBaggageIso = actualIso || nowBaggageIso;
+          if (!actualIso && liveInfo.estTime && usedDateStr) {
+            const parsedGateMs = Date.parse(`${usedDateStr}T${liveInfo.estTime}:00+08:00`);
             if (Number.isFinite(parsedGateMs) && Math.abs(nowMs - parsedGateMs) <= 6 * 60 * 60 * 1000) {
               resolvedBaggageIso = new Date(parsedGateMs).toISOString();
             }
           }
           bk.flightBaggageAt = resolvedBaggageIso;
           bk.flightBaggageBelt = String(liveInfo.baggage).trim();
-          const evIdForPatch = String(bk.id || '').trim();
-          if (evIdForPatch && !hkiaBaggagePatchedSet.has(evIdForPatch)) {
-            hkiaBaggagePatchedSet.add(evIdForPatch);
-            (async () => {
-              try {
-                const cal = getCalendarClientSafe();
-                const getRes = await cal.events.get({
-                  calendarId: process.env.GOOGLE_CALENDAR_ID,
-                  eventId: evIdForPatch
-                });
-                const curPriv = (getRes.data && getRes.data.extendedProperties && getRes.data.extendedProperties.private) || {};
-                if (!curPriv.flightBaggageAt) {
-                  await cal.events.patch({
-                    calendarId: process.env.GOOGLE_CALENDAR_ID,
-                    eventId: evIdForPatch,
-                    resource: {
-                      extendedProperties: {
-                        private: {
-                          ...curPriv,
-                          flightBaggageBelt: String(liveInfo.baggage).trim(),
-                          flightBaggageAt: resolvedBaggageIso,
-                          flightUpdatedAt: nowBaggageIso
-                        }
-                      }
-                    },
-                    sendUpdates: 'none'
-                  });
-                }
-              } catch {
-                hkiaBaggagePatchedSet.delete(evIdForPatch);
-              }
-            })();
-          }
+          patchFields.flightBaggageBelt = String(liveInfo.baggage).trim();
+          patchFields.flightBaggageAt = resolvedBaggageIso;
+        }
+
+        const evIdForPatch = String(bk.id || '').trim();
+        const patchKey = `${evIdForPatch}:${liveInfo.state}:${patchFields.flightBaggageBelt || ''}`;
+        if (evIdForPatch && Object.keys(patchFields).length > 0 && !hkiaBaggagePatchedSet.has(patchKey)) {
+          hkiaBaggagePatchedSet.add(patchKey);
+          (async () => {
+            try {
+              const cal = getCalendarClientSafe();
+              const getRes = await cal.events.get({
+                calendarId: process.env.GOOGLE_CALENDAR_ID,
+                eventId: evIdForPatch
+              });
+              const curPriv = (getRes.data && getRes.data.extendedProperties && getRes.data.extendedProperties.private) || {};
+              const mergedFlightPriv = {
+                ...curPriv,
+                ...patchFields,
+                flightUpdatedAt: new Date(nowMs).toISOString()
+              };
+              await cal.events.patch({
+                calendarId: process.env.GOOGLE_CALENDAR_ID,
+                eventId: evIdForPatch,
+                resource: {
+                  extendedProperties: {
+                    private: mergedFlightPriv
+                  }
+                },
+                sendUpdates: 'none'
+              });
+            } catch {
+              hkiaBaggagePatchedSet.delete(patchKey);
+            }
+          })();
         }
       }
     } else if (primary.ok && primary.list.length > 0) {
@@ -928,6 +984,8 @@ function mapCancelledBookingToOrderItem(bk) {
     flightLastStatus: bk.flightLastStatus || '',
     flightAtGateTime: bk.flightAtGateTime || '',
     flightAtGateAt: bk.flightAtGateAt || '',
+    flightBaggageBelt: bk.flightBaggageBelt || '',
+    flightBaggageAt: bk.flightBaggageAt || '',
     isWechatCustomer: Boolean(bk.isWechatCustomer),
     remarks: bk.remarks || '',
     customerName: bk.customerName || (bk.isManualCalendarBooking ? '' : '客人'),
@@ -1009,6 +1067,8 @@ function mapCompletedBookingToOrderItem(bk, isAdmin = true) {
     flightLastStatus: bk.flightLastStatus || '',
     flightAtGateTime: bk.flightAtGateTime || '',
     flightAtGateAt: bk.flightAtGateAt || '',
+    flightBaggageBelt: bk.flightBaggageBelt || '',
+    flightBaggageAt: bk.flightBaggageAt || '',
     remarks: bk.remarks || '',
     customerName: hideContact ? '' : (bk.customerName || (bk.isManualCalendarBooking ? '' : '客人')),
     customerPhone: hideContact ? '' : (bk.customerPhone || ''),
@@ -1915,17 +1975,82 @@ async function autoCompleteExpiredCalendarBookings(items, nowMs = Date.now(), op
       /機場|机场|客運大樓|airport|hkia|\bT1\b/i.test(String(priv.pickup || '').trim()) &&
       String(priv.flightNo || '').trim()
     );
-    const autoCompleteThresholdMs = isAirportFlightBooking
-      ? resolveAirportAutoCompleteThresholdMs(startMs, priv)
+
+    let effectivePriv = priv;
+    let flightPatch = {};
+
+    // 若屬機場航班預約單且尚未記錄確實埋閘／降落時間，先向機管局查詢確實時間
+    if (
+      isAirportFlightBooking &&
+      startMs !== null &&
+      nowMs >= startMs - 30 * 60 * 1000 &&
+      nowMs - startMs <= 36 * 60 * 60 * 1000 &&
+      (!priv.flightAtGateAt || !priv.flightAtGateTime || !/^At gate\b/i.test(String(priv.flightLastStatus || '').trim()))
+    ) {
+      const hkiaLookup = await lookupHkiaFlightForCalendarEvent(ev, priv, startMs).catch(() => ({ found: false, ok: false, liveInfo: null }));
+      if (hkiaLookup && hkiaLookup.found && hkiaLookup.liveInfo) {
+        const li = hkiaLookup.liveInfo;
+        if (li.state === 'at_gate' || li.state === 'landed') {
+          const actualIso = Number.isFinite(li.arrivedAtMs) ? new Date(li.arrivedAtMs).toISOString() : '';
+          flightPatch = {
+            flightLastStatus: li.rawStatus || (li.state === 'at_gate' ? 'At gate' : 'Landed'),
+            ...(li.estTime ? { flightAtGateTime: li.estTime } : {}),
+            ...(actualIso ? { flightAtGateAt: actualIso } : {}),
+            ...(li.state === 'at_gate' && isValidBaggageBeltVal(li.baggage) && !priv.flightBaggageAt
+              ? {
+                  flightBaggageBelt: String(li.baggage).trim(),
+                  flightBaggageAt: actualIso || new Date(nowMs).toISOString()
+                }
+              : {}),
+            flightUpdatedAt: new Date(nowMs).toISOString()
+          };
+          effectivePriv = { ...priv, ...flightPatch };
+        } else if (li.state === 'cancelled' || li.state === 'diverted') {
+          flightPatch = {
+            flightLastStatus: li.rawStatus || li.label,
+            flightUpdatedAt: new Date(nowMs).toISOString()
+          };
+          effectivePriv = { ...priv, ...flightPatch };
+        }
+      }
+    }
+
+    // 已完成但缺少確實埋閘／降落時間嘅機場單（36 小時內）：自動補寫入日曆
+    if (alreadyDone && isAirportFlightBooking && !priv.flightAtGateTime && Object.keys(flightPatch).length > 0 && flightPatch.flightAtGateTime) {
+      try {
+        const backfilledEv = await updateCalendarBookingDispatch({
+          eventId: ev.id,
+          returnRawEvent: true,
+          patch: flightPatch
+        });
+        nextItems.push(backfilledEv);
+        continue;
+      } catch (err) {
+        console.warn('[BACKFILL COMPLETED FLIGHT TIME FAILED]', {
+          eventId: ev.id,
+          message: err?.message || String(err)
+        });
+      }
+    }
+
+    let autoCompleteThresholdMs = isAirportFlightBooking
+      ? resolveAirportAutoCompleteThresholdMs(startMs, effectivePriv)
       : (startMs !== null ? startMs + 15 * 60 * 1000 : null);
 
-    if (!alreadyDone && startMs !== null && autoCompleteThresholdMs < nowMs) {
+    // 機場單安全兜底：若已超過原定時間 12 小時仍查唔到機管局確實降落／埋閘紀錄（例如航班號填錯），先允許自動完成避免永遠掛起
+    if (isAirportFlightBooking && autoCompleteThresholdMs === null && startMs !== null && (nowMs - startMs) >= 12 * 60 * 60 * 1000) {
+      autoCompleteThresholdMs = startMs + 12 * 60 * 60 * 1000;
+    }
+
+    if (!alreadyDone && startMs !== null && autoCompleteThresholdMs !== null && autoCompleteThresholdMs < nowMs) {
       try {
-        const doneIso = new Date(nowMs).toISOString();
+        const doneMs = Math.min(nowMs, autoCompleteThresholdMs);
+        const doneIso = new Date(doneMs).toISOString();
         const updatedEv = await updateCalendarBookingDispatch({
           eventId: ev.id,
           returnRawEvent: true,
           patch: {
+            ...flightPatch,
             dispatchStatus: 'completed',
             completedAt: doneIso,
             completedByName: '系統自動完成',
@@ -2208,6 +2333,12 @@ async function updateCalendarBookingDispatch({ eventId, bookingId, patch = {}, r
         ...(patch.lastEditedBy !== undefined ? { lastEditedBy: patch.lastEditedBy === null ? null : String(patch.lastEditedBy) } : {}),
         ...(patch.lastEditedAt !== undefined ? { lastEditedAt: patch.lastEditedAt === null ? null : String(patch.lastEditedAt) } : {}),
         ...(patch.editHistory !== undefined ? { editHistory: patch.editHistory === null ? null : String(patch.editHistory) } : {}),
+        ...(patch.flightLastStatus !== undefined ? { flightLastStatus: patch.flightLastStatus === null ? null : String(patch.flightLastStatus) } : {}),
+        ...(patch.flightAtGateTime !== undefined ? { flightAtGateTime: patch.flightAtGateTime === null ? null : String(patch.flightAtGateTime) } : {}),
+        ...(patch.flightAtGateAt !== undefined ? { flightAtGateAt: patch.flightAtGateAt === null ? null : String(patch.flightAtGateAt) } : {}),
+        ...(patch.flightBaggageBelt !== undefined ? { flightBaggageBelt: patch.flightBaggageBelt === null ? null : String(patch.flightBaggageBelt) } : {}),
+        ...(patch.flightBaggageAt !== undefined ? { flightBaggageAt: patch.flightBaggageAt === null ? null : String(patch.flightBaggageAt) } : {}),
+        ...(patch.flightUpdatedAt !== undefined ? { flightUpdatedAt: patch.flightUpdatedAt === null ? null : String(patch.flightUpdatedAt) } : {}),
         ...(serializedLogs ? { dispatchLogs: serializedLogs } : {})
       };
 
