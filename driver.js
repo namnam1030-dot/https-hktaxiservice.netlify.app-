@@ -8453,9 +8453,13 @@ function extractFlightAtGateDisplay(record) {
     if (m && m[1]) return `${m[1]} ${normalize24HourTimeStr(directTime)}`;
     return normalize24HourTimeStr(directTime);
   }
-  if (/^At gate\b/i.test(statusStr)) {
+  if (/^(?:At gate|Landed)\b/i.test(statusStr)) {
     const tm = statusStr.match(/(\d{1,2}:\d{2})/);
-    if (tm) return normalize24HourTimeStr(`${tm[1].padStart(5, '0')}`);
+    const dm = statusStr.match(/\((\d{2}\/\d{2})\/\d{4}\)/);
+    if (tm) {
+      const hhmm = normalize24HourTimeStr(tm[1].padStart(5, '0'));
+      return dm && dm[1] ? `${dm[1]} ${hhmm}` : hhmm;
+    }
   }
   if (atIso) {
     return formatAnyTimestamp(atIso);
@@ -8519,14 +8523,47 @@ function buildLiveFlightStatusRowHtml(record, atGateTime) {
   }
 
   if (atGateTime) {
+    const statusStr = String(record?.flightLastStatus || record?.flight_last_status || '').trim();
+    const isLandedOnly = /^Landed\b/i.test(statusStr) && !/^At gate\b/i.test(statusStr);
+    const labelText = isLandedOnly ? '實際降落時間' : '埋閘時間';
+    const iconCls = isLandedOnly ? 'fa-plane-arrival' : 'fa-door-open';
+    const colorCss = isLandedOnly ? '#0f766e' : 'var(--green)';
     return `
         <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; padding-top:6px; border-top:1px solid rgba(2,132,199,0.22);">
-          <span class="booking-time-label" style="color:var(--green);"><i class="fa-solid fa-door-open"></i> 埋閘時間</span>
-          <span class="booking-time-val" style="color:var(--green);">${escapeDriverHtml(atGateTime)}</span>
+          <span class="booking-time-label" style="color:${colorCss};"><i class="fa-solid ${iconCls}"></i> ${labelText}</span>
+          <span class="booking-time-val" style="color:${colorCss};">${escapeDriverHtml(atGateTime)}</span>
         </div>
       `;
   }
   return '';
+}
+
+function buildBaggageInfoRowHtml(record) {
+  if (!record || typeof record !== 'object') return '';
+  const live = record.flightLive && typeof record.flightLive === 'object' ? record.flightLive : null;
+  const rawBelt = String(
+    (live && live.baggage) ||
+    record.flightBaggageBelt ||
+    record.flight_baggage_belt ||
+    ''
+  ).trim();
+  const validBelt = (rawBelt && !/^(?:-|—|–|n\/a|na|none|nil|null|無|沒有|冇)$/i.test(rawBelt)) ? rawBelt : '';
+  const rawBaggageAt = String(record.flightBaggageAt || record.flight_baggage_at || '').trim();
+  const formattedBaggageAt = rawBaggageAt ? formatAnyTimestamp(rawBaggageAt) : '';
+
+  if (!validBelt && !formattedBaggageAt) return '';
+
+  const parts = [];
+  if (validBelt) parts.push(`${validBelt} 號帶`);
+  if (formattedBaggageAt) parts.push(formattedBaggageAt);
+  const displayVal = parts.join(' · ');
+
+  return `
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; padding-top:6px; border-top:1px solid rgba(2,132,199,0.22);">
+          <span class="booking-time-label" style="color:#d97706;"><i class="fa-solid fa-suitcase-rolling"></i> 行李帶時間</span>
+          <span class="booking-time-val" style="color:#d97706;">${escapeDriverHtml(displayVal)}</span>
+        </div>
+      `;
 }
 
 function buildBookingTimeBoxHtml(record, timeVal) {
@@ -8535,6 +8572,7 @@ function buildBookingTimeBoxHtml(record, timeVal) {
   const atGateTime = flightNo ? extractFlightAtGateDisplay(record) : '';
   if (flightNo) {
     const liveStatusRowHtml = buildLiveFlightStatusRowHtml(record, atGateTime);
+    const baggageRowHtml = buildBaggageInfoRowHtml(record);
     return `
       <div class="booking-time-box" style="flex-direction:column; align-items:stretch; gap:6px;">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
@@ -8546,6 +8584,7 @@ function buildBookingTimeBoxHtml(record, timeVal) {
           <span class="booking-time-val">${escapeDriverHtml(flightNo)}</span>
         </div>
         ${liveStatusRowHtml}
+        ${baggageRowHtml}
       </div>
     `;
   }
