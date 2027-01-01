@@ -4319,7 +4319,7 @@ exports.handler = async function (event) {
     });
 
     const fcmCategory = isCancelledNotice
-      ? 'cancelled'
+      ? 'modified'
       : (isDriverContactReminder
       ? 'driver_contact'
       : (isReminder30 ? 'unshipped' : (isModified ? 'modified' : (isBooking ? 'booking' : 'instant'))));
@@ -7865,7 +7865,7 @@ exports.handler = async function (event) {
             ['claimed', 'matched', 'matching', 'shipped', 'in_progress'].includes(prevInstSt)
           )
         );
-        if (wasInstInProg) {
+        if (wasInstInProg && !isConvertedToBooking) {
           await broadcastNewOrderPush(resultRow, {
             orderType: 'instant',
             isTest: isTestOrderEntity(resultRow),
