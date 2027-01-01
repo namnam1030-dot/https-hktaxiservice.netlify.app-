@@ -1,10 +1,53 @@
 const webpush = require('web-push');
 
-let googleApi = null;
-try {
-  googleApi = require('googleapis').google;
-} catch {
-  googleApi = null;
+const crypto = require('crypto');
+const googleApi = true; // 原生 crypto + fetch 實作，移除龐大 googleapis 套件以大幅縮短冷啟動
+
+const _googleOAuthTokenCache = new Map();
+
+function _base64UrlEncode(input) {
+  const buf = Buffer.isBuffer(input) ? input : Buffer.from(String(input), 'utf8');
+  return buf.toString('base64').replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
+}
+
+async function getGoogleOAuthTokenNative(credentials, scope) {
+  const cacheKey = `${credentials.client_email || ''}|${scope}`;
+  const nowMs = Date.now();
+  const cached = _googleOAuthTokenCache.get(cacheKey);
+  if (cached && nowMs < cached.expMs - 60 * 1000) {
+    return cached.token;
+  }
+  const nowSec = Math.floor(nowMs / 1000);
+  const tokenUri = credentials.token_uri || 'https://oauth2.googleapis.com/token';
+  const header = _base64UrlEncode(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+  const claim = _base64UrlEncode(JSON.stringify({
+    iss: credentials.client_email,
+    scope,
+    aud: tokenUri,
+    iat: nowSec,
+    exp: nowSec + 3600
+  }));
+  const unsignedJwt = `${header}.${claim}`;
+  const signer = crypto.createSign('RSA-SHA256');
+  signer.update(unsignedJwt);
+  const privKey = String(credentials.private_key || '').replace(/\\n/g, '\n');
+  const signature = _base64UrlEncode(signer.sign(privKey));
+  const assertion = `${unsignedJwt}.${signature}`;
+
+  const res = await fetch(tokenUri, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: `grant_type=${encodeURIComponent('urn:ietf:params:oauth:grant-type:jwt-bearer')}&assertion=${encodeURIComponent(assertion)}`
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.access_token) {
+    throw new Error('Google OAuth 失敗：' + (data.error_description || data.error || res.status));
+  }
+  _googleOAuthTokenCache.set(cacheKey, {
+    token: data.access_token,
+    expMs: nowMs + (Number(data.expires_in) || 3600) * 1000
+  });
+  return data.access_token;
 }
 
 const hasVapidPublic = Boolean(process.env.VAPID_PUBLIC_KEY);
@@ -131,7 +174,7 @@ async function fetchHkiaArrivalFlightsCached(dateStr) {
   const url = `https://www.hongkongairport.com/flightinfo-rest/rest/flights/past?date=${encodeURIComponent(cleanDate)}&lang=en&cargo=false&arrival=true&_t=${nowMs}`;
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4500);
+    const timer = setTimeout(() => controller.abort(), 2000);
     const res = await fetch(url, {
       cache: 'no-store',
       headers: {
@@ -823,19 +866,75 @@ function parseServiceAccountJson(rawValue) {
   return creds;
 }
 
+let _cachedNativeCalClient = null;
 function getCalendarClientSafe() {
-  if (!googleApi) {
-    throw new Error('伺服器未載入 googleapis 套件');
-  }
+  if (_cachedNativeCalClient) return _cachedNativeCalClient;
   if (!process.env.GOOGLE_SERVICE_ACCOUNT || !process.env.GOOGLE_CALENDAR_ID) {
     throw new Error('未設定 GOOGLE_SERVICE_ACCOUNT 或 GOOGLE_CALENDAR_ID');
   }
   const credentials = parseServiceAccountJson(process.env.GOOGLE_SERVICE_ACCOUNT);
-  const auth = new googleApi.auth.GoogleAuth({
-    credentials,
-    scopes: ['https://www.googleapis.com/auth/calendar']
-  });
-  return googleApi.calendar({ version: 'v3', auth });
+  const getToken = () => getGoogleOAuthTokenNative(credentials, 'https://www.googleapis.com/auth/calendar');
+  const buildErr = (status, data, fallback) => {
+    const e = new Error((data && data.error && data.error.message) || `${fallback} (${status})`);
+    e.code = status;
+    e.status = status;
+    return e;
+  };
+  _cachedNativeCalClient = {
+    events: {
+      list: async (params = {}) => {
+        const token = await getToken();
+        const qs = new URLSearchParams();
+        if (params.timeMin) qs.set('timeMin', params.timeMin);
+        if (params.timeMax) qs.set('timeMax', params.timeMax);
+        if (params.singleEvents !== undefined) qs.set('singleEvents', String(params.singleEvents));
+        if (params.orderBy) qs.set('orderBy', params.orderBy);
+        if (params.maxResults !== undefined) qs.set('maxResults', String(params.maxResults));
+        if (params.q) qs.set('q', params.q);
+        const props = Array.isArray(params.privateExtendedProperty) ? params.privateExtendedProperty : [];
+        props.forEach((p) => qs.append('privateExtendedProperty', p));
+        const url = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(params.calendarId)}/events?${qs.toString()}`;
+        const r = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw buildErr(r.status, data, 'Calendar list failed');
+        return { data };
+      },
+      get: async (params = {}) => {
+        const token = await getToken();
+        const url = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(params.calendarId)}/events/${encodeURIComponent(params.eventId)}`;
+        const r = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw buildErr(r.status, data, 'Calendar get failed');
+        return { data };
+      },
+      patch: async (params = {}) => {
+        const token = await getToken();
+        const qs = new URLSearchParams();
+        if (params.sendUpdates) qs.set('sendUpdates', params.sendUpdates);
+        const qStr = qs.toString() ? `?${qs.toString()}` : '';
+        const url = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(params.calendarId)}/events/${encodeURIComponent(params.eventId)}${qStr}`;
+        const r = await fetch(url, {
+          method: 'PATCH',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(params.resource || params.requestBody || {})
+        });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw buildErr(r.status, data, 'Calendar patch failed');
+        return { data };
+      },
+      delete: async (params = {}) => {
+        const token = await getToken();
+        const url = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(params.calendarId)}/events/${encodeURIComponent(params.eventId)}`;
+        const r = await fetch(url, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+        if (!r.ok && r.status !== 204) {
+          const data = await r.json().catch(() => ({}));
+          throw buildErr(r.status, data, 'Calendar delete failed');
+        }
+        return { data: {} };
+      }
+    }
+  };
+  return _cachedNativeCalClient;
 }
 
 function formatTimeHK(isoStr) {
@@ -2833,7 +2932,7 @@ exports.handler = async function (event) {
       _preParsedPostAction = String((_tmpBody && _tmpBody.action) || '').trim();
     } catch {}
   }
-  const _skipSecretsActions = new Set(['verify_staff_pin', 'verify-staff-pin', 'verifyDriverAdminPin']);
+  const _skipSecretsActions = new Set(['login', 'verify_staff_pin', 'verify-staff-pin', 'verifyDriverAdminPin']);
   if (!_skipSecretsActions.has(_preParsedPostAction)) {
     await ensureAppSecretsLoaded();
   }
@@ -4048,19 +4147,15 @@ exports.handler = async function (event) {
   }
 
   async function getFcmAuthContext() {
-    if (!googleApi) return null;
     const rawSa = await resolveFirebaseServiceAccountRaw();
     if (!rawSa) return null;
     try {
       const credentials = parseServiceAccountJson(rawSa);
       if (!credentials || !credentials.project_id || !credentials.private_key) return null;
-      const auth = new googleApi.auth.GoogleAuth({
+      const accessToken = await getGoogleOAuthTokenNative(
         credentials,
-        scopes: ['https://www.googleapis.com/auth/firebase.messaging']
-      });
-      const client = await auth.getClient();
-      const tokenRes = await client.getAccessToken();
-      const accessToken = typeof tokenRes === 'string' ? tokenRes : tokenRes?.token;
+        'https://www.googleapis.com/auth/firebase.messaging'
+      );
       if (!accessToken) return null;
       return { projectId: credentials.project_id, accessToken };
     } catch (e) {
@@ -5623,20 +5718,6 @@ exports.handler = async function (event) {
         }
 
         const rateKey = `driver_login:${clientIp}:${loginInput.toLowerCase()}`;
-        const lockState = await checkRateLimit(rateKey);
-        if (lockState.locked) {
-          return {
-            statusCode: 429,
-            headers,
-            body: JSON.stringify({
-              success: false,
-              locked: true,
-              retryAfterSec: Math.max(1, Math.ceil(lockState.remainingMs / 1000)),
-              error: `登入錯誤次數過多，已鎖定，請於 ${formatRemainingLockText(lockState.remainingMs)} 後再試`
-            })
-          };
-        }
-
         const digits = loginInput.replace(/[^\d]/g, '');
         const candidates = [loginInput];
         if (digits) {
@@ -5651,7 +5732,23 @@ exports.handler = async function (event) {
           .map((c) => `login_code.ilike.${encodeURIComponent(c)},phone.eq.${encodeURIComponent(c)}`)
           .join(',');
 
-        const matches = await sbRequest(`profiles?or=(${orFilter})&limit=1`);
+        const [lockState, matches] = await Promise.all([
+          checkRateLimit(rateKey),
+          sbRequest(`profiles?or=(${orFilter})&limit=1`).catch(() => [])
+        ]);
+
+        if (lockState.locked) {
+          return {
+            statusCode: 429,
+            headers,
+            body: JSON.stringify({
+              success: false,
+              locked: true,
+              retryAfterSec: Math.max(1, Math.ceil(lockState.remainingMs / 1000)),
+              error: `登入錯誤次數過多，已鎖定，請於 ${formatRemainingLockText(lockState.remainingMs)} 後再試`
+            })
+          };
+        }
         const user = Array.isArray(matches) ? matches[0] : null;
 
         if (!user) {
@@ -5709,9 +5806,11 @@ exports.handler = async function (event) {
           };
         }
 
-        await clearRateLimit(rateKey);
-        const allDrivers = await fetchDriversList().catch(() => []);
-        const drivers = ALLOW_TEST_TO_PROD ? allDrivers : (isTestAccountProfile(user) ? allDrivers.filter((drv) => isTestAccountProfile(drv)) : allDrivers.filter((drv) => !isTestAccountProfile(drv)));
+        if (lockState.failCount > 0) {
+          clearRateLimit(rateKey).catch(() => {});
+        }
+        const cachedAllDrivers = Array.isArray(driversListCache.list) ? driversListCache.list : [];
+        const drivers = ALLOW_TEST_TO_PROD ? cachedAllDrivers : (isTestAccountProfile(user) ? cachedAllDrivers.filter((drv) => isTestAccountProfile(drv)) : cachedAllDrivers.filter((drv) => !isTestAccountProfile(drv)));
 
         return {
           statusCode: 200,
