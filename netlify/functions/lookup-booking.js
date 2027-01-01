@@ -158,7 +158,7 @@ async function findAdminByPersonalPin(pin4) {
   const cleanPin = String(pin4 || '').replace(/\D/g, '');
   if (!/^\d{4}$/.test(cleanPin)) return null;
   try {
-    const rows = await sbLookupRateRequest('profiles?is_active=eq.true&role=eq.admin&limit=200');
+    const rows = await sbLookupRateRequest('profiles?is_active=eq.true&role=eq.admin&select=id,login_code,display_name,role,is_active,login_pin&limit=100');
     const list = Array.isArray(rows) ? rows : [];
     const matched = list.find((p) => {
       if (!p || p.is_active === false) return false;
@@ -177,14 +177,17 @@ async function findAdminByPersonalPin(pin4) {
   }
 }
 
+let _cachedCalendarClient = null;
 function getCalendarClient() {
+  if (_cachedCalendarClient) return _cachedCalendarClient;
   if (!process.env.GOOGLE_SERVICE_ACCOUNT) throw new Error('缺少 GOOGLE_SERVICE_ACCOUNT 環境變數');
   if (!process.env.GOOGLE_CALENDAR_ID) throw new Error('缺少 GOOGLE_CALENDAR_ID 環境變數');
   const auth = new google.auth.GoogleAuth({
     credentials: JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT),
     scopes: ['https://www.googleapis.com/auth/calendar']
   });
-  return google.calendar({ version: 'v3', auth });
+  _cachedCalendarClient = google.calendar({ version: 'v3', auth });
+  return _cachedCalendarClient;
 }
 
 function extractPhoneFromDescription(description) {
@@ -473,9 +476,34 @@ exports.handler = async (event) => {
     let isInternalAccess = isStaticAdminKey;
     let matchedAdmin = null;
     let adminEditorName = isStaticAdminKey ? '管理員' : '';
+    let lockState = { locked: false, remainingMs: 0, failCount: 0 };
+    let pinLockState = { locked: false, remainingMs: 0, failCount: 0 };
+
+    // 支援每位管理員自己嘅 4 位個人登入密碼（直接喺電話欄或 accessKey 輸入均可）
+    const fourDigitCandidate = !isStaticAdminKey
+      ? (/^\d{4}$/.test(inputPhoneRaw) ? inputPhoneRaw : (/^\d{4}$/.test(inputAccessKey) ? inputAccessKey : ''))
+      : '';
+
+    const calendar = getCalendarClient();
+    // 縮小搜尋時間範圍至過去 30 日起，加快 Google Calendar 查詢速度
+    const timeMinIso = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+    const calListPromise = calendar.events.list({
+      calendarId: process.env.GOOGLE_CALENDAR_ID,
+      privateExtendedProperty: ['bookingId=' + inputBookingId],
+      timeMin: timeMinIso,
+      singleEvents: true,
+      maxResults: 10
+    });
 
     if (!isStaticAdminKey) {
-      const lockState = await checkLookupRateLimit(rateKey);
+      const [rlRes, pinRlRes, adminRes] = await Promise.all([
+        checkLookupRateLimit(rateKey),
+        fourDigitCandidate ? checkLookupRateLimit(pinRateKey) : Promise.resolve({ locked: false, remainingMs: 0, failCount: 0 }),
+        fourDigitCandidate ? findAdminByPersonalPin(fourDigitCandidate) : Promise.resolve(null)
+      ]);
+      lockState = rlRes;
+      pinLockState = pinRlRes;
+
       if (lockState.locked) {
         return err(
           429,
@@ -487,13 +515,7 @@ exports.handler = async (event) => {
         );
       }
 
-      // 支援每位管理員自己嘅 4 位個人登入密碼（直接喺電話欄或 accessKey 輸入均可）
-      const fourDigitCandidate = /^\d{4}$/.test(inputPhoneRaw)
-        ? inputPhoneRaw
-        : (/^\d{4}$/.test(inputAccessKey) ? inputAccessKey : '');
-
       if (fourDigitCandidate) {
-        const pinLockState = await checkLookupRateLimit(pinRateKey);
         if (pinLockState.locked) {
           return err(
             429,
@@ -505,7 +527,7 @@ exports.handler = async (event) => {
           );
         }
 
-        matchedAdmin = await findAdminByPersonalPin(fourDigitCandidate);
+        matchedAdmin = adminRes;
         if (matchedAdmin) {
           isInternalAccess = true;
           adminEditorName = matchedAdmin.name || '管理員';
@@ -515,8 +537,10 @@ exports.handler = async (event) => {
       if (!isInternalAccess) {
         const cleanedInputPhone = cleanPhone(inputPhone);
         if (!isValidFullPhone(cleanedInputPhone)) {
-          const failState = await recordLookupFailure(rateKey);
-          const pinFailState = fourDigitCandidate ? await recordLookupFailure(pinRateKey) : null;
+          const [failState, pinFailState] = await Promise.all([
+            recordLookupFailure(rateKey),
+            fourDigitCandidate ? recordLookupFailure(pinRateKey) : Promise.resolve(null)
+          ]);
           const lockedNow = failState.locked || Boolean(pinFailState && pinFailState.locked);
           const remainingAttempts = pinFailState
             ? Math.min(failState.remainingAttempts, pinFailState.remainingAttempts)
@@ -537,14 +561,7 @@ exports.handler = async (event) => {
       }
     }
 
-    const calendar = getCalendarClient();
-
-    const res = await calendar.events.list({
-      calendarId: process.env.GOOGLE_CALENDAR_ID,
-      privateExtendedProperty: ['bookingId=' + inputBookingId],
-      singleEvents: true,
-      maxResults: 20
-    });
+    const res = await calListPromise;
 
     const items = (res.data.items || []).filter((e) => e && e.status !== 'cancelled');
     items.sort((a, b) => {
@@ -603,10 +620,10 @@ exports.handler = async (event) => {
         });
       }
 
-      await clearLookupRateLimit(rateKey);
+      if (lockState.failCount > 0) clearLookupRateLimit(rateKey).catch(() => {});
     } else if (matchedAdmin) {
-      await clearLookupRateLimit(rateKey);
-      await clearLookupRateLimit(pinRateKey);
+      if (lockState.failCount > 0) clearLookupRateLimit(rateKey).catch(() => {});
+      if (pinLockState.failCount > 0) clearLookupRateLimit(pinRateKey).catch(() => {});
     }
 
     const guardState = getBookingGuardState(ev, ext);
