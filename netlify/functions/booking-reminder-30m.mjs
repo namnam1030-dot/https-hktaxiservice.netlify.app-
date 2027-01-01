@@ -80,23 +80,80 @@ function isTestSyncRow(syncRow) {
   return false;
 }
 
+const APP_SECRET_KEYS = [
+  'GOOGLE_SERVICE_ACCOUNT',
+  'GREEN_API_URL',
+  'GREEN_API_ID_INSTANCE',
+  'GREEN_API_TOKEN',
+  'WHATSAPP_CHAT_ID_INSTANT',
+  'WHATSAPP_CHAT_ID_BOOKING',
+  'TEST_WHATSAPP_CHAT_ID_INSTANT',
+  'TEST_WHATSAPP_CHAT_ID_BOOKING'
+];
+let _appSecretsLoadedAtMs = 0;
+
+async function ensureAppSecretsLoaded() {
+  const sbUrl = String(process.env.SUPABASE_URL || '').trim();
+  const sbKey = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!sbUrl || !sbKey) return;
+  const nowMs = Date.now();
+  if (_appSecretsLoadedAtMs > 0 && (nowMs - _appSecretsLoadedAtMs) < 10 * 60 * 1000) return;
+  const missingKeys = APP_SECRET_KEYS.filter((k) => !String(process.env[k] || '').trim());
+  if (missingKeys.length === 0) {
+    _appSecretsLoadedAtMs = nowMs;
+    return;
+  }
+  try {
+    const cleanUrl = sbUrl.replace(/\/+$/, '');
+    const inList = missingKeys.join(',');
+    const res = await fetch(
+      `${cleanUrl}/rest/v1/app_secrets?key=in.(${encodeURIComponent(inList)})&select=key,value`,
+      { headers: { apikey: sbKey, Authorization: `Bearer ${sbKey}` } }
+    );
+    if (!res.ok) return;
+    const rows = await res.json().catch(() => []);
+    if (Array.isArray(rows)) {
+      rows.forEach((r) => {
+        if (r && r.key && r.value !== undefined && r.value !== null) {
+          const val = String(r.value).trim();
+          if (val && !String(process.env[r.key] || '').trim()) process.env[r.key] = val;
+        }
+      });
+    }
+    _appSecretsLoadedAtMs = nowMs;
+  } catch (e) {
+    console.warn('[REMINDER-30M AppSecrets] 讀取失敗：', e?.message || e);
+  }
+}
+
 function resolveBookingExternalTargets(isTest, isTestSite, allowTestToProd = false, forceRoute = '') {
+  const waBase = {
+    waUrl: String(process.env.GREEN_API_URL || 'https://api.green-api.com').replace(/\/+$/, ''),
+    waIdInstance: String(process.env.GREEN_API_ID_INSTANCE || '').trim(),
+    waToken: String(process.env.GREEN_API_TOKEN || '').trim()
+  };
   const prodTargets = {
     tgToken: process.env.TELEGRAM_BOT_TOKEN || '',
     tgChatId: process.env.TELEGRAM_CHAT_ID_BOOKING || '',
-    dcWebhook: String(process.env.DISCORD_WEBHOOK_BOOKING || '').trim()
+    dcWebhook: String(process.env.DISCORD_WEBHOOK_BOOKING || '').trim(),
+    ...waBase,
+    waChatId: String(process.env.WHATSAPP_CHAT_ID_BOOKING || '').trim()
   };
   const testOnlyTargets = {
     tgToken: process.env.TEST_TELEGRAM_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '',
     tgChatId: process.env.TEST_TELEGRAM_CHAT_ID_BOOKING || '',
-    dcWebhook: String(process.env.TEST_DISCORD_WEBHOOK_BOOKING || '').trim()
+    dcWebhook: String(process.env.TEST_DISCORD_WEBHOOK_BOOKING || '').trim(),
+    ...waBase,
+    waChatId: String(process.env.TEST_WHATSAPP_CHAT_ID_BOOKING || '').trim()
   };
   const testSiteOwnTargets = {
     tgToken: process.env.TEST_TELEGRAM_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN || '',
     tgChatId: process.env.TEST_TELEGRAM_CHAT_ID_BOOKING || process.env.TELEGRAM_CHAT_ID_BOOKING || '',
-    dcWebhook: String(process.env.TEST_DISCORD_WEBHOOK_BOOKING || process.env.DISCORD_WEBHOOK_BOOKING || '').trim()
+    dcWebhook: String(process.env.TEST_DISCORD_WEBHOOK_BOOKING || process.env.DISCORD_WEBHOOK_BOOKING || '').trim(),
+    ...waBase,
+    waChatId: String(process.env.TEST_WHATSAPP_CHAT_ID_BOOKING || process.env.WHATSAPP_CHAT_ID_BOOKING || '').trim()
   };
-  const emptyTargets = { tgToken: '', tgChatId: '', dcWebhook: '' };
+  const emptyTargets = { tgToken: '', tgChatId: '', dcWebhook: '', waUrl: '', waIdInstance: '', waToken: '', waChatId: '' };
 
   if (isTest) {
     if (isTestSite) {
@@ -383,13 +440,14 @@ function getExternalNotifySkipFlags() {
   return {
     skipAll,
     skipDiscord: skipAll || isEnvFlagTrue(process.env.SKIP_DISCORD_NOTIFY),
-    skipTelegram: skipAll || isEnvFlagTrue(process.env.SKIP_TELEGRAM_NOTIFY)
+    skipTelegram: skipAll || isEnvFlagTrue(process.env.SKIP_TELEGRAM_NOTIFY),
+    skipWhatsapp: skipAll || isEnvFlagTrue(process.env.SKIP_WHATSAPP_NOTIFY)
   };
 }
 
 async function cleanupBookingExternalMessages(meta = {}, options = {}) {
-  const { skipDiscord, skipTelegram } = getExternalNotifySkipFlags();
-  if ((skipDiscord && skipTelegram) || !meta) return;
+  const { skipDiscord, skipTelegram, skipWhatsapp } = getExternalNotifySkipFlags();
+  if ((skipDiscord && skipTelegram && skipWhatsapp) || !meta) return;
 
   const isTest = options.isTest !== undefined ? Boolean(options.isTest) : isTestSyncRow(meta);
   const isTestSite = options.isTestSite !== undefined ? Boolean(options.isTestSite) : isTestSiteRuntime();
@@ -446,6 +504,27 @@ async function cleanupBookingExternalMessages(meta = {}, options = {}) {
           .catch((e) => console.warn('[REMINDER-30M DC DELETE ERR]', e?.message || e))
       );
     }
+  }
+
+  const waMsgId = skipWhatsapp ? '' : String(meta.whatsapp_message_id || meta.whatsappMessageId || meta.wa_message_id || meta.waMessageId || '').trim();
+  if (!skipWhatsapp && waMsgId && targets.waUrl && targets.waIdInstance && targets.waToken && targets.waChatId) {
+    tasks.push(
+      fetch(
+        `${targets.waUrl}/waInstance${encodeURIComponent(targets.waIdInstance)}/deleteMessage/${encodeURIComponent(targets.waToken)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ chatId: String(targets.waChatId), idMessage: waMsgId })
+        }
+      )
+        .then(async (res) => {
+          if (!res.ok && res.status !== 404) {
+            const txt = await res.text().catch(() => '');
+            console.warn('[REMINDER-30M WA DELETE WARN]', { waMsgId, status: res.status, txt: txt.slice(0, 120) });
+          }
+        })
+        .catch((e) => console.warn('[REMINDER-30M WA DELETE ERR]', e?.message || e))
+    );
   }
 
   if (tasks.length > 0) {
@@ -540,7 +619,7 @@ function buildPreservedOriginalBookingLines(ev, priv, flightNo, gateTimeDisplay,
     const updatedLines = cleanedLines.map((line) => {
       const t = line.trim();
       if (latestDate && latestTime && /^📅\s*\d{4}-\d{2}-\d{2}/.test(t) && /⏰/.test(t)) {
-        return `📅 ${latestDate}${weekdayZh ? `（${weekdayZh}）` : ''}⏰ 降落時間 ${latestTime}`;
+        return `📅 ${latestDate}${weekdayZh ? `（${weekdayZh}）` : ''}\n⏰ 降落時間 ${latestTime}`;
       }
       if (latestTime && /^⏰\s*(?:降落時間|時間)[：:]/.test(t)) {
         return `⏰ 降落時間：${latestTime}`;
@@ -598,9 +677,8 @@ function buildPreservedOriginalBookingLines(ev, priv, flightNo, gateTimeDisplay,
   if (stopovers) fallbackLines.push(`🛑有中途站 （經 ${stopovers}）`);
   fallbackLines.push(`🚕 ${pickup} → ${dropoffLine}`);
   if (flightNo) fallbackLines.push(`✈️ 航班：${flightNo}`);
-  if (latestDate || latestTime) {
-    fallbackLines.push(`📅 ${latestDate || ''}${weekdayZh ? `（${weekdayZh}）` : ''}⏰ 降落時間 ${latestTime || ''}`.trim());
-  }
+  if (latestDate) fallbackLines.push(`📅 ${latestDate}${weekdayZh ? `（${weekdayZh}）` : ''}`);
+  if (latestTime) fallbackLines.push(`⏰ 降落時間 ${latestTime}`);
   const hidePax = (passengers === '1 人' || !passengers) && (!luggages || luggages === '0 件') && !hasPet && !hasWheelchair;
   if (!hidePax) {
     let paxLine = `👥 ${passengers || '1 人'}`;
@@ -631,9 +709,22 @@ function buildPreservedOriginalBookingLines(ev, priv, flightNo, gateTimeDisplay,
   return fallbackLines;
 }
 
+function convertDiscordMarkdownLineToWaText(line) {
+  let out = String(line || '');
+  out = out.replace(/\*\*\[([^\]]+)\]\(<([^>]+)>\)\*\*/g, (_, label, url) => url.startsWith('tel:') ? `*${label}*` : `${label}：${url}`);
+  out = out.replace(/\*\*\[([^\]]+)\]\(([^)]+)\)\*\*/g, (_, label, url) => url.startsWith('tel:') ? `*${label}*` : `${label}：${url}`);
+  out = out.replace(/\[([^\]]+)\]\(<([^>]+)>\)/g, (_, label, url) => url.startsWith('tel:') ? label : `${label}：${url}`);
+  out = out.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, url) => url.startsWith('tel:') ? label : `${label}：${url}`);
+  out = out.replace(/\*\*([^*]+)\*\*/g, '*$1*');
+  out = out.replace(/`([^`]+)`/g, '$1');
+  out = out.replace(/<tel:([^>]+)>/g, '$1');
+  out = out.replace(/\s*\|\s*WhatsApp\s*[：:]\s*https?:\/\/wa\.me\/\d+/gi, '');
+  return out;
+}
+
 async function sendAtGateExternalNotification(ev, priv, flightNo, gateTimeDisplay, options = {}) {
-  const { skipDiscord, skipTelegram } = getExternalNotifySkipFlags();
-  if (skipDiscord && skipTelegram) return { discordMessageId: '', telegramMessageId: '' };
+  const { skipDiscord, skipTelegram, skipWhatsapp } = getExternalNotifySkipFlags();
+  if (skipDiscord && skipTelegram && skipWhatsapp) return { discordMessageId: '', telegramMessageId: '', whatsappMessageId: '' };
 
   const isTest = options.isTest !== undefined ? Boolean(options.isTest) : isTestCalendarEvent(ev);
   const isTestSite = options.isTestSite !== undefined ? Boolean(options.isTestSite) : isTestSiteRuntime();
@@ -643,7 +734,13 @@ async function sendAtGateExternalNotification(ev, priv, flightNo, gateTimeDispla
   const tgToken = skipTelegram ? '' : targets.tgToken;
   const tgChatId = skipTelegram ? '' : targets.tgChatId;
   const dcWebhook = skipDiscord ? '' : targets.dcWebhook;
-  if ((!tgToken || !tgChatId) && !dcWebhook) return { discordMessageId: '', telegramMessageId: '' };
+  const waUrl = skipWhatsapp ? '' : targets.waUrl;
+  const waIdInstance = skipWhatsapp ? '' : targets.waIdInstance;
+  const waToken = skipWhatsapp ? '' : targets.waToken;
+  const waChatId = skipWhatsapp ? '' : targets.waChatId;
+  if ((!tgToken || !tgChatId) && !dcWebhook && !(waUrl && waIdInstance && waToken && waChatId)) {
+    return { discordMessageId: '', telegramMessageId: '', whatsappMessageId: '' };
+  }
   const testPrefix = isTest ? '【測試】' : '';
 
   const bookingId = String(priv.bookingId || buildManualCalendarCode(ev.id) || '').trim();
@@ -662,32 +759,39 @@ async function sendAtGateExternalNotification(ev, priv, flightNo, gateTimeDispla
     ? `${arrivedShort}（${isFallbackMode ? '預計 ' : ''}${gateTimeDisplay}）`
     : arrivedShort;
 
-  // 1. 先刪除 Telegram 同 Discord 嘅舊預約訊息（同時兼容 priv 與 booking_calendar_sync）
+  // 1. 先刪除 Telegram、Discord 同 WhatsApp 嘅舊預約訊息（同時兼容 priv 與 booking_calendar_sync）
   let oldTgMsgId = skipTelegram ? '' : String(priv.telegramMessageId || '').trim();
   let oldDcMsgId = skipDiscord ? '' : String(priv.discordMessageId || '').trim();
-  if (((!skipTelegram && !oldTgMsgId) || (!skipDiscord && !oldDcMsgId)) && ev?.id) {
+  let oldWaMsgId = skipWhatsapp ? '' : String(priv.whatsappMessageId || '').trim();
+  if (((!skipTelegram && !oldTgMsgId) || (!skipDiscord && !oldDcMsgId) || (!skipWhatsapp && !oldWaMsgId)) && ev?.id) {
     try {
       const syncRows = await sbRequest(
-        `booking_calendar_sync?calendar_event_id=eq.${encodeURIComponent(String(ev.id).trim())}&select=telegram_message_id,discord_message_id&limit=1`
+        `booking_calendar_sync?calendar_event_id=eq.${encodeURIComponent(String(ev.id).trim())}&select=telegram_message_id,discord_message_id,whatsapp_message_id&limit=1`
+      ).catch(() =>
+        sbRequest(
+          `booking_calendar_sync?calendar_event_id=eq.${encodeURIComponent(String(ev.id).trim())}&select=telegram_message_id,discord_message_id&limit=1`
+        )
       );
       const sr = Array.isArray(syncRows) ? syncRows[0] : null;
       if (sr) {
         if (!skipTelegram && !oldTgMsgId && sr.telegram_message_id) oldTgMsgId = String(sr.telegram_message_id).trim();
         if (!skipDiscord && !oldDcMsgId && sr.discord_message_id) oldDcMsgId = String(sr.discord_message_id).trim();
+        if (!skipWhatsapp && !oldWaMsgId && sr.whatsapp_message_id) oldWaMsgId = String(sr.whatsapp_message_id).trim();
       }
     } catch {}
   }
 
-  if ((!skipTelegram && oldTgMsgId) || (!skipDiscord && oldDcMsgId)) {
+  if ((!skipTelegram && oldTgMsgId) || (!skipDiscord && oldDcMsgId) || (!skipWhatsapp && oldWaMsgId)) {
     await cleanupBookingExternalMessages(
       {
         telegram_message_id: oldTgMsgId,
         discord_message_id: oldDcMsgId,
+        whatsapp_message_id: oldWaMsgId,
         testRoute: forceRoute
       },
       { isTest, isTestSite, allowTestToProd, testRoute: forceRoute }
     );
-    console.log('[REMINDER-30M AT-GATE OLD MSG DELETED]', { bookingId, oldTgMsgId, oldDcMsgId });
+    console.log('[REMINDER-30M AT-GATE OLD MSG DELETED]', { bookingId, oldTgMsgId, oldDcMsgId, oldWaMsgId });
   }
 
   // 2. 沿用舊預約訊息正文，只喺最頂加上最新航班抵港標題
@@ -695,6 +799,7 @@ async function sendAtGateExternalNotification(ev, priv, flightNo, gateTimeDispla
 
   let newDcMsgId = '';
   let newTgMsgId = '';
+  let newWaMsgId = '';
   const tasks = [];
 
   if (dcWebhook) {
@@ -751,12 +856,46 @@ async function sendAtGateExternalNotification(ev, priv, flightNo, gateTimeDispla
     );
   }
 
-  if (tasks.length > 0) {
-    await Promise.allSettled(tasks);
-    console.log('[REMINDER-30M AT-GATE TG/DC SENT]', { bookingId, flightNo, gateTimeDisplay, newTgMsgId, newDcMsgId });
+  if (waUrl && waIdInstance && waToken && waChatId) {
+    const waBodyLines = preservedLines
+      .map(convertDiscordMarkdownLineToWaText)
+      .filter((l) => !/^[🔴🔸]+$/.test(l.trim()));
+    const waLines = [
+      `${testPrefix}✈️ *${headlineText}* | ${timeIcon} *${timeTagDisplay}*`,
+      '',
+      ...waBodyLines
+    ];
+    tasks.push(
+      fetch(
+        `${waUrl}/waInstance${encodeURIComponent(waIdInstance)}/sendMessage/${encodeURIComponent(waToken)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chatId: String(waChatId),
+            message: waLines.join('\n').replace(/\n{3,}/g, '\n\n').trim(),
+            linkPreview: false
+          })
+        }
+      )
+        .then(async (res) => {
+          const data = await res.json().catch(() => ({}));
+          if (res.ok && data && data.idMessage) {
+            newWaMsgId = String(data.idMessage).trim();
+          } else if (!res.ok) {
+            console.warn('[REMINDER-30M AT-GATE WA HTTP ERR]', res.status, data);
+          }
+        })
+        .catch((e) => console.warn('[REMINDER-30M AT-GATE WA ERR]', e?.message || e))
+    );
   }
 
-  return { discordMessageId: newDcMsgId, telegramMessageId: newTgMsgId };
+  if (tasks.length > 0) {
+    await Promise.allSettled(tasks);
+    console.log('[REMINDER-30M AT-GATE TG/DC/WA SENT]', { bookingId, flightNo, gateTimeDisplay, newTgMsgId, newDcMsgId, newWaMsgId });
+  }
+
+  return { discordMessageId: newDcMsgId, telegramMessageId: newTgMsgId, whatsappMessageId: newWaMsgId };
 }
 
 async function sbRequest(path, options = {}) {
@@ -1206,6 +1345,7 @@ async function syncManuallyDeletedCalendarBookings(calendar, calendarItems, nowM
 }
 
 export default async function handler() {
+  await ensureAppSecretsLoaded();
   const nowMs = Date.now();
   const IS_TEST_SITE = isTestSiteRuntime();
   const ALLOW_TEST_TO_PROD = isAllowTestToProdEnabled();
@@ -1339,6 +1479,7 @@ export default async function handler() {
     //     一旦機管局顯示「已降落 (Landed)」或「已埋閘 (At gate)」，或已過最新預計降落時間 10 分鐘（保底），即觸發接機通知
     const FLIGHT_DIFF_THRESHOLD_MS = 10 * 60 * 1000;
     const AIRPORT_FALLBACK_PAST_ETA_MS = 10 * 60 * 1000;
+    const LANDED_FALLBACK_DELAY_MS = 15 * 60 * 1000;
     const hkiaTriggerStateByEventId = new Map();
     const flightUpdateNotices = [];
     let flightAutoUpdatedCount = 0;
@@ -1435,7 +1576,8 @@ export default async function handler() {
                     ...priv,
                     flightAtGateExternalSent: 'true',
                     ...(sentFbIds?.discordMessageId ? { discordMessageId: String(sentFbIds.discordMessageId) } : {}),
-                    ...(sentFbIds?.telegramMessageId ? { telegramMessageId: String(sentFbIds.telegramMessageId) } : {})
+                    ...(sentFbIds?.telegramMessageId ? { telegramMessageId: String(sentFbIds.telegramMessageId) } : {}),
+                    ...(sentFbIds?.whatsappMessageId ? { whatsappMessageId: String(sentFbIds.whatsappMessageId) } : {})
                   };
                   await calendar.events.patch({
                     calendarId: process.env.GOOGLE_CALENDAR_ID,
@@ -1623,9 +1765,12 @@ export default async function handler() {
           resolvedTriggerTime = String(latestPrivAfterGate.flightAtGateTime || parsed.targetTime || getHkDatePartsFromMs(nowMs).time).trim();
           resolvedTriggerRefMs = parsed.targetMs ?? (latestPrivAfterGate.flightAtGateAt ? Date.parse(latestPrivAfterGate.flightAtGateAt) : effectiveStartMsAfterUpdate);
         } else if (parsed.isLanded) {
-          resolvedTriggerMode = 'landed';
-          resolvedTriggerTime = String(parsed.targetTime || getHkDatePartsFromMs(nowMs).time).trim();
-          resolvedTriggerRefMs = parsed.targetMs ?? effectiveStartMsAfterUpdate;
+          const landedRefMs = parsed.targetMs ?? effectiveStartMsAfterUpdate;
+          if (Number.isFinite(landedRefMs) && (nowMs - landedRefMs) >= LANDED_FALLBACK_DELAY_MS) {
+            resolvedTriggerMode = 'landed';
+            resolvedTriggerTime = String(parsed.targetTime || getHkDatePartsFromMs(nowMs).time).trim();
+            resolvedTriggerRefMs = landedRefMs;
+          }
         } else if (!parsed.isCancelled && !isDiverted && Number.isFinite(refEtaMs) && (nowMs - refEtaMs) >= AIRPORT_FALLBACK_PAST_ETA_MS) {
           resolvedTriggerMode = 'eta_fallback';
           resolvedTriggerTime = String(parsed.targetTime || getHkDatePartsFromMs(refEtaMs).time).trim();
@@ -1657,7 +1802,8 @@ export default async function handler() {
                 ...latestPrivAfterGate,
                 flightAtGateExternalSent: 'true',
                 ...(sentExtIds?.discordMessageId ? { discordMessageId: String(sentExtIds.discordMessageId) } : {}),
-                ...(sentExtIds?.telegramMessageId ? { telegramMessageId: String(sentExtIds.telegramMessageId) } : {})
+                ...(sentExtIds?.telegramMessageId ? { telegramMessageId: String(sentExtIds.telegramMessageId) } : {}),
+                ...(sentExtIds?.whatsappMessageId ? { whatsappMessageId: String(sentExtIds.whatsappMessageId) } : {})
               };
               await calendar.events.patch({
                 calendarId: process.env.GOOGLE_CALENDAR_ID,
@@ -1708,6 +1854,9 @@ export default async function handler() {
           const gateAtMs = Date.parse(String(priv.flightAtGateAt));
           if (Number.isFinite(gateAtMs)) refMs = gateAtMs;
         }
+      }
+      if (mode === 'landed' && Number.isFinite(refMs) && (nowMs - refMs) < LANDED_FALLBACK_DELAY_MS) {
+        return { mode: '', refMs, elapsedText: '' };
       }
       const elapsedText = Number.isFinite(refMs) ? formatElapsedMinutesHk(nowMs - refMs) : '';
       return { mode, refMs, elapsedText };
