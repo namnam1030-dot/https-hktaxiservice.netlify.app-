@@ -1132,6 +1132,137 @@ function ensureDateTime(data) {
   return data;
 }
 
+const STAFF_PIN_MAX_ATTEMPTS = 3;
+const STAFF_PIN_LOCK_MS = 15 * 60 * 1000;
+
+function formatPinLockRemainingHk(remainingMs) {
+  const totalSec = Math.max(1, Math.ceil(remainingMs / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  if (mins > 0 && secs > 0) return `${mins} 分 ${secs} 秒`;
+  if (mins > 0) return `${mins} 分鐘`;
+  return `${secs} 秒`;
+}
+
+async function verifyStaffPinDirect(pinRaw, loginCodeHint, clientIp) {
+  if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) return null;
+  const cleanUrl = SUPABASE_URL.replace(/\/+$/, '');
+  const sbHeaders = {
+    apikey: SUPABASE_SERVICE_ROLE_KEY,
+    Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+    'Content-Type': 'application/json'
+  };
+  const inputPin = String(pinRaw ?? '').replace(/\D/g, '').slice(0, 4);
+  const hint = String(loginCodeHint || '').trim();
+  const ipStr = String(clientIp || '').split(',')[0].trim() || 'unknown-ip';
+  const rateKey = `staff_pin:${ipStr}`;
+  const isPinFormatValid = /^\d{4}$/.test(inputPin);
+
+  const [rateRows, adminRows] = await Promise.all([
+    fetch(`${cleanUrl}/rest/v1/auth_rate_limits?rate_key=eq.${encodeURIComponent(rateKey)}&limit=1`, { headers: sbHeaders })
+      .then((r) => (r.ok ? r.json() : []))
+      .catch(() => []),
+    isPinFormatValid
+      ? fetch(`${cleanUrl}/rest/v1/profiles?role=eq.admin&is_active=eq.true&select=id,login_code,display_name,phone,role,is_active,login_pin&limit=100`, { headers: sbHeaders })
+          .then((r) => (r.ok ? r.json() : []))
+          .catch(() => [])
+      : Promise.resolve([])
+  ]);
+
+  const nowMs = Date.now();
+  const rec = Array.isArray(rateRows) ? rateRows[0] : null;
+  const failCount = rec ? (Number(rec.fail_count) || 0) : 0;
+  const lockUntilMs = rec && rec.locked_until ? Date.parse(rec.locked_until) : NaN;
+  if (Number.isFinite(lockUntilMs) && lockUntilMs > nowMs) {
+    const remainingMs = lockUntilMs - nowMs;
+    return {
+      statusCode: 429,
+      payload: {
+        success: false,
+        locked: true,
+        retryAfterSec: Math.max(1, Math.ceil(remainingMs / 1000)),
+        error: `驗證錯誤次數過多，已鎖定，請於 ${formatPinLockRemainingHk(remainingMs)} 後再試`
+      }
+    };
+  }
+
+  if (!isPinFormatValid) {
+    return { statusCode: 400, payload: { success: false, error: '密碼錯誤' } };
+  }
+
+  const matchedAdmin = (Array.isArray(adminRows) ? adminRows : []).find((p) => {
+    if (!p || p.is_active === false) return false;
+    if (String(p.role || '').toLowerCase() !== 'admin') return false;
+    if (hint) {
+      const hintLower = hint.toLowerCase();
+      const codeMatch =
+        String(p.login_code || '').trim().toLowerCase() === hintLower ||
+        String(p.phone || '').trim() === hint;
+      if (!codeMatch) return false;
+    }
+    const storedPin = String(p.login_pin ?? '').replace(/\D/g, '');
+    return storedPin.length === 4 && storedPin === inputPin;
+  });
+
+  if (!matchedAdmin) {
+    const nextCount = failCount + 1;
+    const shouldLock = nextCount >= STAFF_PIN_MAX_ATTEMPTS;
+    const lockedUntilIso = shouldLock ? new Date(nowMs + STAFF_PIN_LOCK_MS).toISOString() : null;
+    await fetch(`${cleanUrl}/rest/v1/auth_rate_limits?on_conflict=rate_key`, {
+      method: 'POST',
+      headers: { ...sbHeaders, Prefer: 'resolution=merge-duplicates,return=minimal' },
+      body: JSON.stringify([{
+        rate_key: rateKey,
+        fail_count: nextCount,
+        locked_until: lockedUntilIso,
+        updated_at: new Date(nowMs).toISOString()
+      }])
+    }).catch(() => {});
+    if (shouldLock) {
+      return {
+        statusCode: 429,
+        payload: {
+          success: false,
+          locked: true,
+          retryAfterSec: Math.ceil(STAFF_PIN_LOCK_MS / 1000),
+          error: '連續輸錯 3 次密碼，已暫停驗證 15 分鐘'
+        }
+      };
+    }
+    const remainingAttempts = Math.max(0, STAFF_PIN_MAX_ATTEMPTS - nextCount);
+    return {
+      statusCode: 401,
+      payload: {
+        success: false,
+        remainingAttempts,
+        error: `密碼錯誤（還剩 ${remainingAttempts} 次機會）`
+      }
+    };
+  }
+
+  if (failCount > 0) {
+    fetch(`${cleanUrl}/rest/v1/auth_rate_limits?rate_key=eq.${encodeURIComponent(rateKey)}`, {
+      method: 'DELETE',
+      headers: sbHeaders
+    }).catch(() => {});
+  }
+
+  const staffName = matchedAdmin.display_name || matchedAdmin.login_code || '管理員';
+  return {
+    statusCode: 200,
+    payload: {
+      success: true,
+      verified: true,
+      isStaffOrder: true,
+      isAdmin: true,
+      role: 'admin',
+      staffName,
+      staffId: matchedAdmin.id,
+      staffLoginCode: matchedAdmin.login_code || ''
+    }
+  };
+}
+
 exports.handler = async (event) => {
   if (event.httpMethod === 'OPTIONS') {
     return { statusCode: 200, headers: CORS_HEADERS, body: '' };
@@ -1141,11 +1272,9 @@ exports.handler = async (event) => {
   }
 
   try {
-    await ensureAppSecretsLoaded();
     const bookingData = JSON.parse(event.body || '{}');
     const IS_TEST_SITE = isTestSiteRuntime(event);
     const ALLOW_TEST_TO_PROD = isAllowTestToProdEnabled();
-    console.log('收到訂單：', bookingData);
 
     const proto =
       (event && event.headers && (event.headers['x-forwarded-proto'] || event.headers['X-Forwarded-Proto'])) ||
@@ -1158,9 +1287,19 @@ exports.handler = async (event) => {
       '';
 
     if (bookingData.action === 'verify-staff-pin' || bookingData.action === 'verify_staff_pin') {
-      if (!host) {
-        return err(500, '密碼錯誤');
+      const directRes = await verifyStaffPinDirect(
+        bookingData.staffPin ?? bookingData.pin,
+        bookingData.loginCode,
+        forwardedIp
+      );
+      if (directRes) {
+        return {
+          statusCode: directRes.statusCode,
+          headers: CORS_HEADERS,
+          body: JSON.stringify(directRes.payload)
+        };
       }
+      if (!host) return err(500, '密碼錯誤');
 
       const dispatchRes = await fetch(`${proto}://${host}/.netlify/functions/dispatch`, {
         method: 'POST',
@@ -1214,6 +1353,9 @@ exports.handler = async (event) => {
       });
     }
 
+    await ensureAppSecretsLoaded();
+    console.log('收到訂單：', bookingData);
+
     if (
       bookingData.isStaffOrder === true ||
       bookingData.isInternalBooking === true ||
@@ -1244,10 +1386,25 @@ exports.handler = async (event) => {
         bookingData.staffName = String(
           matchedAdminProf.display_name || matchedAdminProf.login_code || bookingData.staffName || '管理員'
         ).trim();
-      } else if (!host || !providedPin) {
+      } else if (!providedPin) {
         return err(401, '密碼錯誤');
       } else {
-
+      const directRecheck = await verifyStaffPinDirect(providedPin, bookingData.loginCode, forwardedIp);
+      if (directRecheck) {
+        if (directRecheck.statusCode !== 200 || !directRecheck.payload.success) {
+          return {
+            statusCode: directRecheck.statusCode || 401,
+            headers: CORS_HEADERS,
+            body: JSON.stringify(directRecheck.payload)
+          };
+        }
+        bookingData.isStaffOrder = true;
+        bookingData.isInternalBooking = true;
+        bookingData.staffName = String(
+          directRecheck.payload.staffName || bookingData.staffName || '管理員'
+        ).trim();
+      } else {
+      if (!host) return err(401, '密碼錯誤');
       const recheckRes = await fetch(`${proto}://${host}/.netlify/functions/dispatch`, {
         method: 'POST',
         headers: {
@@ -1290,6 +1447,7 @@ exports.handler = async (event) => {
       bookingData.staffName = String(
         recheckJson.staffName || bookingData.staffName || '管理員'
       ).trim();
+      }
       }
     }
 
