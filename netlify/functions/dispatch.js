@@ -2436,6 +2436,7 @@ function buildFareUpdateTelegramHtml({ orderType, bookingId, isTest, actorName, 
     .replace(/\n?\[[網站預約|已接手跟進|已指派|已出貨|已聯絡|已完成][^\]]*\][^\n]*/g, '')
     .replace(/\n*\[網站預約\][^\n]*/g, '')
     .replace(/\n*[🔴🔸]+\s*$/g, '')
+    .replace(/(📅[^\n]*?)\s*(⏰)/g, '$1\n$2')
     .trim();
 
   const bodyLines = cleanBase.split(/\r?\n/).map((line) => {
